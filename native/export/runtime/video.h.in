@@ -1,0 +1,20 @@
+
+#define STUDIO_HAS_VIDEO 1
+#define STUDIO_COMPACT_VIDEO @COMPACT_VIDEO@
+#define STUDIO_VIDEO_BYTES_PER_PIXEL @VIDEO_BYTES@
+typedef struct {
+    const char *id; /* immutable string with static lifetime */
+    uint32_t token, frame_bytes;
+    uint16_t width, height;
+} studio_video_t;
+
+/* UI thread only. Returns STUDIO_INVALID with zeroed output if no video is
+   visible. Every presentation has its own token, even for the same media. */
+studio_status_t studio_video_get(studio_video_t *out);
+/* UI thread only, outside LVGL callbacks. Supply tightly packed rows in
+   @VIDEO_FORMAT@ order. Pixels are copied before return. NULL, 0 restores
+   the poster and expires the token. Late frames return STUDIO_STALE. */
+studio_status_t studio_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes);
+/* Same lifetime and thread rules. Opaque little-endian RGB565 only.
+   Supply width * height * 2 bytes. frame_bytes reports the original API. */
+studio_status_t studio_video_frame_rgb565(uint32_t token, const uint8_t *pixels, uint32_t bytes);

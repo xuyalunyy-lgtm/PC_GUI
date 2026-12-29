@@ -1,0 +1,73 @@
+/* Project glyphs are immutable, sorted by Unicode code point and shared
+   across pages. No glyph cache, font parser or file system is needed. */
+typedef struct {
+    uint32_t codepoint, offset;
+    uint16_t width, height, advance;
+    int16_t left, bottom;
+} glyph_t;
+
+typedef struct {
+    const glyph_t *glyphs;
+    const uint8_t *pixels;
+    uint32_t count;
+} glyph_set_t;
+
+static const glyph_t *lookup(const lv_font_t *font, uint32_t cp)
+{
+    const glyph_set_t *set = font->dsc;
+    uint32_t lo = 0, hi = set->count;
+    while (lo < hi) {
+        uint32_t index = lo + (hi - lo) / 2;
+        const glyph_t *g = &set->glyphs[index];
+        if (g->codepoint == cp) return g;
+        if (g->codepoint < cp) lo = index + 1;
+        else hi = index;
+    }
+    return NULL;
+}
+
+static bool describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
+                           uint32_t cp, uint32_t next)
+{
+    (void)next;
+    const glyph_t *g = lookup(font, cp);
+    if (!g) return false;
+    out->adv_w = g->advance;
+    out->box_w = g->width;
+    out->box_h = g->height;
+    out->ofs_x = g->left;
+    out->ofs_y = g->bottom;
+    out->is_placeholder = false;
+#if LVGL_VERSION_MAJOR == 8
+    out->bpp = 8;
+#else
+    out->format = LV_FONT_GLYPH_FORMAT_A8;
+    out->gid.index = cp;
+    out->stride = g->width;
+#endif
+    return true;
+}
+
+#if LVGL_VERSION_MAJOR == 8
+static const uint8_t *glyph_bitmap(const lv_font_t *font, uint32_t cp)
+{
+    const glyph_set_t *set = font->dsc;
+    const glyph_t *g = lookup(font, cp);
+    return g ? set->pixels + g->offset : NULL;
+}
+#else
+static const void *glyph_bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer)
+{
+    const glyph_set_t *set = info->resolved_font->dsc;
+    const glyph_t *g = lookup(info->resolved_font, info->gid.index);
+    if (!g) return NULL;
+    const uint8_t *src = set->pixels + g->offset;
+    if (info->req_raw_bitmap) return src;
+    if (!buffer || buffer->header.stride < g->width ||
+        buffer->data_size < (size_t)buffer->header.stride * g->height) return NULL;
+    for (uint16_t y = 0; y < g->height; ++y)
+        memcpy(buffer->data + (size_t)y * buffer->header.stride,
+               src + (size_t)y * g->width, g->width);
+    return buffer;
+}
+#endif

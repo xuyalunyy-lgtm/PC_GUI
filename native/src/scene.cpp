@@ -1,0 +1,408 @@
+#include "scene.h"
+#include <QSet>
+#include <QRect>
+#include <cstring>
+
+namespace studio {
+QStringList controlTypes(){
+    static const QStringList types{"label","button","box","image","line","led","bar","slider","arc",
+        "switch","checkbox","dropdown","roller","textarea","spinbox","spinner","keyboard","list",
+        "table","chart","tabview","tileview","spangroup","scale","meter"};
+    return types;
+}
+bool isGroup(const QString &t){return t=="component"||t=="container"||t=="custom_container";}
+bool usesRange(const QString &t){
+    return t=="bar"||t=="slider"||t=="arc"||t=="spinbox"||t=="scale"||t=="meter"||t=="led";
+}
+QString kindOf(const QJsonObject &w){return w["nodeKind"].toString(w["type"].toString());}
+int anchorOffset(const QString &anchor,int available,int extent){
+    const int delta=available-extent;
+    return anchor=="center"?delta/2:anchor=="end"?delta:0;
+}
+
+namespace {
+bool validNumber(const QJsonObject &node,const QString &key,int low,int high){
+    auto v=node[key];
+    return v.isUndefined()||(v.isDouble()&&v.toInt(low-1)>=low&&v.toInt(low-1)<=high);
+}
+bool validGeometry(const QJsonObject &w){
+    return validNumber(w,"x",-32768,32767)&&validNumber(w,"y",-32768,32767)&&
+           validNumber(w,"w",1,4096)&&validNumber(w,"h",1,4096)&&
+           validNumber(w,"widthPercent",0,100)&&validNumber(w,"heightPercent",0,100)&&
+           validNumber(w,"grow",0,100);
+}
+bool oneOf(const QJsonValue &value,const QStringList &options){
+    return value.isUndefined()||(value.isString()&&options.contains(value.toString()));
+}
+
+QString controlError(const QJsonObject &w) {
+    const QString t=w["type"].toString();
+    if(!controlTypes().contains(t))return "未知控件类型 "+t;
+    const int diameter=qMin(w["w"].toInt(),w["h"].toInt());
+    if((t=="scale"||t=="meter")&&(diameter<8||diameter>1024))return "刻度盘与仪表布局后的直径须为 8 至 1024 像素";
+    const bool basic=t=="button"||t=="box"||t=="label";
+    if(!basic&&!w["textSignal"].toString().isEmpty())return "该控件不支持温度文字绑定";
+    if(!validNumber(w,"min",-32768,32767)||!validNumber(w,"max",-32768,32767)||
+       !validNumber(w,"value",-32768,32767))return "数值应为 -32768 至 32767 的整数";
+    const int minimum=w["min"].toInt(),maximum=w["max"].toInt(100),value=w["value"].toInt();
+    if(minimum>=maximum||(usesRange(t)&&(value<minimum||value>maximum)))return "需满足最小值 ≤ 当前值 ≤ 最大值，且上下限不同";
+    if((t=="switch"||t=="checkbox")&&(value<0||value>1))return "开关和复选框的初始状态须为 0 或 1";
+    if(t=="keyboard"&&(value<0||value>2))return "键盘布局可选英文小写、英文大写或数字";
+    const auto text=w["text"].toString();
+    if(text.contains(QChar(0)))return "文字包含空字符";
+    if(t=="dropdown"||t=="roller"||t=="tabview"||t=="tileview"||t=="list"||t=="table"){
+        const QStringList lines=text.split('\n');
+        const int maxRows=t=="tabview"||t=="tileview"?16:64;
+        if(lines.size()>maxRows||text.trimmed().isEmpty())return QString("内容须有 1 至 %1 行").arg(maxRows);
+        if(t!="table"&&lines.contains(""))return "选项不能为空";
+        if(t=="table"){
+            for(auto &line:lines)if(line.count('\t')>=16)return "表格最多 16 列";
+        }else if(value<0||value>=lines.size())return "选项序号超出范围，从 0 开始";
+    }
+    if(t=="chart"){
+        const auto points=text.split(',');
+        if(points.size()<2||points.size()>64)return "曲线需要 2 至 64 个逗号分隔的采样值";
+        for(auto s:points){
+            bool ok=false;auto n=s.toInt(&ok);
+            if(!ok||n<0||n>100||QString::number(n)!=s)return "采样值须为 0 至 100 的整数，用半角逗号分隔";
+        }
+    }
+    if(t=="spangroup"&&(text.count('\t')+text.count('\n')>=64||text.trimmed().isEmpty()))
+        return "富文本需要 1 至 64 个片段";
+    return {};
+}
+
+struct ImageBudget {
+    static constexpr qint64 pageLimit=64*1024*1024;
+    static constexpr qint64 projectLimit=192*1024*1024;
+    qint64 pageSource=pageLimit,pageResolved=pageLimit;
+    qint64 totalSource=projectLimit,totalResolved=projectLimit;
+
+    void beginPage(){pageSource=pageResolved=pageLimit;}
+    QString reserve(qint64 source,qint64 resolved){
+        if(source>pageSource)return "单页原图像素总量超过 64 MiB（含组件和动图全部帧）";
+        if(resolved>pageResolved)return "单页布局后图像像素总量超过 64 MiB（含组件和动图全部帧）";
+        if(source>totalSource)return "工程原图像素总量超过 192 MiB（含组件和动图全部帧）";
+        if(resolved>totalResolved)return "工程布局后图像像素总量超过 192 MiB（含组件和动图全部帧）";
+        pageSource-=source;pageResolved-=resolved;
+        totalSource-=source;totalResolved-=resolved;
+        return {};
+    }
+};
+
+QString prepareImage(QJsonObject &w,ImageBudget &budget){
+    const int width=w.value("w").toInt(),height=w.value("h").toInt();
+    if(width<1||height<1||width>2047||height>2047||
+       !validNumber(w,"imageWidth",1,4096)||!validNumber(w,"imageHeight",1,4096))
+        return "原图单边须为 1 至 4096 像素，布局后单边须为 1 至 2047 像素";
+    const int srcW=w.value("imageWidth").toInt(width),srcH=w.value("imageHeight").toInt(height);
+    const auto extra=w.value("frames");
+    const auto frames=extra.toArray();
+    if((!extra.isUndefined()&&!extra.isArray())||frames.size()>31)
+        return "图像除首帧外最多支持 31 帧，请使用帧数组";
+    if(frames.isEmpty()){
+        if(!validNumber(w,"frameMs",0,0))return "静图帧间隔须为 0 或省略";
+    }else if(!w.contains("frameMs")||!validNumber(w,"frameMs",20,5000)){
+        return "动图帧间隔须为 20 至 5000 毫秒的整数";
+    }
+
+    // Reserve the entire sequence before decoding anything. A small thumbnail
+    // can have a huge source, and a tiny source can expand to many full frames.
+    const qint64 count=1+frames.size();
+    const int sourceBytes=srcW*srcH*4;
+    const auto issue=budget.reserve(count*sourceBytes,count*width*height*4);
+    if(!issue.isEmpty())return issue;
+    const bool resize=width!=srcW||height!=srcH;
+    QJsonArray scaled;
+    for(int index=0;index<count;++index){
+        const auto src=index==0?w.value("pixels"):frames.at(index-1);
+        const QString encoded=src.toString();
+        if(encoded.isEmpty()||encoded.size()>(sourceBytes+2)/3*4)
+            return QString("图像第 %1 帧的 RGBA 数据长度无效").arg(index+1);
+        const auto rgba=QByteArray::fromBase64(encoded.toLatin1(),QByteArray::AbortOnBase64DecodingErrors);
+        if(rgba.size()!=sourceBytes)return QString("图像第 %1 帧的 RGBA 数据无效").arg(index+1);
+        if(!resize)continue;
+        QByteArray resized(width*height*4,Qt::Uninitialized);
+        for(int y=0;y<height;++y){
+            const auto row=rgba.constData()+(y*srcH/height)*srcW*4;
+            auto target=resized.data()+y*width*4;
+            for(int x=0;x<width;++x)memcpy(target+4*x,row+(x*srcW/width)*4,4);
+        }
+        const auto pixels=QString::fromLatin1(resized.toBase64());
+        if(index==0)w["pixels"]=pixels;
+        else scaled.append(pixels);
+    }
+    if(resize&&!frames.isEmpty())w["frames"]=scaled;
+    w.remove("imageWidth");w.remove("imageHeight");
+    return {};
+}
+
+int axisOffset(QString align,int slack){
+    return align=="center"?slack/2:align=="end"?slack:0;
+}
+int spreadOffset(const QString &justify,int index,int count,int slack){
+    if(justify=="between"&&count>1)return int(qint64(index)*slack/(count-1));
+    if(justify=="around")return int(qint64(2*index+1)*slack/(2*count));
+    if(justify=="evenly")return int(qint64(index+1)*slack/(count+1));
+    return axisOffset(justify,slack);
+}
+// Integer prefix sums distribute any fractional remainder without cumulative drift.
+QVector<QRect> place(const QJsonArray &children,QRect area,const QJsonObject &parent){
+    const int n=children.size(),pad=parent["padding"].toInt(),gap=parent["gap"].toInt();
+    const int cols=parent["columns"].toInt(2);
+    const QString layout=parent["layout"].toString("absolute");
+    const auto align=parent["align"].toString(),justify=parent["justify"].toString();
+    const bool horizontal=layout=="row";
+    area.adjust(pad,pad,-pad,-pad);
+    QVector<QRect> result;
+    if(!n)return result;
+    const int rows=(n+cols-1)/cols;
+    result.reserve(n);
+    for(int i=0;i<n;++i){
+        const auto w=children.at(i).toObject();
+        QRect rect(area.x()+w["x"].toInt(),area.y()+w["y"].toInt(),w["w"].toInt(),w["h"].toInt());
+        int pw=w["widthPercent"].toInt(),ph=w["heightPercent"].toInt();
+        if(pw)rect.setWidth(qMax(1,area.width()*pw/100));
+        if(ph)rect.setHeight(qMax(1,area.height()*ph/100));
+        if(layout=="absolute"){
+            rect.translate(anchorOffset(w.value("anchorX").toString(),area.width(),rect.width()),
+                           anchorOffset(w.value("anchorY").toString(),area.height(),rect.height()));
+        }else if(layout=="grid"){
+            const int col=i%cols,row=i/cols;
+            const int width=area.width()-gap*(cols-1),height=area.height()-gap*(rows-1);
+            auto track=[](int i,int space,int n){return int(qint64(i)*space/n);};
+            rect=QRect(area.left()+col*gap+track(col,width,cols),area.top()+row*gap+track(row,height,rows),
+                       track(col+1,width,cols)-track(col,width,cols),
+                       track(row+1,height,rows)-track(row,height,rows));
+        }
+        result.append(rect);
+    }
+    if(!horizontal&&layout!="column")return result;
+    const bool wrap=parent["wrap"].toBool(),reverse=parent["reverse"].toBool();
+    const int extent=horizontal?area.width():area.height();
+    int cross=0;
+    // Each wrapped line has its own growth budget. Reverse the main axis
+    // without reordering the objects, keyboard targets or event indices.
+    for(int begin=0,end=0;begin<n;begin=end){
+        int fixed=0,totalGrow=0,lineSize=wrap?0:(horizontal?area.height():area.width());
+        for(;end<n;++end){
+            const auto &r=result.at(end);
+            const int next=fixed+(end>begin?gap:0)+(horizontal?r.width():r.height());
+            if(wrap&&end>begin&&next>extent)break;
+            if(wrap)lineSize=qMax(lineSize,horizontal?r.height():r.width());
+            fixed=next;
+            totalGrow+=children.at(end).toObject().value("grow").toInt();
+        }
+        const int extra=qMax(0,extent-fixed);
+        int cursor=0,used=0;
+        for(int i=begin;i<end;++i){
+            auto &r=result[i];
+            int grow=children.at(i).toObject().value("grow").toInt();
+            int add=totalGrow?int(qint64(extra)*(used+grow)/totalGrow-qint64(extra)*used/totalGrow):0;
+            used+=grow;
+            int offset=cursor+(totalGrow?0:spreadOffset(justify,i-begin,end-begin,extra));
+            int size=(horizontal?r.width():r.height())+add;
+            if(reverse)offset=extent-offset-size;
+            cursor+=size+gap;
+            if(horizontal){
+                if(align=="stretch")r.setHeight(lineSize);
+                r.setWidth(size);
+                r.moveTo(area.x()+offset,area.y()+cross+axisOffset(align,lineSize-r.height()));
+            }else{
+                if(align=="stretch")r.setWidth(lineSize);
+                r.setHeight(size);
+                r.moveTo(area.x()+cross+axisOffset(align,lineSize-r.width()),area.y()+offset);
+            }
+        }
+        cross+=lineSize+gap;
+    }
+    return result;
+}
+
+struct Resolver {
+    QSet<QString> videoIds;
+    QHash<QString,QJsonObject> definitions;
+    QSet<QString> active,used;
+    QString error;
+    int remaining=65534;
+    ImageBudget imageBudget;
+    bool reject(const QString &id,const QString &cause){error=id+" · "+cause;return false;}
+    bool children(const QJsonObject &host,const QRect &area,const QString &base,
+                  QJsonArray &out,int depth=0,QJsonObject overrides={}){
+        // A page (or a standalone unused definition) starts a fresh local
+        // budget. Nested instances consume the same page and project budgets.
+        if(depth==0)imageBudget.beginPage();
+        if(depth>16)return reject(base,"嵌套不能超过 16 层");
+        if(!validNumber(host,"gap",0,256)||!validNumber(host,"padding",0,256)||
+           !validNumber(host,"columns",1,64)||!oneOf(host["layout"],{"absolute","row","column","grid"})||
+           !oneOf(host["align"],{"start","center","end","stretch"})||
+           (host.contains("wrap")&&!host["wrap"].isBool())||(host.contains("reverse")&&!host["reverse"].isBool())||
+           !oneOf(host["justify"],{"start","center","end","between","around","evenly"}))return reject(base,"布局参数无效");
+        const auto nodes=host["widgets"].toArray();
+        if(!host["widgets"].isArray()||nodes.size()>remaining)return reject(base,"缺少控件列表或展开后控件过多");
+        remaining-=nodes.size();
+        QSet<QString> seen;
+        // Bound every operand before constructing a QRect or computing the
+        // row's totals. An invalid later sibling also affects earlier nodes.
+        for(const auto &item:nodes){
+            const auto w=item.toObject();
+            const auto id=w["id"].toString();
+            const QString path=base.isEmpty()?id:base+"/"+id;
+            if(id.isEmpty()||id.contains('/')||seen.contains(id))return reject(path,"标识无效或重复");
+            seen.insert(id);
+            if(!validGeometry(w))return reject(path,"控件位置、尺寸、百分比或伸展比例无效");
+            if(!oneOf(w["anchorX"],{"start","center","end"})||!oneOf(w["anchorY"],{"start","center","end"}))
+                return reject(path,"控件锚点无效");
+        }
+        // Bind to siblings in this scope only, but store the index into the
+        // final flattened array. Targets can follow the keyboard in z-order.
+        QHash<QString,int> inputs;
+        QList<int> keyboards;
+        auto rects=place(nodes,area,host);
+        for(int i=0;i<nodes.size();++i){
+            QJsonObject w=nodes.at(i).toObject();
+            const auto id=w["id"].toString(),type=w["type"].toString();
+            const QString path=base.isEmpty()?id:base+"/"+id;
+            if(overrides.contains(id)){
+                auto raw=overrides.take(id);
+                if(!raw.isObject())return reject(path,"实例覆写无效");
+                const auto patch=raw.toObject();
+                static const QSet<QString> allowed{"bg","fg","text","min","max","value","fontSize","radius","opacity","inputId",
+                    "initialHidden","canvasVisible","textSignal","visibleSignal","action","target",
+                    "pixels","imageWidth","imageHeight","frames","frameMs","videoId"};
+                for(auto it=patch.begin();it!=patch.end();++it){
+                    if(!allowed.contains(it.key()))return reject(path,"不支持的实例覆写 "+it.key());
+                    w[it.key()]=it.value();
+                }
+            }
+            const auto r=rects.at(i);
+            if(r.x()<-32768||r.x()>32767||r.y()<-32768||r.y()>32767||r.width()<1||r.width()>4096||r.height()<1||r.height()>4096)
+                return reject(path,"布局尺寸无效，请增加容器尺寸或减少内边距、间距");
+            if(depth>0||host["padding"].toInt()||host["layout"].toString("absolute")!="absolute"||
+               w.contains("widthPercent")||w.contains("heightPercent")||w.contains("anchorX")||w.contains("anchorY")){
+                w["id"]=path;w["x"]=r.x();w["y"]=r.y();w["w"]=r.width();w["h"]=r.height();
+                if(depth>0){
+                    if(!host["canvasVisible"].toBool(true))w["canvasVisible"]=false;
+                    const auto source=host["visibleSignal"].toString(),own=w["visibleSignal"].toString();
+                    const bool hidden=w["initialHidden"].toBool(),parentHidden=host["initialHidden"].toBool();
+                    if((hidden&&own.isEmpty())||(parentHidden&&source.isEmpty())){
+                        w["visibleSignal"]="";w["initialHidden"]=true;
+                    }else if(!source.isEmpty()){
+                        if(!own.isEmpty()&&source!=own)return reject(path,"父子显隐绑定不同，当前不能同时使用");
+                        w["visibleSignal"]=source;w["initialHidden"]=hidden||parentHidden;
+                    }
+                }
+            }
+            const auto clip=w.value("videoId");
+            if(!clip.isUndefined()&&(!clip.isString()||type!="image"))return reject(path,"视频只能关联图片控件");
+            if(!clip.toString().isEmpty()&&(!videoIds.contains(clip.toString())||!w.value("frames").toArray().isEmpty()))
+                return reject(path,"视频不存在或与动图冲突");
+            if(!isGroup(type)){
+                if(w.contains("nodeKind")||w.contains("widgets"))return reject(path,"基础控件不能包含子项或内部类型字段");
+                if(type=="chart"){
+                    auto values=w.value("text").toString().split(',');
+                    for(auto &v:values)v=v.trimmed();
+                    w["text"]=values.join(',');
+                }
+                auto err=controlError(w);
+                if(!err.isEmpty())return reject(path,err);
+                if(type=="image"){
+                    const auto imageError=prepareImage(w,imageBudget);
+                    if(!imageError.isEmpty())return reject(path,imageError);
+                }
+                if(type=="textarea")inputs.insert(id,out.size());
+                if(type=="keyboard")keyboards.append(out.size());
+                out.append(w);continue;
+            }
+            auto layer=w;layer["nodeKind"]=type;layer["type"]="box";layer.remove("widgets");layer.remove("overrides");
+            out.append(layer);
+            QJsonObject nested;
+            for(auto key:overrides.keys()){
+                if(key.startsWith(id+"/"))nested[key.mid(id.size()+1)]=overrides.take(key);
+            }
+            if(type=="component"){
+                const auto ref=w["componentId"].toString();
+                if(!definitions.contains(ref)||active.contains(ref))return reject(path,"缺少组件定义或检测到循环引用 "+ref);
+                if(w.contains("widgets")||(w.contains("overrides")&&!w["overrides"].isObject()))return reject(path,"实例结构无效");
+                active.insert(ref);used.insert(ref);w["widgets"]=definitions.value(ref)["widgets"];
+                auto local=w["overrides"].toObject();
+                for(auto key:nested.keys()){
+                    auto merged=local.value(key).toObject();
+                    const auto patch=nested.value(key).toObject();
+                    for(auto it=patch.begin();it!=patch.end();++it)merged[it.key()]=it.value();
+                    local[key]=merged;
+                }
+                if(!children(w,r,path,out,depth+1,local))return false;
+                active.remove(ref);
+            }else if(!children(w,r,path,out,depth+1,nested))return false;
+        }
+        for(int index:keyboards){
+            auto keyboard=out.at(index).toObject();
+            const auto ref=keyboard.value("inputId");
+            const auto target=ref.toString();
+            if((!ref.isUndefined()&&!ref.isString())||(!target.isEmpty()&&!inputs.contains(target)))
+                return reject(keyboard["id"].toString(),"对应的同级输入框不存在，请先解除键盘关联");
+            keyboard["inputIndex"]=target.isEmpty()?-1:inputs.value(target);
+            out[index]=keyboard;
+        }
+        return overrides.isEmpty()||reject(base,"覆写目标不存在 "+overrides.keys().first());
+    }
+};
+}
+
+QJsonObject resolveProject(const QJsonObject &project,QString *error){
+    if(error)error->clear();
+    auto fail=[&](const QString &reason){if(error)*error=reason;return QJsonObject{};};
+    Resolver resolver;
+    if(project.contains("videos")&&!project["videos"].isArray())return fail("视频资源列表无效");
+    qint64 bytes=0;
+    for(auto item:project["videos"].toArray()){
+        const auto video=item.toObject();
+        const auto id=video["id"].toString();
+        if(id.isEmpty()||id.size()>63||id.front().isDigit()||resolver.videoIds.contains(id))
+            return fail("视频标识为空、无效或重复");
+        for(auto c:id)if(c!='_'&&(!c.isLetterOrNumber()||c.unicode()>127))return fail("视频标识无效");
+        const auto encoded=video["mp4"].toString();
+        if(!video.contains("durationMs")||!validNumber(video,"durationMs",1,86399999)||
+           encoded.isEmpty())return fail("视频时长或 MP4 数据无效 "+id);
+        bytes+=encoded.size();
+        if(bytes>128*1024*1024)return fail("内嵌视频总量过大");
+        resolver.videoIds.insert(id);
+    }
+    if(project.contains("components")&&!project["components"].isArray())return fail("组件定义列表无效");
+    for(auto value:project["components"].toArray()){
+        auto def=value.toObject();auto id=def["id"].toString();
+        if(id.isEmpty()||resolver.definitions.contains(id)||!def["widgets"].isArray())return fail("无效或重复的组件定义 "+id);
+        if(def.contains("root")&&(!def["root"].isObject()||!validGeometry(def["root"].toObject())))
+            return fail(id+" 组件根节点的几何参数无效");
+        resolver.definitions.insert(id,def);
+    }
+    const int width=project["width"].toInt(),height=project["height"].toInt();
+    if(width<1||width>2048||height<1||height>2048)return fail("画布宽高须在 1 至 2048 之间");
+    QJsonArray pages;
+    for(auto value:project["pages"].toArray()){
+        auto pg=value.toObject();QJsonArray out;
+        if(!resolver.children(pg,{0,0,width,height},{},out))return fail(pg["id"].toString()+"/"+resolver.error);
+        int videos=0;
+        if(!resolver.videoIds.isEmpty())for(auto v:out){
+            if(!v.toObject().value("videoId").toString().isEmpty()&&++videos>1)
+                return fail(pg["id"].toString()+" 每页只能播放一个视频");
+        }
+        pg["widgets"]=out;pages.append(pg);
+    }
+    // Traversing one unused definition may visit another. Snapshot reachability
+    // before the loop so every unused root is checked irrespective of hash order.
+    const auto instantiated=resolver.used;
+    for(auto i=resolver.definitions.cbegin();i!=resolver.definitions.cend();++i){
+        if(instantiated.contains(i.key()))continue;
+        auto host=i.value();
+        const auto root=host.value("root").toObject();
+        for(auto field=root.begin();field!=root.end();++field)
+            if(field.key()!="widgets")host[field.key()]=field.value();
+        const QRect area(0,0,root["w"].toInt(width),root["h"].toInt(height));
+        QJsonArray ignored;
+        if(!resolver.children(host,area,{},ignored))return fail(i.key()+"/"+resolver.error);
+    }
+    auto next=project;next["pages"]=pages;next.remove("components");return next;
+}
+}

@@ -1,0 +1,21 @@
+{
+  "artifact": {
+    "app": "LVGLGui",
+    "edition": "full",
+    "source_commit": "c448495b3533aa3861f3f95b79f6e0a25fe543a1",
+    "source_dirty": false,
+    "expected_sdk_compat_id": "5e1d401e16cb24be",
+    "zip_bytes": 157808923,
+    "zip_sha256": "11e5084d7627608c8aaa991a05ab6a203025f9a3f209101cd8f2ab531c6ed94d",
+    "manifest_sha256": "96ed6652936ac3aff319cfdf71a1572bcaee31daed28a22890449c4879c5596c",
+    "exe_sha256": "2ea7052acbd50da1acd543055d18d1a62dab412161a54f56d5972626dbaa1957"
+  },
+  "project_sha256": {
+    "8.4.0/1x2000": "10a03f0a4221f4d872b35bcb493628ba853c0b10ec1e43a69606ec77322c8077",
+    "8.4.0/4x500": "0cf94ec31ad6ad1b52176d1d970ad7e7b9691f2361351d6e9d52cb51cd04caeb",
+    "9.5.0/1x2000": "de0c449b109c596c7de2b9373f2da629306397b9918fc011d14f70367a078a75",
+    "9.5.0/4x500": "b5ff8bcb531ccabf8f070064f88aee4b62af6ca4fa0055b9c25ebfed6acae0d7",
+    "9.5.0/release": "70095e8afd684211949635ef2842e3672f373fa1327ef16b1129fb6f547f9c89"
+  },
+  "measurements": null
+}

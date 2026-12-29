@@ -1,0 +1,132 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QSize>
+#include <QSet>
+#include <QUndoStack>
+#include <QVariant>
+#include <memory>
+#include <optional>
+
+namespace studio {
+
+QJsonObject exampleProject();
+QJsonObject makeWidget(const QString &id, const QString &type, QRect rect,
+                       const QString &text = {}, const QString &bg = "#ffffff",
+                       const QString &fg = "#18283d", int fontSize = 16);
+QString validate(const QJsonObject &project);
+
+struct Sample {
+    int temperature = 36;
+    std::optional<bool> alarm, door;
+};
+
+class Document : public QObject {
+    Q_OBJECT
+public:
+    enum Mode { Design, Running, Paused };
+    explicit Document(QObject *parent = nullptr);
+    std::unique_ptr<Document> verificationSnapshot() const;
+    // QUndoStack clears itself after the document members have been destroyed.
+    ~Document() override { undo.blockSignals(true); }
+    const QJsonObject &project() const { return data; }
+    // Implicitly shared, validated display primitives, including component
+    // instances, overrides and the scaled pixels seen by the generator.
+    QJsonObject resolvedProject() const {return resolved;}
+    quint64 projectSerial() const {return serial;}
+    QStringList residentPages() const;
+    QJsonObject page() const;
+    QJsonArray widgets() const;
+    QJsonObject selectedWidget() const;
+    QJsonObject widgetById(const QString &id) const;
+    QJsonObject sourceWidget(const QString &path) const;
+    QStringList componentUsers(const QString &definition) const;
+    QString instanceParent(const QString &path) const;
+    bool insertComponent(const QString &id);
+    bool updateDefinition(const QString &id,const QString &name,const QJsonArray &widgets);
+    bool removeDefinition(const QString &id);
+    bool groupSelection(const QString &layout, const QString &name={});
+    bool detachComponent();
+    bool publishOverride();
+    bool clearOverride();
+    bool reorder(int direction);
+    bool resizeSelection(QRect r);
+    bool setAnchor(const QString &horizontal,const QString &vertical);
+    bool setPageLayout(const QJsonObject &fields);
+    bool canMove(const QString &id) const;
+    QJsonArray renderList() const;
+    QString pageId() const { return current; }
+    QString selection() const { return selected; }
+    QStringList selections() const { return group; }
+    int selectedRow() const { return positions.value(selected,-1); }
+    QString path() const { return filename; }
+    QString version() const { return data["lvgl"].toString(); }
+    QSize size() const { return {data["width"].toInt(), data["height"].toInt()}; }
+    int zoom() const { return scale; }
+    Mode mode() const { return state; }
+    bool dirty() const { return !undo.isClean(); }
+    quint64 revision() const { return rev; }
+    quint64 generation() const { return epoch; }
+    Sample sample() const { return values; }
+    int stackDepth() const { return stack.size(); }
+    QUndoStack undo;
+    bool load(QJsonObject project, QString *error = nullptr, const QString &file = {});
+    bool open(const QString &path, QString *error);
+    bool save(const QString &path, QString *error);
+    bool select(const QString &id);
+    bool selectMany(const QStringList &ids);
+    bool moveSelection(QPoint delta);
+    bool alignSelection(Qt::AlignmentFlag edge);
+    bool switchPage(const QString &id);
+    void setZoom(int value);
+    bool changeWidget(const QJsonObject &fields);
+    bool addWidget(const QString &type);
+    bool removeWidget();
+    bool addPage();
+    bool configurePage(const QString &name,const QString &bg,bool initial,QSize screen);
+    bool removePage();
+    bool changeProject(const QJsonObject &fields);
+    void run();
+    void pause();
+    void stop(bool stayHere);
+    void click(const QString &id);
+    void setSample(Sample v);
+    bool isVisible(const QJsonObject &item) const;
+signals:
+    void resetView();
+    void selectionChanged();
+    void contentChanged();
+    void sampleChanged();
+    void modeChanged();
+    void zoomChanged();
+    void message(const QString &text);
+    void confirmationRequested();
+private:
+    struct Location { QString page, widget; int zoom = 100; QStringList group; };
+    friend class Edit;
+    bool edit(QJsonObject next, QString pageId, QString id, const QString &label);
+    void restore(const QJsonObject &project, const Location &view, const QJsonObject &expanded = {});
+    void refreshPage();
+    QString nextId(const QString &base);
+    bool insertItem(QJsonObject w);
+    QRect contentArea(const QString &parent) const;
+    bool replaceSiblings(const QString &parent,const QJsonArray &children,const QString &selection,const QString &title);
+    bool applyEdits(const QHash<QString,QJsonObject> &changes,const QString &title);
+    QSet<QString> reservedIds;
+    QJsonObject data,resolved;
+    QString filename, current, selected;
+    QByteArray savedDigest;
+    QStringList group;
+    QStringList stack;
+    int firstResident=0;
+    quint64 serial=0;
+    QHash<QString,int> positions;
+    Mode state = Design;
+    Sample values;
+    Location origin;
+    QJsonObject pausePoint;
+    int scale = 100;
+    quint64 rev = 0, epoch = 0;
+};
+}

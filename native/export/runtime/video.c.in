@@ -1,0 +1,181 @@
+/* Video is an optional overlay on a generated still image. The board owns
+   the decoder. A visible control needs at most one copy of a decoded frame. */
+typedef struct video_image {
+    studio_image_t image; /* first member, also used by LVGL's delete callback */
+    uint8_t *frame;
+    uint32_t token;
+    lv_obj_t *object;
+    const widget_t *widget;
+    struct video_image *next;
+} video_image_t;
+
+/* Only entries for live controls. A deleted image must never be resolved by
+   an old child index that now refers to a different object on the same page. */
+static video_image_t *live_videos;
+
+static uint32_t next_video_token(void)
+{
+    static uint32_t serial; /* deliberately survives a studio_stop/start */
+    if (++serial == 0) ++serial;
+    return serial;
+}
+
+static void drop_video(lv_event_t *event)
+{
+    video_image_t *video = lv_event_get_user_data(event);
+    video_image_t **link = &live_videos;
+    while (*link && *link != video) link = &(*link)->next;
+    if (*link) *link = video->next;
+    studio_uncache_image(&video->image);
+    if (video->frame) STUDIO_IMAGE_FREE(video->frame);
+    STUDIO_IMAGE_FREE(video);
+}
+
+static lv_obj_t *create_video(lv_obj_t *root, const widget_t *w)
+{
+    studio_image_t *image = studio_prepare_image(w->width, w->height, w->data, 1, sizeof(video_image_t),
+                                                w->flags & IMAGE_RGB565);
+    if (!image) return NULL;
+    video_image_t *video = (video_image_t *)image;
+    lv_obj_t *obj = studio_show_image(root, w->x, w->y, w->width, w->height, w->opacity, image, drop_video);
+    if (!obj) return NULL;
+    video->token = next_video_token();
+    video->object = obj;
+    video->widget = w;
+    video->next = live_videos;
+    live_videos = video;
+    return obj;
+}
+
+/* On a format change LVGL must also update the object's cached cover flags.
+   The descriptor itself has a stable address throughout the presentation. */
+static void show_video(video_image_t *video, const uint8_t *data, bool compact)
+{
+    studio_image_t *img = &video->image;
+    const uint32_t previous_size = img->data_size;
+    img->data = data;
+    studio_image_format(img, compact);
+    if (previous_size == img->data_size) lv_obj_invalidate(video->object);
+#if LVGL_VERSION_MAJOR == 8
+    else lv_img_set_src(video->object, img);
+#else
+    else lv_image_set_src(video->object, img);
+#endif
+}
+
+static void restore_poster(video_image_t *video)
+{
+    video->token = next_video_token();
+    if (video->frame) {
+        studio_uncache_image(&video->image);
+        show_video(video, video->widget->data, video->widget->flags & IMAGE_RGB565);
+        STUDIO_IMAGE_FREE(video->frame);
+        video->frame = NULL;
+    }
+}
+
+static video_image_t *page_video(void)
+{
+    for (video_image_t *v = live_videos; v; v = v->next) {
+        if (lv_obj_get_parent(v->object) == top()->root) return v;
+    }
+    return NULL;
+}
+
+static video_image_t *active_video(void)
+{
+    video_image_t *video = page_video();
+    return video && !lv_obj_has_flag(video->object, LV_OBJ_FLAG_HIDDEN) ? video : NULL;
+}
+
+studio_status_t studio_video_get(studio_video_t *out)
+{
+    if (!out) return STUDIO_INVALID;
+    *out = (studio_video_t){0};
+    if (!ui.host) return STUDIO_INVALID;
+    if (!ui_thread()) return STUDIO_WRONG_THREAD;
+    if (ui.busy) return STUDIO_BUSY;
+    const video_image_t *video = active_video();
+    if (!video) return STUDIO_INVALID;
+    const widget_t *w = video->widget;
+    const uint32_t bytes = (uint32_t)w->width * w->height * STUDIO_VIDEO_BYTES_PER_PIXEL;
+    *out = (studio_video_t){w->intent_id, video->token, bytes, w->width, w->height};
+    return STUDIO_OK;
+}
+
+#if @COMPACT_VIDEO@
+static bool opaque_frame(const uint8_t *pixels, uint32_t bytes)
+{
+    for (uint32_t i = STUDIO_VIDEO_BYTES_PER_PIXEL - 1; i < bytes; i += STUDIO_VIDEO_BYTES_PER_PIXEL)
+        if (pixels[i] != 255) return false;
+    return true;
+}
+
+static void copy_opaque_frame(uint8_t *dest, const uint8_t *src, uint32_t count)
+{
+    for (uint32_t i = 0; i < count; ++i, src += STUDIO_VIDEO_BYTES_PER_PIXEL) {
+#if LVGL_VERSION_MAJOR == 8
+        *dest++ = src[0];
+        *dest++ = src[1];
+#else
+        *dest++ = (uint8_t)(((src[1] & 28u) << 3) | (src[0] >> 3));
+        *dest++ = (uint8_t)((src[2] & 248u) | (src[1] >> 5));
+#endif
+    }
+}
+#endif
+
+static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes, bool rgb565)
+{
+    if (!ui.host) return STUDIO_INVALID;
+    if (!ui_thread()) return STUDIO_WRONG_THREAD;
+    if (ui.busy) return STUDIO_BUSY;
+    video_image_t *video = active_video();
+    if (!video || token != video->token) return STUDIO_STALE;
+    const uint32_t count = (uint32_t)video->widget->width * video->widget->height;
+    const uint32_t expected = count * (rgb565 ? 2u : STUDIO_VIDEO_BYTES_PER_PIXEL);
+    if (bytes != (pixels ? expected : 0)) return STUDIO_INVALID;
+    ui.busy = true;
+    if (!pixels) {
+        restore_poster(video);
+    } else {
+        bool compact = rgb565;
+#if @COMPACT_VIDEO@
+        if (!rgb565 && video->widget->opacity == 255) compact = opaque_frame(pixels, bytes);
+#endif
+        const uint32_t stored = compact ? count * 2u : bytes;
+        studio_uncache_image(&video->image);
+        if (!video->frame || video->image.data_size != stored) {
+            uint8_t *next;
+            if (!video->frame) next = STUDIO_IMAGE_ALLOC(stored);
+#if LVGL_VERSION_MAJOR == 8
+            else next = lv_mem_realloc(video->frame, stored);
+#else
+            else next = lv_realloc(video->frame, stored);
+#endif
+            if (!next) {
+                ui.busy = false;
+                return STUDIO_BUILD_FAILED;
+            }
+            video->frame = next;
+        }
+#if @COMPACT_VIDEO@
+        if (compact && !rgb565) copy_opaque_frame(video->frame, pixels, count);
+        else
+#endif
+            memcpy(video->frame, pixels, stored);
+        show_video(video, video->frame, compact);
+    }
+    ui.busy = false;
+    return STUDIO_OK;
+}
+
+studio_status_t studio_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes)
+{
+    return submit_video_frame(token, pixels, bytes, false);
+}
+
+studio_status_t studio_video_frame_rgb565(uint32_t token, const uint8_t *pixels, uint32_t bytes)
+{
+    return submit_video_frame(token, pixels, bytes, true);
+}

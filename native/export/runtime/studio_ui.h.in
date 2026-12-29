@@ -1,0 +1,76 @@
+#ifndef STUDIO_UI_H
+#define STUDIO_UI_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "lvgl.h"
+
+#if LVGL_VERSION_MAJOR != @MAJOR@ || LVGL_VERSION_MINOR != @MINOR@
+#error "This layout targets LVGL @MAJOR@.@MINOR@"
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define STUDIO_WIDTH @WIDTH@
+#define STUDIO_HEIGHT @HEIGHT@
+#define STUDIO_PAGE_COUNT @PAGE_COUNT@
+#define STUDIO_KEEP_PARENTS @KEEP@
+#define STUDIO_PAGE_INVALID UINT16_MAX
+#ifndef STUDIO_STACK_CAPACITY
+#define STUDIO_STACK_CAPACITY @STACK@
+#endif
+#ifndef STUDIO_QUEUE_CAPACITY
+#define STUDIO_QUEUE_CAPACITY 16
+#endif
+
+typedef enum {
+    STUDIO_OK, STUDIO_INVALID, STUDIO_BUSY, STUDIO_QUEUE_FULL,
+    STUDIO_STACK_FULL, STUDIO_AT_ROOT, STUDIO_BUILD_FAILED,
+    STUDIO_WRONG_THREAD, STUDIO_EVENT_REJECTED, STUDIO_STALE
+} studio_status_t;
+
+typedef enum {
+    STUDIO_TEMPERATURE, /* integer degrees Celsius */
+    STUDIO_ALARM, STUDIO_DOOR, /* 0 or 1, both are valid samples */
+    STUDIO_PUSH, STUDIO_REPLACE, /* page index returned by studio_page_index */
+    STUDIO_BACK, STUDIO_ROOT /* value ignored */
+} studio_operation_t;
+
+typedef struct {
+    void *context;
+    /* Bare metal: all three may be NULL if all calls are serialized.
+       RTOS: provide all three. Protect only the bounded FIFO. */
+    void (*lock)(void *context);
+    void (*unlock)(void *context);
+    bool (*is_ui_thread)(void *context);
+    /* Optional. Must not call studio_process recursively. */
+    void (*wake)(void *context);
+    /* UI thread: enqueue a request for the application, without waiting for
+       approval. Returning true does not clear the alarm. */
+    bool (*on_confirm)(void *context, const char *page_id, const char *widget_id);
+    /* UI thread: optional project font for a requested pixel size.
+       Returned fonts must remain valid until studio_stop. */
+    const lv_font_t *(*font)(void *context, uint16_t pixels);
+} studio_port_t;
+
+/* Stable for this build. Never pass page/widget pointers across tasks. */
+uint16_t studio_page_index(const char *id);
+/* Producers may post by value only after start and before shutdown.
+   Do not call from interrupt context. A full queue is reported to the caller. */
+studio_status_t studio_post(studio_operation_t operation, int32_t value);
+
+/* UI thread only. The host must outlive the UI. Stop producers before stop.
+   Run process before lv_timer_handler on each iteration. */
+studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port);
+studio_status_t studio_process(void);
+studio_status_t studio_stop(void);
+uint16_t studio_current_page(void);
+uint16_t studio_stack_size(void);
+@VIDEO_API@
+
+#ifdef __cplusplus
+}
+#endif
+#endif
