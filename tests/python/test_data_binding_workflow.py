@@ -272,8 +272,16 @@ class DataBindingWorkflowTests(unittest.TestCase):
         })
         self.assertTrue(checked["can_apply"], checked["errors"])
         history_before = len(service._history)
+        before = service._document.spec
         applied = service._apply_data_binding_plan({"plan": checked["plan"]})
         self.assertTrue(applied["ok"])
+        self.assertEqual(service._last_change_set["kinds"], ["binding"])
+        self.assertEqual(service._last_change_set["widget_ids"], ["slider_a", "slider_b"])
+        from application.project_diagnostics import diagnose_project_incremental
+        with patch("application.project_diagnostics.diagnose_project", return_value=[]) as full_check:
+            diagnose_project_incremental(service._document.spec, previous_spec=before,
+                                         previous_issues=[], change_set=service._last_change_set)
+            full_check.assert_called_once()
         self.assertEqual(len(service._history), history_before + 1)
         for widget in service._document.spec["pages"][0]["widgets"][:2]:
             self.assertEqual(widget["binding"]["value"]["point"], "device.value")

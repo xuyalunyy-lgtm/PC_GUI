@@ -1028,7 +1028,8 @@ def diagnose_project_incremental(
             missing_asset_level=missing_asset_level,
         )
     kinds = {str(item) for item in (change_set.get("kinds") or [])}
-    if change_set.get("full") or change_set.get("structural") or "structure" in kinds:
+    if (change_set.get("full") or change_set.get("structural") or change_set.get("data_changed")
+            or kinds.intersection({"structure", "data", "data_contract", "binding"})):
         return diagnose_project(
             spec,
             resources=resources,
@@ -1048,16 +1049,6 @@ def diagnose_project_incremental(
         generator = f"v{target}"
         project = normalize_project(spec, copy_data=False)
     except Exception:
-        return diagnose_project(
-            spec,
-            resources=resources,
-            generator=generator,
-            revision=revision,
-            include_pass=include_pass,
-            missing_asset_level=missing_asset_level,
-        )
-
-    if "data" in kinds or "data_contract" in kinds or "binding" in kinds:
         return diagnose_project(
             spec,
             resources=resources,
@@ -1100,11 +1091,14 @@ def diagnose_project_incremental(
             changed_pages.add(f"component:{comp_name}")
 
     findings: list[GenerationIssue] = []
-    # Preserve global reachability findings and untouched scope findings.  They
-    # are immutable values; only the revision is refreshed for the new model.
+    # Global checks also carry page/widget IDs for navigation. Those IDs do
+    # not make a graph, contract or generated-name finding a local check.
     for issue in previous_issues:
-        scope = str(issue.page_id or "")
-        if scope in changed_pages or issue.widget_id in changed_widget_ids or (issue.code == "image.output_conflict" or issue.code.startswith("font.")) or issue.stage in {"budget", "focus"}:
+        if (issue.code in {"ok", "image.output_conflict"} or issue.code.startswith("font.")
+                or issue.stage in {"budget", "focus"}):
+            continue
+        if (issue.stage not in {"reachability", "codegen", "data"}
+                and (issue.page_id in changed_pages or issue.widget_id in changed_widget_ids)):
             continue
         findings.append(replace(issue, revision=revision))
 

@@ -240,6 +240,25 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertTrue(all(item.revision == 2 for item in issues))
         self.assertTrue(any(item.page_id == "other" and item.code == "event.navigate.unknown_page" for item in issues))
 
+    def test_hot_edit_keeps_project_wide_issues_on_the_edited_page(self) -> None:
+        project = {
+            "project": "demo", "framework": "lvgl", "lvgl_version": "9",
+            "screen": {"width": 320, "height": 240}, "initial_page": "Main",
+            "pages": [{"name": "Main", "widgets": []}, {"name": "main", "widgets": [
+                {"id": "caption", "type": "label", "text": "old", "width": 60, "height": 20},
+            ]}],
+        }
+        changed = {**project, "pages": [project["pages"][0], {"name": "main", "widgets": [
+            {**project["pages"][1]["widgets"][0], "text": "new"},
+        ]}]}
+        issues = diagnose_project_incremental(
+            changed, previous_spec=project, previous_issues=diagnose_project(project, revision=5),
+            change_set={"kinds": ["hot"], "pages": ["main"], "widget_ids": ["caption"]}, revision=6,
+        )
+        codes = {row.code for row in issues if row.page_id == "main"}
+        self.assertTrue({"page.maybe_unreachable", "codegen.page_id_collision"}.issubset(codes), codes)
+        self.assertCountEqual(issues, diagnose_project(changed, revision=6))
+
 
 if __name__ == "__main__":
     unittest.main()

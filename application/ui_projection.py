@@ -950,10 +950,10 @@ class UiProjectionMixin:
         self._write_spec_to_editor(
             candidate,
             change_set={
-                "kind": "simulator_data" if simulate else "data_binding",
+                "kinds": ["simulator_data" if simulate else "binding"],
                 "data_changed": not simulate,
                 "pages": [str(plan.get("target_scope") or plan.get("target_page") or self.current_page or "")],
-                "widgets": checked["plan"]["target_ids"],
+                "widget_ids": checked["plan"]["target_ids"],
                 "structural": str(plan.get("operation") or "") == "expose_port",
             },
             sync_editor=False,
