@@ -148,6 +148,7 @@ class RecoveryStore:
     _version: int = 0
     _idle_timer: threading.Timer | None = field(default=None, repr=False)
     _deadline_timer: threading.Timer | None = field(default=None, repr=False)
+    _retry_sec: float = field(default=RECOVERY_MAX_INTERVAL_SEC, init=False, repr=False)
     _pending: dict[str, Any] | None = field(default=None, repr=False)
     _lease: int | None = field(default=None, init=False, repr=False)
 
@@ -187,6 +188,12 @@ class RecoveryStore:
         self._lease = fd
 
     def end_session(self) -> None:
+        # The final flush is owned by shutdown_lifecycle. Do not let a failed
+        # write retry after another editor has acquired the recovery folder.
+        with self._lock:
+            self._cancel_idle_timer_locked()
+            self._cancel_deadline_timer_locked()
+            self._pending = None
         if self._lease is not None:
             os.close(self._lease)
             self._lease = None
@@ -310,6 +317,7 @@ class RecoveryStore:
             "asset_workspace": asset_workspace,
         }
         with self._lock:
+            self._retry_sec = max_interval_sec
             self._arm_deadline_locked(max_interval_sec)
             self._version += 1
             version = self._version
@@ -353,6 +361,9 @@ class RecoveryStore:
         try:
             self._write_payload(payload)
         except OSError:
+            with self._lock:
+                if self._pending is payload:
+                    self._arm_deadline_locked(self._retry_sec)
             return False
         with self._lock:
             if self._pending is payload:

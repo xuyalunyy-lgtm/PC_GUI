@@ -620,10 +620,21 @@ class ProjectIO:
         self._refresh_dirty_from_baseline()
         return {"ok": True}
 
-    def _parse_and_validate_project(self, content: str) -> dict[str, Any]:
+    @staticmethod
+    def _check_project_framework(data: dict[str, Any], *, allow_qt_template: bool = False) -> None:
+        # Older bundled templates are deliberately imported as untitled copies.
+        # Never reinterpret a file, recovery snapshot or user-edited DSL as LVGL.
+        framework = data.get("framework", "lvgl")
+        if "format" in data and "initialPage" in data and "lvgl" in data:
+            raise ValueError("这是原生 Qt 编辑器工程，请使用 LVGLStudio 打开。")
+        if framework != "lvgl" and not (allow_qt_template and framework == "qt"):
+            raise ValueError(f"该工程的 framework 为 {framework!r}，此编辑器只支持 LVGL 工程。")
+
+    def _parse_and_validate_project(self, content: str, *, allow_qt_template: bool = False) -> dict[str, Any]:
         data = json.loads(content)
         if not isinstance(data, dict):
             raise ValueError("DSL 根节点必须是对象")
+        self._check_project_framework(data, allow_qt_template=allow_qt_template)
         data["framework"] = "lvgl"
         data.setdefault("lvgl_version", project_target(data).major)
         if str(data["lvgl_version"]) == "8":
@@ -771,7 +782,7 @@ class ProjectIO:
                     # The page's file reader drops a UTF-8 BOM, so compare without one.
                     if raw.decode("utf-8-sig").replace("\r\n", "\n") != text.replace("\r\n", "\n"):
                         raise PublicationConflict("导入的内容与磁盘文件不同，请重新打开工程")
-            self._load_text(text, path=path, mark_saved=True, disk_digest=digest)
+            self._load_text(text, path=path, mark_saved=True, disk_digest=digest, allow_qt_template=False)
             if path is not None:
                 self._record_recent_project(path)
         except (ValueError, OSError) as exc:
@@ -961,12 +972,10 @@ class ProjectIO:
                 return {**saved, "allow": False}
             if self._dirty:
                 return {"ok": False, "allow": False, "error": "保存后仍有未保存修改"}
-        # discard or successful save
-        flushed = self._recovery.flush_now()
-        if not flushed:
-            message = "恢复草稿写盘失败或尚未完成，请检查存储后重试"
-            self._set_status(message)
-            return {"ok": False, "allow": False, "error": message}
+        else:
+            # Explicit discard supersedes pending recovery writes. Saving has
+            # already cleared the draft after successful publication.
+            self._recovery.discard_current_draft()
         self._recovery.mark_clean_shutdown()
         return {"ok": True, "allow": True, "close_request_id": close_id}
 
@@ -974,11 +983,15 @@ class ProjectIO:
         session_id = str(payload.get("session_id") or "")
         if not self._desktop_file_io:
             return {"ok": False, "error": "浏览器调试模式不能恢复本地工程草稿"}
+        blocked = self._guard_dirty_replace(payload)
+        if blocked:
+            return blocked
         try:
             draft = self._recovery.load_session_draft(session_id)
         except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
             return {"ok": False, "error": f"恢复草稿不可用: {exc}"}
         try:
+            self._check_project_framework(draft.document)
             project = normalize_project(draft.document)
             validate_spec(project)
             path = Path(draft.document_path).absolute() if draft.document_path else None
@@ -1096,9 +1109,9 @@ class ProjectIO:
             project["project_id"] = uuid.uuid4().hex[:16]
 
     def _load_text(self, content: str, *, path: Path | None = None, mark_saved: bool = True,
-                   disk_digest: str | None = None) -> None:
+                   disk_digest: str | None = None, allow_qt_template: bool = True) -> None:
         # 先读取校验，再替换文档；失败不得清空现有工程。
-        project = self._parse_and_validate_project(content)
+        project = self._parse_and_validate_project(content, allow_qt_template=allow_qt_template and path is None)
         self._ensure_project_id(project, path)
         self._set_project_assets(self._resources_for_document(path))
         self._apply_validated_project(project, keep_history=False)

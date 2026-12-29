@@ -1148,6 +1148,9 @@ body.is-placing #workspace #stage-wrap {
   background: var(--ui-backdrop);
 }
 
+/* The recovery chooser can itself open the save/discard confirmation. */
+#confirm-modal { z-index: 501; }
+
 #app-modal[hidden],
 #confirm-modal[hidden],
 #recovery-modal[hidden] { display: none !important; }

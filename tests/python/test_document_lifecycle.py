@@ -184,6 +184,27 @@ class EditorLifecycleTests(unittest.TestCase):
         self.assertEqual(after.get("project"), before.get("project"))
         self.assertEqual(after_ids, before_ids)
 
+    def test_open_qt_project_keeps_the_current_document_and_source_file(self) -> None:
+        previous = self.root / "existing.json"
+        self.assertTrue(self.service._command_save({"_picked_save_path": str(previous)}, save_as=True)["ok"])
+        before = self.service._document
+        example = Path(__file__).resolve().parents[2] / "examples" / "multi_page.json"
+        path = self.root / example.name
+        raw = example.read_bytes()
+        path.write_bytes(raw)
+        for result in (
+            self.service._command_open_file({"path": str(path)}),
+            self.service._command_open_text({"text": raw.decode()}),
+            self.service._command_open_text({"text": raw.decode(), "path": str(path)}),
+            self.service._command_open_text({"text": '{"format":1,"lvgl":"9.5.0","initialPage":"home"}'}),
+        ):
+            self.assertFalse(result["ok"], result)
+            self.assertIn("LVGL", result["error"])
+            self.assertIs(self.service._document, before)
+            self.assertEqual(self.service._document_path, previous)
+        self.assertTrue(self.service._command_save({}, save_as=False)["ok"])
+        self.assertEqual(path.read_bytes(), raw)
+
     def test_component_group_ungroup_and_reorder_commit_to_the_definition(self) -> None:
         children = [
             {"id": "panel", "type": "container", "x": 20, "y": 15, "width": 150, "height": 70},
@@ -217,6 +238,39 @@ class EditorLifecycleTests(unittest.TestCase):
             service._undo_edit()
             self.assertEqual(service._document.spec["components"][0]["widgets"], expected)
         self.assertFalse(service._dirty)
+
+    def test_second_recovery_requires_explicit_discard_before_consuming_source(self) -> None:
+        for name in ("first", "second"):
+            draft = RecoveryStore(session_id=name, root=self.recovery_root)
+            draft.schedule(document={**empty_project(), "project": name}, dsl_draft=None,
+                           document_path=None, current_page="main", dirty=True, saved_fingerprint=None)
+            self.assertTrue(draft.flush_now())
+        service = self.service
+        service._recovery_prompt = service._recovery.list_recoverable_sessions()
+        self.assertTrue(service._command_restore_recovery({"session_id": "first"})["recovery_persisted"])
+        request = {"session_id": "second"}
+        blocked = service._command_restore_recovery(request)
+        self.assertEqual(blocked.get("needs_confirm"), "dirty")
+        self.assertFalse(blocked["ok"])
+        self.assertEqual(service._document.spec["project"], "first")
+        store = service._recovery
+        self.assertEqual(store.load_draft(store.session_id).document["project"], "first")
+        self.assertEqual(store.load_draft("second").document["project"], "second")
+        self.assertEqual([row["session_id"] for row in service._recovery_prompt], ["second"])
+        self.assertTrue(service._command_restore_recovery({**request, "discard": True})["ok"])
+        self.assertEqual(service._document.spec["project"], "second")
+
+    def test_discard_close_does_not_require_writable_recovery_storage(self) -> None:
+        service = self.service
+        service.handle_command({"name": "set_screen", "payload": {"width": 410, "height": 240}})
+        request = {"close_request_id": "discard"}
+        with mock.patch.object(service._recovery, "_write_payload", side_effect=OSError("disk full")) as write:
+            self.assertFalse(service._recovery.flush_now())
+            self.assertEqual(service._command_request_close(request)["needs_confirm"], "dirty")
+            self.assertTrue(service._command_confirm_close({**request, "action": "discard"})["allow"])
+            self.assertTrue(service._recovery.flush_now())
+            write.assert_called_once()
+        self.assertTrue((service._recovery.session_dir / "clean_shutdown").exists())
 
     def test_external_conflict_requires_force(self) -> None:
         path = self.root / "conflict.json"
@@ -436,6 +490,28 @@ class EditorLifecycleTests(unittest.TestCase):
 
 
 class RecoveryStoreTimingTests(unittest.TestCase):
+    def test_failed_write_retries_without_further_edits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RecoveryStore(root=Path(tmp))
+            original = store._write_payload
+            retried = threading.Event()
+
+            def write(payload):
+                if attempt.call_count == 1:
+                    raise OSError("temporary failure")
+                original(payload)
+                retried.set()
+
+            with mock.patch.object(store, "_write_payload", side_effect=write) as attempt:
+                store.schedule(document=empty_project(), dsl_draft=None, document_path=None,
+                               current_page="main", dirty=True, saved_fingerprint=None,
+                               idle_sec=10, max_interval_sec=0.1)
+                self.assertFalse(store.flush_now())
+                self.assertTrue(retried.wait(2))
+                self.assertTrue(store.flush_now())
+                self.assertEqual(attempt.call_count, 2)
+                self.assertEqual(store.load_draft(store.session_id).document, empty_project())
+
     def test_draft_encodes_each_scheduled_revision_once_and_preserves_format(self) -> None:
         class CountedWidget(dict):
             reads = 0

@@ -796,8 +796,8 @@
     );
   }
 
-  async function ensureSavedOrDiscard(reason) {
-    if (!hasUnsavedLocalEdits()) return true;
+  async function ensureSavedOrDiscard(reason, force = false) {
+    if (!force && !hasUnsavedLocalEdits()) return true;
     const choice = await askConfirm(
       "有未保存的修改",
       reason || "当前工程有未保存修改，请选择操作。",
@@ -893,6 +893,7 @@
     if (!sessions || !sessions.length) return;
     recoveryShown = true;
     list.innerHTML = "";
+    let recoveryBusy = false;
     sessions.forEach((item) => {
       const li = document.createElement("li");
       const meta = document.createElement("div");
@@ -911,13 +912,30 @@
       discard.textContent = "删除";
       discard.addEventListener("click", () => act("discard_recovery"));
       async function act(commandName) {
+        if (recoveryBusy) return;
+        recoveryBusy = true;
         restore.disabled = discard.disabled = true;
-        const result = await commandAsync(commandName, { session_id: item.session_id });
-        if (result.ok && result.recovery_persisted !== false) {
-          li.remove();
-          if (!list.children.length) modal.hidden = true;
-        } else {
-          meta.textContent = result.error || "新草稿未能写入，原恢复副本已保留。";
+        const restoring = commandName === "restore_recovery";
+        try {
+          const payload = { session_id: item.session_id };
+          if (restoring && hasUnsavedLocalEdits()) {
+            if (!(await ensureSavedOrDiscard("恢复前请处理当前工程的未保存修改。"))) return;
+            payload.discard = true;
+          }
+          let result = await commandAsync(commandName, payload);
+          if (restoring && result.needs_confirm === "dirty" && !payload.discard) {
+            // The backend may already have a new draft before the UI catches up.
+            if (!(await ensureSavedOrDiscard("恢复前请处理当前工程的未保存修改。", true))) return;
+            result = await commandAsync(commandName, { ...payload, discard: true });
+          }
+          if (result.ok && result.recovery_persisted !== false) {
+            li.remove();
+            if (!list.children.length) modal.hidden = true;
+          } else {
+            meta.textContent = result.error || "新草稿未能写入，原恢复副本已保留。";
+          }
+        } finally {
+          recoveryBusy = false;
           restore.disabled = discard.disabled = false;
         }
       }
@@ -3538,6 +3556,10 @@
           closeModal(null);
         }
       }
+      return;
+    }
+    if (!$("recovery-modal").hidden) {
+      if (ev.key === "F5") ev.preventDefault();
       return;
     }
     if (bindingWizardState || document.querySelector("dialog[open]")) {
