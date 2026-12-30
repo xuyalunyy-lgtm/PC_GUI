@@ -139,6 +139,17 @@ int main(int argc, char **argv) {
                   !fixtureBytes(other).contains("#define STUDIO_HAS_EVENTS"),
               "Unused event code was delivered");
 
+        // A mixed gallery can hide warnings in the per-kind feature guards.
+        // Compile these projects individually against each real LVGL SDK.
+        for (const auto &kind : {QString("list"), QString("textarea"), QString("table")}) {
+            auto single = plain;
+            QJsonObject widget{{"id", "only"}, {"type", kind}, {"w", 140}, {"h", 80}, {"text", "A\nB"}};
+            if (kind == "list")
+                widget["event"] = "picked";
+            single["pages"] = QJsonArray{QJsonObject{{"id", "home"}, {"widgets", QJsonArray{widget}}}};
+            check(studio::exportFirmware(single, dir + "-" + kind, &error, font), error);
+        }
+
         // What the project may not ask for.
         auto reject = [&](const QString &what, const QJsonObject &bad) {
             QString reason;

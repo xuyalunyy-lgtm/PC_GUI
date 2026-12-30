@@ -90,6 +90,14 @@ if(BUILD_TESTING)
             add_firmware_check(studio_runtime${tag} "${fixtures}" exported_sources firmware_check.c)
             # Data points, bindings and events of every kind.
             add_firmware_check(studio_data${tag} "${datas}" data_sources data_check.c)
+            foreach(kind IN ITEMS list textarea table)
+                set(single "${datas}/${version}-${kind}/firmware")
+                add_test(NAME studio_${kind}_only${tag}
+                    COMMAND "${STUDIO_TEST_CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror
+                        ${defines} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
+                        "-I${single}" -fsyntax-only "${single}/components/studio_widgets.c")
+                set_tests_properties(studio_${kind}_only${tag} PROPERTIES FIXTURES_REQUIRED data_sources)
+            endforeach()
             add_firmware_check(studio_sequence${tag} "${sequences}" sequence_sources sequence_check.c
                                -Woverlength-strings)
             add_firmware_check(studio_video${tag} "${videos}" video_sources video_check.c)

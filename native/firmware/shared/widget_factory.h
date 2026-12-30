@@ -357,6 +357,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
     return obj;
 }
 
+#if STUDIO_USE_ALL || defined(STUDIO_HAS_VALUE_BINDING)
 /* Writes a value that comes from the application into a control that
  * studio_create_control made. Kinds without a value are left alone. */
 static inline void studio_control_set(lv_obj_t *obj, int kind, int32_t value, int minimum, int maximum) {
@@ -436,6 +437,8 @@ static inline void studio_control_set(lv_obj_t *obj, int kind, int32_t value, in
         break;
     }
 }
+
+#endif
 
 /* What the user has set on a control. 0 for kinds without a value. */
 static inline int32_t studio_control_get(lv_obj_t *obj, int kind) {
