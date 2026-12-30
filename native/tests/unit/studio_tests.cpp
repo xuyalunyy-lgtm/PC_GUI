@@ -840,6 +840,53 @@ private slots:
         QVERIFY(Verifier::compare(image, bytes, doc).contains("home/warning"));
         QVERIFY(!Verifier::compare(image, {}, doc).isEmpty());
     }
+    void customSampleVerification_data() {
+        QTest::addColumn<QString>("version");
+        QTest::newRow("8.4") << QString("8.4.0");
+        QTest::newRow("9.5") << QString("9.5.0");
+    }
+    void customSampleVerification() {
+        QFETCH(QString, version);
+        auto project = exampleProject();
+        project["lvgl"] = version;
+        project["data"] =
+            QJsonArray{QJsonObject{{"id", "speed"}, {"type", "int"}, {"min", -500}, {"max", 500}},
+                       QJsonObject{{"id", "title"}, {"type", "text"}, {"chars", "厨房"}},
+                       QJsonObject{{"id", "empty"}, {"type", "text"}},
+                       QJsonObject{{"id", "ready"}, {"type", "bool"}},
+                       QJsonObject{{"id", "unset"}, {"type", "bool"}},
+                       QJsonObject{{"id", "zero"}, {"type", "int"}}};
+        auto pages = project["pages"].toArray();
+        for (int i = 0; i < pages.size(); ++i) {
+            auto page = pages[i].toObject();
+            QJsonArray items;
+            for (const auto id : {"speed", "title", "empty", "ready", "unset", "zero"}) {
+                auto w = makeWidget(id, "label", {10, int(items.size()) * 32, 280, 28}, "design");
+                if (w["id"] == "ready" || w["id"] == "unset")
+                    w["visibleSignal"] = id;
+                else
+                    w["textSignal"] = id;
+                items.append(w);
+            }
+            page["widgets"] = items;
+            pages[i] = page;
+        }
+        project["pages"] = pages;
+        Document doc;
+        QString error;
+        QVERIFY2(doc.load(project, &error), qPrintable(error));
+        Sample sample;
+        sample.custom = {{"speed", -235}, {"title", "厨房 A"}, {"empty", ""}, {"ready", false}, {"zero", 0}};
+        doc.setSample(sample);
+        Verifier verifier;
+        QSignalSpy results(&verifier, &Verifier::completed);
+        verifier.start(doc);
+        doc.setSample({}); // the verifier owns a snapshot across both pages
+        QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+        const auto result = results.takeFirst();
+        QVERIFY2(result.at(0).toBool(), qPrintable(result.at(1).toString()));
+        QVERIFY(result.at(1).toString().contains("全部 2 页"));
+    }
     void realWorkers() {
         Window window;
         window.show();

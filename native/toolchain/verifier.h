@@ -37,7 +37,7 @@ private:
     QStringList linkArgs;
     quint64 sourceRevision = 0;
     bool sizeReported = false;
-    QByteArray frame, header;
+    QByteArray frame, header, inputs;
     QTimer timeout;
     QImage reference;
     QProcess *process = nullptr;

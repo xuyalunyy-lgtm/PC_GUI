@@ -61,7 +61,29 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 }
 #endif
 
-static bool inject(int argc, arg_t **argv, int page) {
+/* Each optional record has a byte ID and a byte size. Zero size denotes
+   one host-native int32_t. Text includes its NUL so "" is not "unset". */
+static bool read_sample(void) {
+    const int id = fgetc(stdin);
+    const int size = fgetc(stdin);
+    if (id < 0 || id >= STUDIO_DATA_COUNT || size < 0)
+        return false;
+    if (!size) {
+        int32_t number;
+        return fread(&number, sizeof number, 1, stdin) == 1 &&
+               studio_data_set((studio_data_t)id, number) == STUDIO_OK;
+    }
+#ifdef STUDIO_DATA_TEXT_BYTES
+    char text[UINT8_MAX];
+    return fread(text, 1, (size_t)size, stdin) == (size_t)size && text[size - 1] == '\0' &&
+           !memchr(text, '\0', (size_t)size - 1) &&
+           studio_data_set_text((studio_data_t)id, text) == STUDIO_OK;
+#else
+    return false;
+#endif
+}
+
+static bool inject(int argc, arg_t **argv, int page, int samples) {
     const studio_operation_t operations[] = {STUDIO_TEMPERATURE, STUDIO_ALARM, STUDIO_DOOR, STUDIO_REPLACE};
     for (int i = 2; i < argc; ++i) {
         if (i < 5 && argv[i][0] == '-' && argv[i][1] == 0)
@@ -73,6 +95,9 @@ static bool inject(int argc, arg_t **argv, int page) {
             studio_post(operations[i - 2], (int32_t)sample) != STUDIO_OK)
             return false;
     }
+    for (int i = 0; i < samples; ++i)
+        if (!read_sample())
+            return false;
     if (page >= 0 && studio_post(STUDIO_REPLACE, page) != STUDIO_OK)
         return false;
     return studio_process() == STUDIO_OK;
@@ -103,7 +128,7 @@ static bool save(const arg_t *path, const uint8_t *pixels, size_t stride, int pa
 
 /* A fresh display, generated UI, input queue and drawing buffer for every
    check. Only the immutable executable and LVGL initialization are shared. */
-static int render(int argc, arg_t **argv, int page) {
+static int render(int argc, arg_t **argv, int page, int samples) {
     rendered = false;
 #if LVGL_VERSION_MAJOR == 8
     const size_t stride = STUDIO_WIDTH * sizeof(lv_color_t);
@@ -145,7 +170,7 @@ static int render(int argc, arg_t **argv, int page) {
     if (studio_start(host, NULL) != STUDIO_OK)
         return 3;
 #endif
-    if (!inject(argc, argv, page))
+    if (!inject(argc, argv, page, samples))
         return 4;
     lv_refr_now(display);
     if (!rendered || !save(argv[1], pixels, stride, page))
@@ -167,9 +192,10 @@ int entry(int argc, arg_t **argv) {
         return 1;
     lv_init();
     if (!batch_mode(argv[1]))
-        return render(argc, argv, -1);
-    /* --batch temperature alarm door. Read one zero-based page per line
-       and return FRAME <page>\n followed by exactly W * H * 4 RGBA bytes. */
+        return render(argc, argv, -1, 0);
+    /* --batch temperature alarm door. Each request is "<page>\n", or
+       "<page> <count>\n" followed by count binary samples. Return
+       FRAME <page>\n followed by exactly W * H * 4 RGBA bytes. */
     if (argc != 5)
         return 1;
 #ifdef _WIN32
@@ -181,9 +207,18 @@ int entry(int argc, arg_t **argv) {
         char *end;
         errno = 0;
         long page = strtol(line, &end, 10);
-        if (errno || end == line || *end != '\n' || page < 0 || page >= STUDIO_PAGE_COUNT)
+        if (errno || end == line || page < 0 || page >= STUDIO_PAGE_COUNT)
             return 1;
-        const int result = render(argc, argv, (int)page);
+        long samples = 0;
+        if (*end == ' ') {
+            const char *start = end + 1;
+            samples = strtol(start, &end, 10);
+            if (errno || end == start || samples < 0 || samples > STUDIO_DATA_COUNT)
+                return 1;
+        }
+        if (*end != '\n')
+            return 1;
+        const int result = render(argc, argv, (int)page, (int)samples);
         if (result)
             return result;
     }

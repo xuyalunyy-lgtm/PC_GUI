@@ -18,6 +18,35 @@ QString boolean(std::optional<bool> value) {
     return value ? (*value ? "1" : "0") : "-";
 }
 
+// Each page starts a fresh firmware instance. Replay the immutable sample over
+// stdin, outside the exported files and without the Windows command-line limit.
+QByteArray pageInputs(const Document &snapshot) {
+    QByteArray records;
+    int count = 0;
+    const auto &points = snapshot.dataPoints();
+    for (int id = 0; id < points.size(); ++id) {
+        const auto &point = points.at(id);
+        if (point.builtin)
+            continue;
+        const auto value = snapshot.dataValue(point);
+        if (value.isUndefined())
+            continue;
+        ++count;
+        records += char(id);
+        if (value.isString()) {
+            const auto text = value.toString().toUtf8();
+            records += char(text.size() + 1); // includes NUL, even for empty text
+            records += text;
+            records += '\0';
+        } else {
+            const qint32 number = value.toInt();
+            records += '\0'; // native int32_t, both processes run on this host
+            records.append(reinterpret_cast<const char *>(&number), sizeof number);
+        }
+    }
+    return count ? " " + QByteArray::number(count) + '\n' + records : QByteArray("\n");
+}
+
 // Keep these messages in sync with native/firmware/hosts/verify_main.c.
 QString runnerError(int code) {
     switch (code) {
@@ -79,6 +108,7 @@ void Verifier::cleanup() {
     snapshot.reset();
     reference = {};
     frame.clear();
+    inputs.clear();
     linkArgs.clear();
     workspace.reset();
 }
@@ -204,8 +234,9 @@ void Verifier::nextPage() {
     if (workspace != current)
         return;
     // The firmware and the preview render independently, in parallel.
-    const auto request = QByteArray::number(pageIndex) + '\n';
-    header = "FRAME " + request;
+    const auto pageNumber = QByteArray::number(pageIndex);
+    const auto request = pageNumber + inputs;
+    header = "FRAME " + pageNumber + '\n';
     frame.resize(0);
     if (process->write(request) != request.size()) {
         finish(false, phase + "时发送页面请求失败。");
@@ -233,6 +264,7 @@ void Verifier::compile() {
 }
 void Verifier::run() {
     const Sample sample = snapshot->sample();
+    inputs = pageInputs(*snapshot);
     phase = "启动独立固件程序";
     timeout.start(30000);
     launch(workspace->filePath(executableName("check")),
