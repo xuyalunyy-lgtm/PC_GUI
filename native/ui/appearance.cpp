@@ -321,7 +321,7 @@ void applyAppearance(QWidget *window) {
         QTabBar::tab:selected {color:$accent;border-bottom-color:$accent;font-weight:bold}
         QTabBar::tab:hover {background:$field}
         QAbstractItemView,QHeaderView::section,QTableCornerButton::section {border:0;outline:0;selection-color:$accent;selection-background-color:$selected}
-        QHeaderView::section {background:$field;padding:5px}
+        QHeaderView::section {background:$field;padding:5px;color:$subtle;font-size:12px;border-bottom:1px solid $edge}
         QListWidget::item {padding:6px 7px;border-radius:6px}
         QListWidget::item:hover,QTreeWidget::item:hover {background:$field}
         QListWidget::item:selected,QTreeWidget::item:selected {background:$selected;color:$accent}
@@ -348,18 +348,20 @@ void applyAppearance(QWidget *window) {
         }
         QCheckBox::indicator:checked:disabled {background:$muted;border-color:$muted}
         QCheckBox::indicator:hover {border-color:$accent}
+        QLineEdit:hover,QSpinBox:hover,QComboBox:hover,QPlainTextEdit:hover {border-color:$muted}
         QLineEdit:focus,QSpinBox:focus,QComboBox:focus,QPlainTextEdit:focus {border-color:$accent}
         QPushButton,QToolButton {background:$field;border:0;border-radius:6px;padding:6px 11px}
         QToolButton {background:transparent;padding:7px;border-radius:4px}
         QToolButton[compact=true]{padding:3px}
         QToolButton::menu-indicator {image:none}
         QToolButton:hover,QPushButton:hover,QToolButton:checked,QPushButton:checked {background:$selected;color:$accent}
+        QToolButton:pressed,QPushButton:pressed {background:$edge}
         QDialogButtonBox QPushButton {min-width:48px}
         QDialogButtonBox QPushButton:default {background:$primary;color:$onPrimary}
-        QDialogButtonBox QPushButton:default:hover {background:$primaryHover}
+        QDialogButtonBox QPushButton:default:hover,QDialogButtonBox QPushButton:default:pressed {background:$primaryHover}
         QToolButton#run {background:$primary;color:$onPrimary;padding:7px 13px;font-weight:bold;border-radius:6px}
-        QToolButton#run:hover {background:$primaryHover}
-        QToolButton#openSimulator {padding:7px 10px;border:1px solid $edge}
+        QToolButton#run:hover,QToolButton#run:pressed {background:$primaryHover}
+        QToolButton#openSimulator,QToolButton#exportMenu {padding:7px 10px;border:1px solid $edge}
         QToolButton[favorite=true] {background:transparent;color:$muted;padding:3px}
         QToolButton[favorite=true]:checked {color:$accent}
         QPushButton[section=true] {background:$field;color:$text;font-weight:bold;text-align:left;padding:5px 8px}
@@ -395,6 +397,11 @@ void applyAppearance(QWidget *window) {
         .replace("$flashBar", colors.flashBar.name())
         .replace("$destructive", colors.destructive.name());
     window->setStyleSheet(css);
+}
+
+void spaceDialog(QLayout *layout) {
+    layout->setContentsMargins(18, 16, 18, 16);
+    layout->setSpacing(12);
 }
 
 void addAppearanceMenu(QMenu *view, QWidget *window) {

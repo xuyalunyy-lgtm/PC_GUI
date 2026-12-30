@@ -164,6 +164,7 @@ void Window::configurePage() {
     QDialog dialog(this);
     dialog.setWindowTitle("页面与屏幕设置");
     auto form = new QFormLayout(&dialog);
+    spaceDialog(form);
     auto name = new QLineEdit(doc.page()["name"].toString());
     auto bg = colorField("页面背景色");
     bg->setText(doc.page()["bg"].toString());

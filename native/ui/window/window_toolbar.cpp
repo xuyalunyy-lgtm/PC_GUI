@@ -190,6 +190,7 @@ void Window::configureProject() {
     dialog.setWindowTitle("工程设置");
     dialog.setMinimumWidth(356);
     auto form = new QFormLayout(&dialog);
+    spaceDialog(form);
     auto version = new QComboBox;
     version->setObjectName("lvglVersion");
     version->addItems({"8.4.0", "9.5.0"});

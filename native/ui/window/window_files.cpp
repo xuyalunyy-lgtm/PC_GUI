@@ -1,4 +1,5 @@
 #include "window.h"
+#include "appearance.h"
 #include "draft_store.h"
 #include "logging.h"
 
@@ -115,6 +116,7 @@ void Window::showRecovery() {
     dialog.setObjectName("recoveryDialog");
     dialog.setWindowTitle("恢复工程草稿");
     auto layout = new QVBoxLayout(&dialog);
+    spaceDialog(layout);
     layout->addWidget(new QLabel("所选草稿将作为未保存的副本打开，原工程保持不变。"));
     auto list = new QListWidget;
     list->setObjectName("recoveryList");

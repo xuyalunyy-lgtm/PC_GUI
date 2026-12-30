@@ -4,6 +4,7 @@
 class QWidget;
 class QMenu;
 class QDockWidget;
+class QLayout;
 
 namespace studio {
 bool darkAppearance();
@@ -44,4 +45,6 @@ enum class Glyph {
     Overflow
 };
 QIcon glyph(Glyph shape);
+// The margins and row spacing shared by the dialogs.
+void spaceDialog(QLayout *layout);
 } // namespace studio

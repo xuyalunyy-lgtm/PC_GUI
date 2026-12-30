@@ -298,6 +298,7 @@ void Window::editDefinition() {
     dialog.setWindowTitle("编辑组件定义");
     dialog.setObjectName("definitionDialog");
     auto stack = new QVBoxLayout(&dialog);
+    spaceDialog(stack);
     auto header = new QHBoxLayout;
     stack->addLayout(header);
     auto name = new QLineEdit(def.value("name").toString());
@@ -481,6 +482,7 @@ void Window::changeLayout(bool page) {
     QDialog dialog(this);
     dialog.setWindowTitle(page ? "页面布局" : "容器布局");
     auto form = new QFormLayout(&dialog);
+    spaceDialog(form);
     auto mode =
         pick(params.value("layout").toString(),
              {{"自由定位", "absolute"}, {"弹性横排", "row"}, {"弹性纵排", "column"}, {"等分网格", "grid"}});
@@ -556,6 +558,7 @@ void Window::editControl() {
     QDialog dialog(this);
     dialog.setWindowTitle(controlName(type) + "设置");
     auto form = new QFormLayout(&dialog);
+    spaceDialog(form);
     QPlainTextEdit *text = nullptr;
     if (multiline(type)) {
         text = new QPlainTextEdit(w["text"].toString());
