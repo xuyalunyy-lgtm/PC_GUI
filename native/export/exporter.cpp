@@ -3,7 +3,7 @@
 #include "font_export.h"
 #include "publish.h"
 #include "firmware_assets.h"
-#include "../src/scene.h"
+#include "scene.h"
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -17,31 +17,34 @@
 #include <QSet>
 
 // The templates live in a static library, so explicitly retain its resources.
-static void registerTemplates()
-{
+static void registerTemplates() {
     Q_INIT_RESOURCE(templates);
 }
 
 namespace studio {
 namespace {
-using delivery::Files;
 using delivery::digest;
+using delivery::Files;
 const QString manifest = QStringLiteral(".studio-export.json");
 const QString checklist = QStringLiteral("更新清单.md");
 const QString headerName = QStringLiteral("firmware/studio_ui.h");
 
-bool fail(QString *error, const QString &reason)
-{
-    if (error) *error = reason;
+bool fail(QString *error, const QString &reason) {
+    if (error)
+        *error = reason;
     return false;
 }
 
-QByteArray literal(const QString &s)
-{
+QByteArray literal(const QByteArray &utf8) {
     // Emit UTF-8 independently of the firmware compiler's input encoding.
     // Fixed-width octal escapes cannot consume digits from the next character.
     QByteArray result("\"");
-    for (unsigned char ch : s.toUtf8()) {
+    qsizetype start = result.size();
+    for (unsigned char ch : utf8) {
+        if (result.size() - start >= 96) {
+            result += "\"\n        \"";
+            start = result.size();
+        }
         if (ch >= 32 && ch <= 126 && ch != '"' && ch != '\\' && ch != '?')
             result += char(ch);
         else {
@@ -54,52 +57,93 @@ QByteArray literal(const QString &s)
     return result + '"';
 }
 
-QByteArray color(const QJsonValue &input, const QString &fallback)
-{
+// C11's 4095-byte literal limit applies *after* adjacent literals are joined.
+// Keep longer UTF-8 values in one read-only, NUL-terminated array per distinct
+// value. Pages point directly at the bytes, just as for an ordinary literal.
+class PageStrings {
+public:
+    QByteArray reference(const QString &value) {
+        const auto bytes = value.toUtf8();
+        if (bytes.size() <= 4095)
+            return literal(bytes);
+        const auto found = refs.constFind(bytes);
+        if (found != refs.cend())
+            return found.value();
+        const QByteArray symbol = "studio_text_" + QByteArray::number(refs.size());
+        const QByteArray ref = "(const char *)" + symbol;
+        refs.insert(bytes, ref);
+        declarations += "extern const unsigned char " + symbol + "[];\n";
+        definitions += "\nconst unsigned char " + symbol + "[] = {";
+        appendByteArray(definitions, bytes + '\0');
+        definitions += "};\n";
+        return ref;
+    }
+
+    void write(Files &files, QByteArray &header) const {
+        if (refs.isEmpty())
+            return;
+        header += declarations + "\n";
+        files.insert("firmware/pages/studio_text.c", "#include \"pages/studio_pages.h\"\n" + definitions);
+    }
+
+private:
+    QHash<QByteArray, QByteArray> refs;
+    QByteArray declarations, definitions;
+};
+
+QByteArray color(const QJsonValue &input, const QString &fallback) {
     static const QRegularExpression re(QStringLiteral("\\A#[0-9A-Fa-f]{6}\\z"));
     const QString value = input.isUndefined() ? fallback : input.toString();
-    if (!re.match(value).hasMatch()) return {};
+    if (!re.match(value).hasMatch())
+        return {};
     return "0x" + value.mid(1).toLatin1().toLower() + "u";
 }
 
-QByteArray load(const QString &name)
-{
+QByteArray load(const QString &name) {
     QFile f(QStringLiteral(":/studio/export/runtime/") + name);
-    if (!f.open(QIODevice::ReadOnly)) return {};
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
     return f.readAll().replace("\r\n", "\n");
 }
 
-bool installTemplate(Files &files, const QString &path, const QString &source, QString *error)
-{
+bool installTemplate(Files &files, const QString &path, const QString &source, QString *error) {
     const auto bytes = load(source);
-    if (bytes.isEmpty()) return fail(error, QStringLiteral("缺少固件模板 %1。").arg(source));
+    if (bytes.isEmpty())
+        return fail(error, QStringLiteral("缺少固件模板 %1。").arg(source));
     files.insert("firmware/" + path, bytes);
     return true;
 }
 
-bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels,
-                 bool images, bool sequences, const QByteArray &video, QString *error)
-{
-    for (const QString &path : {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c",
-                                "core/studio_message.c", "core/studio_page_stack.c", "bindings/studio_bindings.c",
-                                "components/studio_widgets.c", "port/studio_port.h", "port/studio_storage.h"}) {
-        if (!installTemplate(files, path, path.section('/', -1) + ".in", error)) return false;
+bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
+                 bool sequences, const QByteArray &video, QString *error) {
+    for (const QString path :
+         {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c", "core/studio_message.c",
+          "core/studio_page_stack.c", "bindings/studio_bindings.c", "components/studio_widgets.c",
+          "port/studio_port.h", "port/studio_storage.h"}) {
+        if (!installTemplate(files, path, path.section('/', -1) + ".in", error))
+            return false;
     }
     QByteArray flags = "#ifndef STUDIO_FEATURES_H\n#define STUDIO_FEATURES_H\n\n";
     if (buttons) {
         flags += "#define STUDIO_HAS_BUTTON 1\n";
-        if (!installTemplate(files, "events/studio_events.c", "studio_events.c.in", error)) return false;
+        if (!installTemplate(files, "events/studio_events.c", "studio_events.c.in", error))
+            return false;
     }
-    if (labels) flags += "#define STUDIO_HAS_TEXT 1\n";
+    if (labels)
+        flags += "#define STUDIO_HAS_TEXT 1\n";
     if (images) {
-        if (!installTemplate(files, "components/widget_image.h", "widget_image.h", error)) return false;
+        if (!installTemplate(files, "components/widget_image.h", "widget_image.h", error))
+            return false;
         flags += "#define STUDIO_IMAGE_NATIVE 1\n";
-        if (sequences) flags += "#define STUDIO_USE_SEQUENCE 1\n";
-        if (!video.isEmpty()) files.insert("firmware/core/studio_video.c", video);
+        if (sequences)
+            flags += "#define STUDIO_USE_SEQUENCE 1\n";
+        if (!video.isEmpty())
+            files.insert("firmware/core/studio_video.c", video);
     }
     if (!controls.isEmpty()) {
-        for (const QString &name : {"widget_kind.h", "widget_factory.h", "widget_advanced.h"})
-            if (!installTemplate(files, "components/" + name, name, error)) return false;
+        for (const QString name : {"widget_kind.h", "widget_factory.h", "widget_advanced.h"})
+            if (!installTemplate(files, "components/" + name, name, error))
+                return false;
         flags += "#define STUDIO_USE_CONTROLS 1\n";
         for (const auto &kind : controls)
             flags += "#define STUDIO_USE_" + kind.toLatin1().toUpper() + " 1\n";
@@ -108,12 +152,12 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
     return true;
 }
 
-void emitSourceList(Files &files)
-{
+void emitSourceList(Files &files) {
     QByteArray paths;
     QByteArray cmake = "set(STUDIO_UI_INCLUDE_DIR \"${CMAKE_CURRENT_LIST_DIR}\")\nset(STUDIO_UI_SOURCES\n";
     for (auto it = files.cbegin(); it != files.cend(); ++it) {
-        if (!it.key().endsWith(".c")) continue;
+        if (!it.key().endsWith(".c"))
+            continue;
         const auto path = it.key().mid(9).toLatin1(); // relative to firmware/
         paths += path + "\n";
         cmake += "    \"${CMAKE_CURRENT_LIST_DIR}/" + path + "\"\n";
@@ -124,8 +168,7 @@ void emitSourceList(Files &files)
 
 // A sequence uses one descriptor and a single stride. If any frame has alpha
 // we must keep the original channels for *all* frames, including earlier ones.
-QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact)
-{
+QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact) {
     const auto frames = w["frames"].toArray();
     QByteArray packed(count * (compact ? 2 : v8 ? 3 : 4) * (frames.size() + 1), Qt::Uninitialized);
     auto *out = reinterpret_cast<uchar *>(packed.data());
@@ -134,10 +177,12 @@ QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact)
         const auto value = frame == 0 ? w["pixels"] : frames.at(frame - 1);
         const auto bytes = QByteArray::fromBase64Encoding(value.toString().toLatin1(),
                                                           QByteArray::AbortOnBase64DecodingErrors);
-        if (!bytes || bytes.decoded.size() != count * 4) return {};
+        if (!bytes || bytes.decoded.size() != count * 4)
+            return {};
         const auto *src = reinterpret_cast<const uchar *>(bytes.decoded.constData());
         for (int i = 0; i < count; ++i, src += 4) {
-            if (compact && src[3] != 255) return {};
+            if (compact && src[3] != 255)
+                return {};
             if (compact || v8) {
                 *out++ = ((src[1] & 28u) << 3) | (src[2] >> 3);
                 *out++ = (src[0] & 248u) | (src[1] >> 5);
@@ -146,7 +191,8 @@ QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact)
                 *out++ = src[1];
                 *out++ = src[0];
             }
-            if (!compact) *out++ = src[3];
+            if (!compact)
+                *out++ = src[3];
         }
     }
     return packed;
@@ -154,52 +200,56 @@ QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact)
 
 } // namespace
 
-bool firmware::compactImages(const QJsonObject &project)
-{
+bool firmware::compactImages(const QJsonObject &project) {
     const auto storage = project["imageStorage"];
     return storage.isUndefined() ? project["lvgl"] == "8.4.0" || project["example"] == "album"
                                  : storage == "rgb565";
 }
 
-firmware::PackedImage firmware::packImage(const QJsonObject &w, bool v8, bool allowCompact)
-{
+firmware::PackedImage firmware::packImage(const QJsonObject &w, bool v8, bool allowCompact) {
     const int width = w["w"].toInt(), height = w["h"].toInt();
-    if (width < 1 || height < 1 || width > 2047 || height > 2047) return {};
+    if (width < 1 || height < 1 || width > 2047 || height > 2047)
+        return {};
     const auto count = width * height;
     if (allowCompact && w["opacity"].toInt(255) == 255) {
         auto packed = imagePixels(w, count, v8, true);
-        if (!packed.isEmpty()) return {packed, true};
+        if (!packed.isEmpty())
+            return {packed, true};
     }
     return {imagePixels(w, count, v8, false), false};
 }
 
-void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, CharacterSets &sets)
-{
+void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, CharacterSets &sets) {
     const auto type = w["type"].toString();
-    if (type == "image") return;
+    if (type == "image")
+        return;
     const int size = w["fontSize"].toInt(16);
     auto displayed = w["text"].toString();
-    if (w["textSignal"] == "temperature") displayed += QStringLiteral("-0123456789 °C");
+    if (w["textSignal"] == "temperature")
+        displayed += QStringLiteral("-0123456789 °C");
     if (type == "spinbox" || type == "scale" || type == "meter" || type == "chart")
         displayed += QStringLiteral("+-0123456789. ");
     for (uint cp : displayed.toUcs4())
-        if (cp >= 32) sets[size].insert(cp);
+        if (cp >= 32)
+            sets[size].insert(cp);
     const int input = w["inputIndex"].toInt(-1);
     if (type == "keyboard" && input >= 0 && input < siblings.size()) {
         // Keyboard input is drawn with the target textarea's font.
         const int pixels = siblings.at(input).toObject()["fontSize"].toInt(16);
-        for (uint cp = 32; cp <= 126; ++cp) sets[pixels].insert(cp);
+        for (uint cp = 32; cp <= 126; ++cp)
+            sets[pixels].insert(cp);
     }
 }
 
 namespace {
 // Keep readable names for ordinary IDs. Bound external C identifiers and
 // disambiguate mixed case, punctuation and Unicode even on case-folding disks.
-QByteArray pageName(const QString &id, QSet<QByteArray> &used)
-{
+QByteArray pageName(const QString &id, QSet<QByteArray> &used) {
     static const QRegularExpression simple(QStringLiteral("\\A[a-z0-9_]{1,18}\\z"));
-    QByteArray key = simple.match(id).hasMatch() ? id.toLatin1()
-        : "p_" + QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    QByteArray key =
+        simple.match(id).hasMatch()
+            ? id.toLatin1()
+            : "p_" + QCryptographicHash::hash(id.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
     const auto base = key;
     for (int i = 2; used.contains(key); ++i)
         key = base.left(12) + "_" + QByteArray::number(i);
@@ -214,15 +264,17 @@ struct Asset {
 
 class Images {
 public:
-    QByteArray intern(const QByteArray &packed, bool animation)
-    {
-        if (packed.isEmpty()) return {};
+    QByteArray intern(const QByteArray &packed, bool animation) {
+        if (packed.isEmpty())
+            return {};
         const auto existing = index.constFind(packed);
-        if (existing != index.cend()) return data.at(existing.value()).symbol;
+        if (existing != index.cend())
+            return data.at(existing.value()).symbol;
         const auto digest = QCryptographicHash::hash(packed, QCryptographicHash::Sha256).toHex();
         const QByteArray base = (animation ? "studio_seq_" : "studio_img_") + digest.left(16);
         QByteArray symbol = base;
-        for (int i = 2; symbols.contains(symbol); ++i) symbol = base + "_" + QByteArray::number(i);
+        for (int i = 2; symbols.contains(symbol); ++i)
+            symbol = base + "_" + QByteArray::number(i);
         symbols.insert(symbol);
         index.insert(packed, data.size());
         data.append({symbol, packed, animation});
@@ -231,9 +283,9 @@ public:
 
     // Both builds use identical packed pixels. The interactive simulator alone
     // uses a private object section to skip textual conversion of large arrays.
-    bool write(Files &files, QFile *simulator, QString *error) const
-    {
-        if (data.isEmpty()) return true;
+    bool write(Files &files, QFile *simulator, QString *error) const {
+        if (data.isEmpty())
+            return true;
         QByteArray header = "#ifndef STUDIO_ASSETS_H\n#define STUDIO_ASSETS_H\n#include <stdint.h>\n\n";
         if (simulator) {
             if (!simulator->open(QIODevice::WriteOnly | QIODevice::NewOnly))
@@ -244,10 +296,12 @@ public:
             const auto &bytes = asset.bytes;
             if (simulator) {
                 const qint64 pad = (4 - simulator->pos() % 4) % 4;
-                if (pad && simulator->write("\0\0\0", pad) != pad) return fail(error, simulator->errorString());
+                if (pad && simulator->write("\0\0\0", pad) != pad)
+                    return fail(error, simulator->errorString());
                 header += "#define " + asset.symbol + " (studio_sim_pixels + " +
                           QByteArray::number(simulator->pos()) + ")\n";
-                if (simulator->write(bytes) != bytes.size()) return fail(error, simulator->errorString());
+                if (simulator->write(bytes) != bytes.size())
+                    return fail(error, simulator->errorString());
             } else {
                 const QString folder = asset.animation ? "animations/" : "images/";
                 header += "extern const " + imageElement(bytes.size()) + " " + asset.symbol + "[];\n";
@@ -257,23 +311,27 @@ public:
         }
         if (simulator) {
             const auto length = QByteArray::number(simulator->pos());
-            if (!simulator->flush()) return fail(error, simulator->errorString());
+            if (!simulator->flush())
+                return fail(error, simulator->errorString());
             simulator->close();
             files.insert("firmware/assets/studio_pixels.c",
-                "#include \"studio_assets.h\"\n"
-                "__asm__(\".section .rdata,\\\"dr\\\"\\n\"\n"
-                "        \".balign 4\\n\"\n"
-                "        \".globl studio_sim_pixels\\n\"\n"
-                "        \"studio_sim_pixels:\\n\"\n"
-                "        \".incbin \\\"output/firmware/studio_pixels.bin\\\"\\n\"\n"
-                "        \".if (. - studio_sim_pixels) != " + length + "\\n\"\n"
-                "        \".error \\\"Invalid simulator image size\\\"\\n\"\n"
-                "        \".endif\\n\"\n"
-                "        \".text\\n\");\n");
+                         "#include \"studio_assets.h\"\n"
+                         "__asm__(\".section .rdata,\\\"dr\\\"\\n\"\n"
+                         "        \".balign 4\\n\"\n"
+                         "        \".globl studio_sim_pixels\\n\"\n"
+                         "        \"studio_sim_pixels:\\n\"\n"
+                         "        \".incbin \\\"output/firmware/studio_pixels.bin\\\"\\n\"\n"
+                         "        \".if (. - studio_sim_pixels) != " +
+                             length +
+                             "\\n\"\n"
+                             "        \".error \\\"Invalid simulator image size\\\"\\n\"\n"
+                             "        \".endif\\n\"\n"
+                             "        \".text\\n\");\n");
         }
         files.insert("firmware/assets/studio_assets.h", header + "\n#endif\n");
         return true;
     }
+
 private:
     QHash<QByteArray, int> index;
     QSet<QByteArray> symbols;
@@ -287,14 +345,16 @@ struct VideoInfo {
 
 // Names are display-only metadata in the handoff notes. Never treat a name
 // as a path, C identifier, Markdown link or instruction to read a file.
-QString displayFilename(QString value)
-{
+QString displayFilename(QString value) {
     value = value.replace('\\', '/').section('/', -1).left(255);
     QString result;
     for (const auto cp : value.toUcs4()) {
-        if (QChar::isSpace(cp)) result += ' ';
-        else if (!QChar::isPrint(cp) || cp == '`' || cp == '<' || cp == '>') result += '_';
-        else result += QChar::fromUcs4(cp);
+        if (QChar::isSpace(cp))
+            result += ' ';
+        else if (!QChar::isPrint(cp) || cp == '`' || cp == '<' || cp == '>')
+            result += '_';
+        else
+            result += QChar::fromUcs4(cp);
     }
     result = result.trimmed();
     return result.isEmpty() ? QStringLiteral("未提供文件名") : result;
@@ -306,8 +366,7 @@ struct MediaInfo {
 };
 
 bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPath, MediaInfo &media,
-                QString *error, QFile *simulatorAssets = nullptr)
-{
+                QString *error, QFile *simulatorAssets = nullptr) {
     static const bool ready = (registerTemplates(), true);
     Q_UNUSED(ready);
     const auto version = project["lvgl"].toString();
@@ -322,8 +381,8 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     const int width = project["width"].toInt(), height = project["height"].toInt();
     const int keep = project["keepParents"].toInt(1);
     const QJsonArray pages = project["pages"].toArray();
-    if (width < 1 || height < 1 || width > 32767 || height > 32767 ||
-        keep < 0 || keep > 65534 || pages.isEmpty() || pages.size() >= 65535)
+    if (width < 1 || height < 1 || width > 32767 || height > 32767 || keep < 0 || keep > 65534 ||
+        pages.isEmpty() || pages.size() >= 65535)
         return fail(error, QStringLiteral("画布尺寸、父页保留层数或页数无效。"));
 
     QMap<QString, int> indices;
@@ -351,28 +410,31 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                     return fail(error, QStringLiteral("页面 %1 的图片帧数或播放间隔无效。").arg(id));
                 sequences |= count > 0;
                 const auto clip = widget["videoId"].toString();
-                if (!clip.isEmpty()) media.videos.insert(clip, VideoInfo{});
+                if (!clip.isEmpty())
+                    media.videos.insert(clip, VideoInfo{});
             }
         }
     }
     media.images = used.remove("image");
     const bool buttons = used.contains("button");
-    for (auto basic : {"box", "button", "label"}) used.remove(basic);
+    for (auto basic : {"box", "button", "label"})
+        used.remove(basic);
     auto controls = used.values();
     controls.sort();
     const int initial = indices.value(project["initialPage"].toString(), -1);
-    if (initial < 0) return fail(error, QStringLiteral("起始页面不存在。"));
+    if (initial < 0)
+        return fail(error, QStringLiteral("起始页面不存在。"));
 
     QByteArray header = load("studio_ui.h.in");
     if (header.isEmpty())
         return fail(error, QStringLiteral("缺少固件代码模板。"));
     header.replace("@MAJOR@", version.left(1).toLatin1())
-          .replace("@MINOR@", version.mid(2, 1).toLatin1())
-          .replace("@WIDTH@", QByteArray::number(width))
-          .replace("@HEIGHT@", QByteArray::number(height))
-          .replace("@PAGE_COUNT@", QByteArray::number(pages.size()))
-          .replace("@KEEP@", QByteArray::number(keep))
-          .replace("@STACK@", QByteArray::number(qMax(32, keep + 1)));
+        .replace("@MINOR@", version.mid(2, 1).toLatin1())
+        .replace("@WIDTH@", QByteArray::number(width))
+        .replace("@HEIGHT@", QByteArray::number(height))
+        .replace("@PAGE_COUNT@", QByteArray::number(pages.size()))
+        .replace("@KEEP@", QByteArray::number(keep))
+        .replace("@STACK@", QByteArray::number(qMax(32, keep + 1)));
     QByteArray api, video;
     if (!media.videos.isEmpty()) {
         // resolveProject validates references. Never decode or emit mp4 here.
@@ -384,10 +446,11 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         }
         api = load("video.h.in");
         video = load("video.c.in");
-        if (api.isEmpty() || video.isEmpty()) return fail(error, QStringLiteral("缺少视频接口模板。"));
+        if (api.isEmpty() || video.isEmpty())
+            return fail(error, QStringLiteral("缺少视频接口模板。"));
         api.replace("@VIDEO_BYTES@", version == "8.4.0" ? "3" : "4")
-           .replace("@COMPACT_VIDEO@", media.compact ? "1" : "0")
-           .replace("@VIDEO_FORMAT@", version == "8.4.0" ? "little-endian RGB565 + A8" : "BGRA8888");
+            .replace("@COMPACT_VIDEO@", media.compact ? "1" : "0")
+            .replace("@VIDEO_FORMAT@", version == "8.4.0" ? "little-endian RGB565 + A8" : "BGRA8888");
         video.replace("@COMPACT_VIDEO@", media.compact ? "1" : "0");
     }
     header.replace("@VIDEO_API@", api);
@@ -408,8 +471,8 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         table += "    &" + name + ",\n";
         names.append(name);
     }
-    ids += "#define INITIAL_PAGE " + names.at(initial).toUpper() + "\n\n#endif\n";
-    files.insert("firmware/pages/studio_pages.h", ids);
+    ids += "#define INITIAL_PAGE " + names.at(initial).toUpper() + "\n\n";
+    PageStrings strings;
     files.insert("firmware/pages/studio_pages.c", registry + "\n" + table + "};\n");
     for (int pi = 0; pi < pages.size(); ++pi) {
         const auto page = pages.at(pi).toObject();
@@ -420,7 +483,8 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             return fail(error, QStringLiteral("页面 %1 的背景色或控件列表无效。").arg(id));
         QByteArray layout = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n";
         bool needsAssets = false;
-        if (!widgets.isEmpty()) layout += "\nstatic const widget_t widgets[] = {\n";
+        if (!widgets.isEmpty())
+            layout += "\nstatic const widget_t widgets[] = {\n";
         QSet<QString> seen;
         for (const auto entry : widgets) {
             const auto w = entry.toObject();
@@ -445,38 +509,47 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 }
             }
             if (name.isEmpty() || name.contains(QChar::Null) || seen.contains(name) ||
-                text.contains(QChar::Null) ||
-                x < -32768 || x > 32767 || y < -32768 || y > 32767 || ww < 1 || ww > 32767 ||
-                wh < 1 || wh > 32767 || opacity < 0 || opacity > 255 || radius < 0 || radius > 65535 ||
-                size < 1 || size > 128 || background.isEmpty() || foreground.isEmpty() ||
+                text.contains(QChar::Null) || x < -32768 || x > 32767 || y < -32768 || y > 32767 || ww < 1 ||
+                ww > 32767 || wh < 1 || wh > 32767 || opacity < 0 || opacity > 255 || radius < 0 ||
+                radius > 65535 || size < 1 || size > 128 || background.isEmpty() || foreground.isEmpty() ||
                 (!signal.isEmpty() && signal != "alarm" && signal != "door") ||
                 (!binding.isEmpty() && (binding != "temperature" || control || image)) || target < 0 ||
-                (!action.isEmpty() && (!button || (action != "push" && action != "back" && action != "confirm"))))
-                return fail(error, QStringLiteral("页面 %1 的控件 %2 包含无效属性、绑定或动作。").arg(id, name));
+                (!action.isEmpty() &&
+                 (!button || (action != "push" && action != "back" && action != "confirm"))))
+                return fail(error,
+                            QStringLiteral("页面 %1 的控件 %2 包含无效属性、绑定或动作。").arg(id, name));
             seen.insert(name);
-            const auto packed = image ? firmware::packImage(w, version == "8.4.0", media.compact)
-                                      : firmware::PackedImage{};
+            const auto packed =
+                image ? firmware::packImage(w, version == "8.4.0", media.compact) : firmware::PackedImage{};
             const auto payload = image ? images.intern(packed.bytes, !w["frames"].toArray().isEmpty())
-                                       : literal(text);
+                                       : strings.reference(text);
             if (payload.isEmpty())
                 return fail(error, QStringLiteral("页面 %1 的图片 %2 缺少有效 RGBA 像素。").arg(id, name));
-            if (!image && !control && (!text.isEmpty() || !binding.isEmpty())) labels = true;
+            if (!image && !control && (!text.isEmpty() || !binding.isEmpty()))
+                labels = true;
             firmware::collectGlyphs(w, widgets, sets);
             QByteArray flags = button ? "BUTTON" : image ? "IMAGE_ASSET" : "0";
-            if (packed.rgb565) flags += " | IMAGE_RGB565";
-            if (w["initialHidden"].toBool()) flags += " | INITIAL_HIDDEN";
-            if (!binding.isEmpty()) flags += " | TEMPERATURE";
+            if (packed.rgb565)
+                flags += " | IMAGE_RGB565";
+            if (w["initialHidden"].toBool())
+                flags += " | INITIAL_HIDDEN";
+            if (!binding.isEmpty())
+                flags += " | TEMPERATURE";
             const auto key = image ? w["videoId"].toString() : action == "confirm" ? name : QString{};
             needsAssets |= image;
             // Human-readable annotations stay out of the binary. The comment
             // accepts no line breaks, comment terminators or trigraphs.
             auto hint = name.left(96);
             hint.replace(QRegularExpression("[^a-zA-Z0-9_./-]"), "_");
-            layout += "    /* " + hint.toLatin1() + " (" + type.toLatin1() + ") */\n    {\n"
-                      "        .data = " + payload + ",";
-            if (!key.isEmpty()) layout += " .intent_id = " + literal(key) + ",";
+            layout += "    /* " + hint.toLatin1() + " (" + type.toLatin1() +
+                      ") */\n    {\n"
+                      "        .data = " +
+                      payload + ",";
+            if (!key.isEmpty())
+                layout += " .intent_id = " + strings.reference(key) + ",";
             layout += "\n        .x = " + QByteArray::number(x) + ", .y = " + QByteArray::number(y) +
-                      ", .width = " + QByteArray::number(ww) + ", .height = " + QByteArray::number(wh) + ",\n";
+                      ", .width = " + QByteArray::number(ww) + ", .height = " + QByteArray::number(wh) +
+                      ",\n";
             if (!image)
                 layout += "        .bg = " + background + ", .fg = " + foreground +
                           ", .radius = " + QByteArray::number(radius) + ",\n";
@@ -488,31 +561,44 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 layout += "        .pixels = " + QByteArray::number(size) + ",\n";
                 if (action == "push")
                     layout += "        .target = " + names.at(target).toUpper() + ",\n";
-                if (type == "keyboard") layout += "        .target = " + QByteArray::number(target) + ",\n";
+                if (type == "keyboard")
+                    layout += "        .target = " + QByteArray::number(target) + ",\n";
             }
             if (control) {
                 layout += "        .kind = STUDIO_WIDGET_" + type.toLatin1().toUpper() +
-                          ", .value = " + QByteArray::number(value) + ", .minimum = " +
-                          QByteArray::number(minimum) + ", .maximum = " + QByteArray::number(maximum) + ",\n";
+                          ", .value = " + QByteArray::number(value) +
+                          ", .minimum = " + QByteArray::number(minimum) +
+                          ", .maximum = " + QByteArray::number(maximum) + ",\n";
             }
             if (!signal.isEmpty())
-                layout += signal == "alarm" ? "        .signal = ALARM_SIGNAL,\n" : "        .signal = DOOR_SIGNAL,\n";
+                layout += signal == "alarm" ? "        .signal = ALARM_SIGNAL,\n"
+                                            : "        .signal = DOOR_SIGNAL,\n";
             if (!action.isEmpty())
-                layout += action == "push" ? "        .action = PUSH_PAGE,\n" :
-                          action == "back" ? "        .action = GO_BACK,\n" : "        .action = CONFIRM,\n";
+                layout += action == "push"   ? "        .action = PUSH_PAGE,\n"
+                          : action == "back" ? "        .action = GO_BACK,\n"
+                                             : "        .action = CONFIRM,\n";
             layout += "    },\n";
         }
-        if (needsAssets) layout.prepend("#include \"assets/studio_assets.h\"\n");
-        if (!widgets.isEmpty()) layout += "};\n";
+        if (needsAssets)
+            layout.prepend("#include \"assets/studio_assets.h\"\n");
+        if (!widgets.isEmpty())
+            layout += "};\n";
         const auto &symbol = names.at(pi);
-        layout += "\nconst page_t " + symbol + " = {\n    .id = " + literal(id) + ", .bg = " + bg + ",\n";
-        if (!widgets.isEmpty()) layout += "    .widgets = widgets, .count = sizeof(widgets) / sizeof(widgets[0]),\n";
+        layout +=
+            "\nconst page_t " + symbol + " = {\n    .id = " + strings.reference(id) + ", .bg = " + bg + ",\n";
+        if (!widgets.isEmpty())
+            layout += "    .widgets = widgets, .count = sizeof(widgets) / sizeof(widgets[0]),\n";
         layout += "};\n";
         files.insert("firmware/pages/" + QString::fromLatin1(symbol) + ".c", layout);
     }
-    if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, video, error)) return false;
-    if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error)) return false;
-    if (!images.write(files, simulatorAssets, error)) return false;
+    strings.write(files, ids);
+    files.insert("firmware/pages/studio_pages.h", ids + "#endif\n");
+    if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, video, error))
+        return false;
+    if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error))
+        return false;
+    if (!images.write(files, simulatorAssets, error))
+        return false;
     files.insert(headerName, header);
     emitSourceList(files);
     return true;
@@ -520,9 +606,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
 } // namespace
 
 bool exportSimulatorFirmware(const QJsonObject &project, const QString &outputDir, QString *error,
-                             const QString &fontPath)
-{
-    if (error) error->clear();
+                             const QString &fontPath) {
+    if (error)
+        error->clear();
     const QDir out(outputDir);
     if (out.dirName() != "output" || !out.mkpath(".") || !out.mkdir("firmware"))
         return fail(error, QStringLiteral("模拟器需要全新的临时目录 output/firmware。"));
@@ -533,7 +619,8 @@ bool exportSimulatorFirmware(const QJsonObject &project, const QString &outputDi
     Files files;
     MediaInfo media;
     QFile assets(out.filePath("firmware/studio_pixels.bin"));
-    if (!emitLayout(expanded, files, fontPath, media, error, &assets)) return false;
+    if (!emitLayout(expanded, files, fontPath, media, error, &assets))
+        return false;
     for (auto it = files.cbegin(); it != files.cend(); ++it) {
         QFile file(out.filePath(it.key()));
         if (!out.mkpath(QFileInfo(file).path()) || !file.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
@@ -543,37 +630,49 @@ bool exportSimulatorFirmware(const QJsonObject &project, const QString &outputDi
     return true;
 }
 
-bool exportFirmware(const QJsonObject &project, const QString &outputDir, QString *error, const QString &fontPath)
-{
-    if (error) error->clear();
-    if (outputDir.trimmed().isEmpty()) return fail(error, QStringLiteral("请选择独立的导出目录。"));
+bool exportFirmware(const QJsonObject &project, const QString &outputDir, QString *error,
+                    const QString &fontPath) {
+    if (error)
+        error->clear();
+    if (outputDir.trimmed().isEmpty())
+        return fail(error, QStringLiteral("请选择独立的导出目录。"));
     Files files;
     QString reason;
     const auto expanded = resolveProject(project, &reason);
     if (expanded.isEmpty() || !reason.isEmpty())
         return fail(error, reason.isEmpty() ? QStringLiteral("无法展开工程。") : reason);
     MediaInfo media;
-    if (!emitLayout(expanded, files, fontPath, media, error)) return false;
+    if (!emitLayout(expanded, files, fontPath, media, error))
+        return false;
     QDir out(outputDir);
-    if (!out.mkpath(".")) return fail(error, QStringLiteral("无法创建导出目录。"));
+    if (!out.mkpath("."))
+        return fail(error, QStringLiteral("无法创建导出目录。"));
     QLockFile lock(out.filePath(".studio-export.lock"));
     lock.setStaleLockTime(0); // A large export may outlast the default stale interval.
-    if (!lock.tryLock()) return fail(error, QStringLiteral("无法锁定导出目录。"));
+    if (!lock.tryLock())
+        return fail(error, QStringLiteral("无法锁定导出目录。"));
     files.insert(checklist, {});
     QJsonObject previous;
-    if (!delivery::ownedFiles(out, files, previous, error)) return false;
-    QString notes = QStringLiteral("# LVGL %1 交付清单\n\n将 firmware 目录内的文件复制到独立 UI 目录。"
-        "请将 firmware 加入头文件搜索路径，按 ui_sources.txt 逐项编译所有 C 文件（C11）。\n"
-        "CMake 可 include(firmware/ui_sources.cmake)，使用 STUDIO_UI_SOURCES 与 STUDIO_UI_INCLUDE_DIR。\n"
-        "从旧版升级时从工程移除单文件 studio_ui.c，保留 studio_ui.h 调用方式。不要同时编译两个版本。\n"
-        "平台同步、业务逻辑与手写代码放在生成目录之外。需要映射到外部 Flash 时可由构建系统定义 STUDIO_ASSET_STORAGE。\n\n")
-        .arg(project["lvgl"].toString());
+    if (!delivery::ownedFiles(out, files, previous, error))
+        return false;
+    QString notes =
+        QStringLiteral(
+            "# LVGL %1 交付清单\n\n将 firmware 目录内的文件复制到独立 UI 目录。"
+            "请将 firmware 加入头文件搜索路径，按 ui_sources.txt 逐项编译所有 C 文件（C11）。\n"
+            "CMake 可 include(firmware/ui_sources.cmake)，使用 STUDIO_UI_SOURCES 与 STUDIO_UI_INCLUDE_DIR。\n"
+            "从旧版升级时从工程移除单文件 studio_ui.c，保留 studio_ui.h 调用方式。不要同时编译两个版本。\n"
+            "平台同步、业务逻辑与手写代码放在生成目录之外。需要映射到外部 Flash 时可由构建系统定义 "
+            "STUDIO_ASSET_STORAGE。\n\n")
+            .arg(project["lvgl"].toString());
     QJsonObject hashes;
     for (const auto &name : files.keys()) {
-        if (name == checklist) continue;
+        if (name == checklist)
+            continue;
         const auto hash = digest(files[name]);
-        const auto change = !QFile::exists(out.filePath(name)) ? QStringLiteral("新增") :
-            (previous[name].toString() == hash ? QStringLiteral("未变") : QStringLiteral("更新"));
+        const auto change =
+            !QFile::exists(out.filePath(name))
+                ? QStringLiteral("新增")
+                : (previous[name].toString() == hash ? QStringLiteral("未变") : QStringLiteral("更新"));
         notes += QStringLiteral("- %1  %2\n").arg(change, name);
         hashes.insert(name, hash);
     }
@@ -584,20 +683,22 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
         if (media.compact)
             notes += QStringLiteral("\n全不透明的图片和动图使用小端 RGB565，每像素 2 字节。"
                                     "含透明像素或控件透明度低于 255 时，整段保留透明通道。");
-        else notes += QStringLiteral("\n本工程按原生精度保存所有图片、动图和常规接口提交的视频帧。");
+        else
+            notes += QStringLiteral("\n本工程按原生精度保存所有图片、动图和常规接口提交的视频帧。");
         if (project["lvgl"] == "8.4.0")
             notes += QStringLiteral("透明格式为 RGB565 加逐像素透明度。请在 lv_conf.h 设置 "
                                     "LV_COLOR_DEPTH 为 16、LV_COLOR_16_SWAP 为 0。\n");
-        else notes += media.compact
-            ? QStringLiteral("透明格式为 BGRA8888。请启用 RGB565 和 ARGB8888 绘制支持。\n")
-            : QStringLiteral("图片使用 BGRA8888 字节顺序。请启用 ARGB8888 绘制支持。\n");
+        else
+            notes += media.compact
+                         ? QStringLiteral("透明格式为 BGRA8888。请启用 RGB565 和 ARGB8888 绘制支持。\n")
+                         : QStringLiteral("图片使用 BGRA8888 字节顺序。请启用 ARGB8888 绘制支持。\n");
     }
     notes += QStringLiteral("\n初始化 LVGL 后调用 studio_start，在 UI 循环中调用 studio_process。"
                             "按 studio_ui.h 配置平台回调，使用 studio_post 投递数据与页面请求。"
                             "文字所需的字形已随代码生成，可选用自定义字库。\n");
     if (!media.videos.isEmpty()) {
         notes += QStringLiteral("\n## 视频接入\n\n默认显示封面，生成目录不含 MP4 文件或解码器。"
-                               "板端需按下列 ID 提供媒体文件和解码服务。\n\n");
+                                "板端需按下列 ID 提供媒体文件和解码服务。\n\n");
         for (auto it = media.videos.cbegin(); it != media.videos.cend(); ++it)
             notes += QStringLiteral("- `%1` → `%2`，时长 %3 ms\n")
                          .arg(it.key(), it->name, QString::number(it->durationMs));

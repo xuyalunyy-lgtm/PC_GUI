@@ -4,14 +4,12 @@
 #include <cstring>
 
 namespace studio {
-constexpr qsizetype initializerSize(qsizetype count)
-{
+constexpr qsizetype initializerSize(qsizetype count) {
     return 5 * count + 5 * ((count + 23) / 24) + 1;
 }
 
 // One source line per 24 bytes, shared by image assets and font masks.
-inline void appendByteArray(QByteArray &source, const QByteArray &bytes)
-{
+inline void appendByteArray(QByteArray &source, const QByteArray &bytes) {
     constexpr char hex[] = "0123456789abcdef";
     const auto at = source.size();
     source.resize(at + initializerSize(bytes.size()));
@@ -36,13 +34,11 @@ inline void appendByteArray(QByteArray &source, const QByteArray &bytes)
 // Image and animation strides still use the exact, unpadded pixel counts.
 constexpr qsizetype wordThreshold = 4096;
 
-inline QByteArray imageElement(qsizetype count)
-{
+inline QByteArray imageElement(qsizetype count) {
     return count < wordThreshold ? "uint8_t" : "uint64_t";
 }
 
-inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels)
-{
+inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels) {
     QByteArray out = "#include <stdint.h>\n#include \"port/studio_storage.h\"\n\n";
     const auto bytes = pixels.size();
     if (bytes < wordThreshold) {
@@ -53,7 +49,8 @@ inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels
     }
     out += "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n"
            "#error \"Generated LVGL assets require a little-endian target\"\n#endif\n"
-           "STUDIO_ASSET_STORAGE const uint64_t " + symbol + "[] = {\n";
+           "STUDIO_ASSET_STORAGE const uint64_t " +
+           symbol + "[] = {\n";
     constexpr char hex[] = "0123456789abcdef";
     const auto words = (bytes + 7) / 8;
     const auto start = out.size();
@@ -74,11 +71,12 @@ inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels
         }
         std::memcpy(dest, "ULL,", 4);
         dest += 4;
-        if (word % 6 == 5 || word + 1 == words) *dest++ = '\n';
+        if (word % 6 == 5 || word + 1 == words)
+            *dest++ = '\n';
     }
     Q_ASSERT(dest == out.constData() + out.size());
     out += "};\n_Static_assert(sizeof(" + symbol + ") == " + QByteArray::number(words * 8) +
            ", \"Incomplete pixel array\");\n";
     return out;
 }
-}
+} // namespace studio

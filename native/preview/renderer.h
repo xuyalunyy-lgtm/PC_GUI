@@ -28,15 +28,13 @@ int preview_kind(const char *name);
 /* A worker owns one display. Fonts must outlive the objects created with them. */
 preview_display *preview_create(int width, int height);
 void preview_destroy(preview_display *view);
-bool preview_render(preview_display *view, unsigned background,
-                    const preview_widget *items, int count);
+bool preview_render(preview_display *view, unsigned background, const preview_widget *items, int count);
 /* Same scene, same objects. Runtime data may change only labels and visibility. */
-void preview_update(preview_display *view, const preview_widget *before,
-                    const preview_widget *after, int count);
+void preview_update(preview_display *view, const preview_widget *before, const preview_widget *after,
+                    int count);
 /* Replace one static image's owned pixels without advancing time or input.
    Defer refresh only when restoring posters before preview_update. */
-bool preview_video(preview_display *view, int index, const uint8_t *rgba,
-                   size_t bytes, bool refresh);
+bool preview_video(preview_display *view, int index, const uint8_t *rgba, size_t bytes, bool refresh);
 /* Returns a zero-based widget index, or -1 if LVGL emitted no click. */
 int preview_pointer(preview_display *view, int x, int y, bool pressed);
 void preview_cancel_pointer(preview_display *view);

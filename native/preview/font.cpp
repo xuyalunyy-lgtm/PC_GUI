@@ -2,16 +2,15 @@
 #include <QImage>
 #include <cstring>
 
-FontSet::FontSet(const QString &path) : source(path, 16, QFont::PreferNoHinting) {}
+FontSet::FontSet(const QString &path) : source(path, 16, QFont::PreferNoHinting) {
+}
 
-const lv_font_t *FontSet::at(int size)
-{
+const lv_font_t *FontSet::at(int size) {
     return sizes.try_emplace(size, source, size, cache).first->second.handle();
 }
 
 PreviewFont::PreviewFont(QRawFont source, int size, GlyphCache &storage)
-    : raw(std::move(source)), cache(storage)
-{
+    : raw(std::move(source)), cache(storage) {
     raw.setPixelSize(size);
     font.get_glyph_dsc = describe;
     font.get_glyph_bitmap = bitmap;
@@ -20,23 +19,24 @@ PreviewFont::PreviewFont(QRawFont source, int size, GlyphCache &storage)
     font.dsc = this;
 }
 
-const Glyph *PreviewFont::glyph(const lv_font_t *font, uint32_t codepoint)
-{
+const Glyph *PreviewFont::glyph(const lv_font_t *font, uint32_t codepoint) {
     auto self = static_cast<const PreviewFont *>(font->dsc);
     const quint64 key = (quint64(self->raw.pixelSize()) << 32) | codepoint;
-    if(auto found = self->cache.object(key)) return found;
+    if (auto found = self->cache.object(key))
+        return found;
     auto item = std::make_unique<Glyph>();
-    if(!rasterizeGlyph(self->raw, codepoint, *item)) return nullptr;
+    if (!rasterizeGlyph(self->raw, codepoint, *item))
+        return nullptr;
     const qsizetype cost = sizeof(Glyph) + item->mask.size();
-    if(!self->cache.insert(key, item.release(), cost)) return nullptr;
+    if (!self->cache.insert(key, item.release(), cost))
+        return nullptr;
     return self->cache.object(key);
 }
 
-bool PreviewFont::describe(const lv_font_t *font, lv_font_glyph_dsc_t *out,
-                           uint32_t letter, uint32_t)
-{
+bool PreviewFont::describe(const lv_font_t *font, lv_font_glyph_dsc_t *out, uint32_t letter, uint32_t) {
     auto item = glyph(font, letter);
-    if(!item) return false;
+    if (!item)
+        return false;
     out->adv_w = item->advance;
     out->box_w = item->width;
     out->box_h = item->height;
@@ -54,22 +54,23 @@ bool PreviewFont::describe(const lv_font_t *font, lv_font_glyph_dsc_t *out,
 }
 
 #ifdef PREVIEW_LVGL8
-const uint8_t *PreviewFont::bitmap(const lv_font_t *font, uint32_t letter)
-{
+const uint8_t *PreviewFont::bitmap(const lv_font_t *font, uint32_t letter) {
     auto item = glyph(font, letter);
     return item ? reinterpret_cast<const uint8_t *>(item->mask.constData()) : nullptr;
 }
 #else
-const void *PreviewFont::bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer)
-{
+const void *PreviewFont::bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer) {
     auto item = glyph(info->resolved_font, info->gid.index);
-    if(!item) return nullptr;
-    if(info->req_raw_bitmap) return item->mask.constData();
-    if(!buffer || buffer->header.stride < item->width ||
-       buffer->data_size < size_t(buffer->header.stride) * item->height) return nullptr;
-    for(int y = 0; y < item->height; ++y)
-        std::memcpy(buffer->data + y * buffer->header.stride,
-                    item->mask.constData() + y * item->width, item->width);
+    if (!item)
+        return nullptr;
+    if (info->req_raw_bitmap)
+        return item->mask.constData();
+    if (!buffer || buffer->header.stride < item->width ||
+        buffer->data_size < size_t(buffer->header.stride) * item->height)
+        return nullptr;
+    for (int y = 0; y < item->height; ++y)
+        std::memcpy(buffer->data + y * buffer->header.stride, item->mask.constData() + y * item->width,
+                    item->width);
     return buffer;
 }
 #endif

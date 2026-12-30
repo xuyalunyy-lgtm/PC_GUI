@@ -2,9 +2,9 @@
 
 **Qt 新编辑器 LVGLStudio 是本机默认正式版，后续只迭代 [native/](native/README.md)。** 支持 Windows x64 下的 LVGL 8.4.0 和 9.5.0 原生预览、C 代码导出和离线编译验证。
 
-- 本机启动 [LVGLStudio.exe](build/windows/dist/LVGLStudio/LVGLStudio.exe)。
-- 分享时只发 [LVGLStudio-windows-x64.zip](build/windows/LVGLStudio-windows-x64.zip)。完整解压后双击 `LVGLStudio.exe`，无需另装 SDK。ZIP 不含个人影集素材。
-- 在仓库根目录执行 `pwsh -NoProfile -File native/package-windows.ps1` 重新打包。详见[构建与验证](native/README.md#从源码构建)。
+- 本机启动 [LVGLStudio.exe](release/LVGLStudio/LVGLStudio.exe)。
+- 分享时只发 [LVGLStudio-windows-x64.zip](release/LVGLStudio-windows-x64.zip)。完整解压后双击 `LVGLStudio.exe`，无需另装 SDK。ZIP 不含个人影集素材。
+- 在仓库根目录执行 `pwsh -NoProfile -File native/tools/package-windows.ps1` 重新打包。正式版发布在 `release/`，开发依赖保存在 `runtime/`，编译缓存和临时测试输出放在 `build/`。详见[构建与验证](native/README.md#从源码构建)。
 
 ## 旧版 LVGLGui 历史参考
 

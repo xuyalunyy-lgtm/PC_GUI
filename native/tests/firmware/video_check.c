@@ -1,0 +1,211 @@
+#include "studio_ui.h"
+
+#undef NDEBUG
+#include <assert.h>
+#include <string.h>
+
+static uint16_t screen[STUDIO_WIDTH * STUDIO_HEIGHT];
+#if LVGL_VERSION_MAJOR == 8
+static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *data) {
+    (void)area;
+    (void)data;
+    lv_disp_flush_ready(driver);
+}
+#else
+static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
+    (void)area;
+    (void)data;
+    lv_display_flush_ready(display);
+}
+#endif
+
+static bool owner = true;
+static void noop(void *context) {
+    (void)context;
+}
+static bool is_owner(void *context) {
+    (void)context;
+    return owner;
+}
+
+static void apply(studio_operation_t op, int32_t value) {
+    assert(studio_post(op, value) == STUDIO_OK);
+    assert(studio_process() == STUDIO_OK);
+}
+
+static void expect_color(uint16_t color) {
+    lv_refr_now(NULL);
+    assert(screen[STUDIO_WIDTH + 9] == color);
+}
+
+static studio_video_t current(const char *id, uint16_t poster) {
+    studio_video_t out;
+    assert(studio_video_get(&out) == STUDIO_OK && out.token && !strcmp(out.id, id));
+    assert(out.width == 8 && out.height == 4 && out.frame_bytes == 32 * STUDIO_VIDEO_BYTES_PER_PIXEL);
+    expect_color(poster);
+    return out;
+}
+
+static void show_blue(studio_video_t target) {
+    uint8_t pixels[32 * STUDIO_VIDEO_BYTES_PER_PIXEL] = {0};
+    for (size_t i = 0; i < sizeof pixels; i += STUDIO_VIDEO_BYTES_PER_PIXEL) {
+        pixels[i] = STUDIO_VIDEO_BYTES_PER_PIXEL == 3 ? 31 : 254;
+#if LVGL_VERSION_MAJOR == 9
+        pixels[i + 1] = 2;
+        pixels[i + 2] = 3;
+#endif
+        pixels[i + STUDIO_VIDEO_BYTES_PER_PIXEL - 1] = 255;
+    }
+    assert(studio_video_frame(target.token, pixels, sizeof pixels - 1) == STUDIO_INVALID);
+    assert(studio_video_frame(target.token, pixels, sizeof pixels) == STUDIO_OK);
+    memset(pixels, 0, sizeof pixels); /* decoded buffer immediately reused */
+    expect_color(0x001f);
+}
+
+static void test_formats(lv_obj_t *host, studio_video_t target) {
+    lv_obj_t *object = lv_obj_get_child(lv_obj_get_child(host, 0), 1);
+#if LVGL_VERSION_MAJOR == 8
+    const lv_img_dsc_t *image = lv_img_get_src(object);
+#else
+    const lv_image_dsc_t *image = lv_image_get_src(object);
+#endif
+    const uint8_t *poster = image->data;
+#ifdef TEST_STUDIO_NATIVE
+    const uint32_t storage = 32 * STUDIO_VIDEO_BYTES_PER_PIXEL;
+#if LVGL_VERSION_MAJOR == 9
+    assert(poster[0] == 3 && poster[1] == 2 && poster[2] == 253 && poster[3] == 255);
+#endif
+#else
+    const uint32_t storage = 64;
+#endif
+    assert(image->data_size == storage);
+    show_blue(target);
+    assert(image->data != poster && image->data_size == storage);
+#if defined(TEST_STUDIO_NATIVE) && LVGL_VERSION_MAJOR == 9
+    assert(image->data[0] == 254 && image->data[1] == 2 && image->data[2] == 3);
+#endif
+    const uint8_t *first_buffer = image->data;
+    show_blue(target);
+    assert(image->data == first_buffer);
+
+    uint8_t transparent[32 * STUDIO_VIDEO_BYTES_PER_PIXEL] = {0};
+    transparent[sizeof transparent - 1] = 127;
+    assert(studio_video_frame(target.token, transparent, sizeof transparent) == STUDIO_OK);
+    assert(image->data_size == sizeof transparent);
+    assert(image->data[sizeof transparent - 1] == 127);
+    expect_color(0xffff);
+    studio_video_t reported;
+    assert(studio_video_get(&reported) == STUDIO_OK && reported.token == target.token &&
+           reported.frame_bytes == sizeof transparent);
+
+    uint8_t green[64];
+    for (unsigned i = 0; i < sizeof green; i += 2) {
+        green[i] = 0xe0;
+        green[i + 1] = 0x07;
+    }
+    assert(studio_video_frame_rgb565(target.token, green, sizeof green - 1) == STUDIO_INVALID);
+    assert(studio_video_frame_rgb565(target.token, green, sizeof green) == STUDIO_OK);
+    memset(green, 0, sizeof green);
+    expect_color(0x07e0);
+    assert(image->data_size == 64);
+    assert(studio_video_get(&reported) == STUDIO_OK && reported.token == target.token &&
+           reported.frame_bytes == sizeof transparent);
+    assert(studio_video_frame(target.token, transparent, sizeof transparent) == STUDIO_OK);
+    expect_color(0xffff);
+    assert(studio_video_frame_rgb565(target.token, NULL, 0) == STUDIO_OK);
+    assert(studio_video_frame_rgb565(target.token, NULL, 0) == STUDIO_STALE);
+    assert(image->data == poster && image->data_size == storage);
+    expect_color(0xf800);
+}
+
+int main(void) {
+    lv_init();
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_draw_buf_t buffer;
+    lv_disp_drv_t driver;
+    lv_disp_draw_buf_init(&buffer, screen, NULL, STUDIO_WIDTH * STUDIO_HEIGHT);
+    lv_disp_drv_init(&driver);
+    driver.hor_res = STUDIO_WIDTH;
+    driver.ver_res = STUDIO_HEIGHT;
+    driver.full_refresh = true;
+    driver.draw_buf = &buffer;
+    driver.flush_cb = flush;
+    lv_disp_t *display = lv_disp_drv_register(&driver);
+    lv_obj_t *host = lv_disp_get_scr_act(display);
+#else
+    lv_display_t *display = lv_display_create(STUDIO_WIDTH, STUDIO_HEIGHT);
+    lv_display_set_buffers(display, screen, NULL, sizeof screen, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, flush);
+    lv_obj_t *host = lv_display_get_screen_active(display);
+#endif
+    const studio_port_t hooks = {NULL, noop, noop, is_owner, NULL, NULL, NULL};
+    assert(studio_start(host, &hooks) == STUDIO_OK);
+    studio_video_t a = current("clip1", 0xf800), other;
+    assert(studio_video_get(NULL) == STUDIO_INVALID);
+    owner = false;
+    assert(studio_video_get(&other) == STUDIO_WRONG_THREAD);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_WRONG_THREAD);
+    assert(studio_video_frame_rgb565(a.token, NULL, 0) == STUDIO_WRONG_THREAD);
+    owner = true;
+    assert(studio_video_frame(a.token, NULL, 1) == STUDIO_INVALID);
+    test_formats(host, a);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    assert(screen[1] == 0xffff && screen[17] == 0xffff);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_OK);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    apply(STUDIO_DOOR, 0);
+    assert(studio_video_get(&other) == STUDIO_INVALID && !other.id && !other.token);
+    apply(STUDIO_DOOR, 1);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    apply(STUDIO_PUSH, studio_page_index("detail"));
+    studio_video_t b = current("clip2", 0x07e0);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    show_blue(b);
+    apply(STUDIO_BACK, 0);
+    assert(studio_video_frame(b.token, NULL, 0) == STUDIO_STALE);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    apply(STUDIO_PUSH, studio_page_index("detail"));
+    apply(STUDIO_PUSH, studio_page_index("empty"));
+    assert(studio_video_get(&other) == STUDIO_INVALID);
+    apply(STUDIO_ROOT, 0); /* rebuild evicted root page */
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    apply(STUDIO_REPLACE, studio_page_index("home"));
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    /* The next sibling is also an image. It must not take over this binding. */
+    lv_obj_t *image = lv_obj_get_child(lv_obj_get_child(host, 0), 1);
+#if LVGL_VERSION_MAJOR == 8
+    lv_obj_del(image);
+#else
+    lv_obj_delete(image);
+#endif
+    assert(studio_video_get(&other) == STUDIO_INVALID);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    apply(STUDIO_DOOR, 0);
+    lv_obj_t *sibling = lv_obj_get_child(lv_obj_get_child(host, 0), 1);
+    assert(sibling && !lv_obj_has_flag(sibling, LV_OBJ_FLAG_HIDDEN));
+    assert(studio_stop() == STUDIO_OK);
+    assert(studio_video_get(&other) == STUDIO_INVALID);
+    assert(studio_start(host, NULL) == STUDIO_OK);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    show_blue(current("clip1", 0xf800));
+    assert(studio_stop() == STUDIO_OK);
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_remove(display);
+    if (driver.draw_ctx)
+        lv_mem_free(driver.draw_ctx);
+#else
+    lv_display_delete(display);
+#endif
+    return 0;
+}

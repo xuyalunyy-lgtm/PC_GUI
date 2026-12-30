@@ -14,4 +14,4 @@ struct PackedImage {
 };
 PackedImage packImage(const QJsonObject &widget, bool v8, bool allowCompact);
 void collectGlyphs(const QJsonObject &widget, const QJsonArray &siblings, CharacterSets &sets);
-}
+} // namespace studio::firmware

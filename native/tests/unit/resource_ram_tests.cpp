@@ -1,0 +1,245 @@
+#include "resource_estimate.h"
+
+#include <QJsonArray>
+#include <QTest>
+
+using namespace studio;
+namespace {
+QJsonObject page(const QString &id, QJsonArray widgets = {}) {
+    return {{"id", id}, {"name", "页面" + id}, {"widgets", widgets}};
+}
+
+QJsonObject scene(QJsonArray pages, int keep = 1) {
+    return {{"pages", pages}, {"lvgl", "9.5.0"}, {"initialPage", "A"}, {"keepParents", keep}};
+}
+
+QJsonObject push(const QString &id) {
+    return {{"type", "button"}, {"action", "push"}, {"target", id}};
+}
+
+QJsonObject video(int side) {
+    return {{"type", "image"}, {"w", side}, {"h", side}, {"videoId", "clip"}};
+}
+} // namespace
+
+class ResourceRamTests : public QObject {
+    Q_OBJECT
+private slots:
+    void profileAndMedia() {
+        for (bool v8 : {true, false}) {
+            auto picture = QJsonObject{{"type", "image"}, {"w", 40}, {"h", 60}};
+            auto sequence = picture;
+            sequence["frames"] = QJsonArray{"second"};
+            auto longer = sequence;
+            longer["frames"] = QJsonArray{"second", "third"};
+            auto doc = scene({page("A", {picture, sequence, longer}), page("B")});
+            doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
+            const auto report = estimateRam(doc, {});
+            QCOMPARE(report.staticBytes, 572);
+            QVERIFY(report.resident > 0 && report.resident < 8192);
+            QCOMPARE(report.video, 0);
+            QCOMPARE(report.pages.size(), 2);
+            const auto &items = report.pages[0].widgets;
+            QCOMPARE(items.size(), 3);
+            QVERIFY(items[0].bytes < items[1].bytes);
+            QCOMPARE(items[1].bytes, items[2].bytes);
+            QCOMPARE(report.current, report.pages[1].objects + items[0].bytes + 2 * items[1].bytes);
+            QCOMPARE(report.peak, report.total());
+            doc["pages"] = QJsonArray{page("A", {video(20)}), page("B", {video(50)})};
+            RamSettings nativeApi;
+            nativeApi.video = RamSettings::Video::NativeOpaque;
+            const auto native = estimateRam(doc, {"B"}, nativeApi);
+            QCOMPARE(native.staticBytes, 580);
+            QCOMPARE(native.video, 2500 * (v8 ? 2 : 4));
+            QCOMPARE(native.current, native.pages[1].objects);
+            QCOMPARE(native.peak, native.total());
+            doc["example"] = "album";
+            QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 800);
+            doc["imageStorage"] = "native";
+            QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 400 * (v8 ? 3 : 4));
+            auto transparent = video(20);
+            transparent["opacity"] = 120;
+            doc["imageStorage"] = "rgb565";
+            doc["pages"] = QJsonArray{page("A", {transparent})};
+            QCOMPARE(estimateRam(doc, {}, nativeApi).video, 400 * (v8 ? 3 : 4));
+            QCOMPARE(estimateRam(doc, {}).video, 800);
+        }
+    }
+
+    void retainedStackAndPeak() {
+        // A -> B -> C -> D. While C is being built, A and B still exist,
+        // only B has a decoded frame. D is smaller and cannot cause a higher peak.
+        const auto doc = scene({page("A", {video(2), push("B")}), page("B", {video(90), push("C")}),
+                                page("C", {video(20), push("D")}), page("D")});
+        const auto r = estimateRam(doc, {"A", "B", "C"});
+        QCOMPARE(r.parents, r.pages[1].objects);
+        QCOMPARE(r.current, r.pages[2].objects);
+        QCOMPARE(r.video, 800);
+        QCOMPARE(r.total(), r.staticBytes + r.resident + r.parents + r.current + r.video);
+        QCOMPARE(r.peak,
+                 r.staticBytes + r.resident + r.pages[0].objects + r.pages[1].total() + r.pages[2].objects);
+        QVERIFY(r.peakPath.contains("页面A → 页面B → 页面C"));
+        // A previously discarded parent must not be resurrected on Back.
+        auto back = estimateRam(doc, {"B"});
+        QCOMPARE(back.parents, 0);
+        QCOMPARE(back.peak, r.peak);
+        auto inFlight = estimateRam(doc, {"A", "B"});
+        QCOMPARE(inFlight.peak, inFlight.total() + inFlight.pages[2].objects);
+        QCOMPARE(inFlight.peak, r.peak);
+    }
+
+    void zeroRetentionRebuildsOnBack() {
+        auto back = QJsonObject{{"type", "button"}, {"action", "back"}};
+        const auto doc = scene({page("A", {push("B")}), page("B", {video(100), back})}, 0);
+        const auto r = estimateRam(doc, {"A", "B"});
+        QCOMPARE(r.parents, 0);
+        QCOMPARE(r.peak, r.total() + r.pages[0].objects);
+        QVERIFY(r.peakPath.contains("页面B → 页面A"));
+        QVERIFY(r.peakPath.contains("返回"));
+    }
+
+    void repeatedPagesAreSeparateInstances() {
+        auto doc = scene({page("A", {push("A"), video(40)})}, 16);
+        auto r = estimateRam(doc, {"A", "A", "A"});
+        QCOMPARE(r.parents, 2 * r.current);
+        QCOMPARE(r.peak, r.staticBytes + r.resident + 18 * r.current + r.video);
+        QCOMPARE(r.peakPath.count("页面A"), 18);
+        doc["keepParents"] = 0;
+        r = estimateRam(doc, {"A"});
+        QCOMPARE(r.peak, r.total() + r.current);
+    }
+
+    void hiddenAndUnreachable() {
+        auto clip = video(100);
+        clip["initialHidden"] = true;
+        auto button = push("B");
+        button["initialHidden"] = true;
+        auto doc = scene({page("A", {clip, button, push("missing")}), page("B")});
+        const auto hidden = estimateRam(doc, {"unknown"});
+        QCOMPARE(hidden.video, 0);
+        QVERIFY(hidden.current > hidden.pages[1].objects);
+        QCOMPARE(hidden.peak, hidden.total());
+        clip["visibleSignal"] = "door";
+        button["visibleSignal"] = "alarm";
+        doc["pages"] = QJsonArray{page("A", {clip, button}), page("B")};
+        const auto bound = estimateRam(doc, {"A"});
+        QCOMPARE(bound.video, 20000);
+        QCOMPARE(bound.peak, bound.total() + bound.pages[1].objects);
+        const auto paused = estimateRam(doc, {"B", "A"});
+        QCOMPARE(paused.peak, paused.total() + paused.pages[1].objects);
+        const auto empty = estimateRam(scene({}), {});
+        QCOMPARE(empty.total(), empty.peak);
+    }
+
+    void boardAndFrameFormats() {
+        auto clip = video(640);
+        clip["h"] = 360;
+        auto doc = scene({page("A", {clip})});
+        doc["width"] = 640;
+        doc["height"] = 480;
+        doc["imageStorage"] = "rgb565";
+        for (bool v8 : {true, false}) {
+            doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
+            RamSettings s;
+            const auto rgb = estimateRam(doc, {}, s);
+            QCOMPARE(rgb.device.display, 614400);
+            QCOMPARE(rgb.video, 460800);
+            QCOMPARE(rgb.device.input, 460800);
+            QCOMPARE(rgb.device.total(), rgb.total() + 614400 + 460800);
+            QCOMPARE(rgb.devicePeak.total(), rgb.device.total());
+            QCOMPARE(rgb.device.heap, rgb.current + rgb.video + (v8 ? 3448 : 6068));
+            s.depth = 32;
+            s.display = RamSettings::Display::FullDouble;
+            const auto full = estimateRam(doc, {}, s);
+            QCOMPARE(full.device.display, 2457600);
+            QCOMPARE(full.video, 460800); // display depth never changes video storage
+            s.display = RamSettings::Display::PartialSingle;
+            s.rows = 32;
+            QCOMPARE(estimateRam(doc, {}, s).device.display, 81920);
+            s.display = RamSettings::Display::PartialDouble;
+            QCOMPARE(estimateRam(doc, {}, s).device.display, 163840);
+            s.rows = 900;
+            QCOMPARE(estimateRam(doc, {}, s).device.display, full.device.display);
+            s.video = RamSettings::Video::NativeOpaque;
+            const auto opaque = estimateRam(doc, {}, s);
+            QCOMPARE(opaque.device.input, v8 ? 691200 : 921600);
+            QCOMPARE(opaque.video, 460800);
+            s.video = RamSettings::Video::NativeAlpha;
+            const auto alpha = estimateRam(doc, {}, s);
+            QCOMPARE(alpha.device.input, opaque.device.input);
+            QCOMPARE(alpha.video, alpha.device.input);
+            QCOMPARE(alpha.device.total() - opaque.device.total(), alpha.video - opaque.video);
+            s.decoder = 65536;
+            s.stacks = 20480;
+            s.reserve = 8192;
+            const auto hidden = estimateRam(doc, {}, s, false);
+            QCOMPARE(hidden.video, 0);
+            QCOMPARE(hidden.device.input, 0);
+            QCOMPARE(hidden.device.decoder, 0);
+            QCOMPARE(hidden.devicePeak.total(), alpha.device.total() + 65536 + 20480 + 8192);
+            QCOMPARE(hidden.device.total(), hidden.total() + full.device.display + 20480 + 8192);
+        }
+    }
+    void fixedPoolAndDifferentPeakPages() {
+        QJsonObject list{{"type", "list"}, {"text", QString(40, '\n')}};
+        auto doc = scene({page("A", {list}), page("B", {video(40)})});
+        for (auto version : {"8.4.0", "9.5.0"}) {
+            doc["lvgl"] = version;
+            RamSettings s;
+            s.decoder = 65536;
+            auto r = estimateRam(doc, {}, s);
+            QCOMPARE(r.peak, r.total());
+            QVERIFY(r.peakPath.contains("页面A"));
+            QVERIFY(r.devicePeakPath.contains("页面B"));
+            QCOMPARE(r.devicePeak.ui, r.staticBytes + r.resident + r.pages[1].total());
+            QCOMPARE(r.devicePeak.total(), r.devicePeak.ui + 65536 + 3200);
+            QVERIFY(r.devicePeak.total() < r.peak + 65536 + 3200);
+            s.pool = 512 * 1024;
+            auto fixed = estimateRam(doc, {}, s);
+            QCOMPARE(fixed.poolMissing(), 0);
+            QCOMPARE(fixed.device.total(), s.pool + r.staticBytes + r.lvglStatic);
+            QCOMPARE(fixed.devicePeak.total(), fixed.device.total() + 65536 + 3200);
+            QCOMPARE(fixed.peak, r.peak);
+            s.pool = 1024;
+            auto small = estimateRam(doc, {}, s);
+            QCOMPARE(small.poolMissing(), r.heapPeak() - 1024);
+            QVERIFY(small.poolMissing() > 0);
+            QCOMPARE(small.device.total(), r.device.total());
+        }
+    }
+    void firmwareReturnToRoot() {
+        auto doc = scene({page("A", {push("B")}), page("B", {push("C")}), page("C", {push("D")}),
+                          page("D", {video(400)})});
+        const auto r = estimateRam(doc, {"C", "D"});
+        QCOMPARE(r.peak, r.total() + r.pages[0].objects);
+        QCOMPARE(r.devicePeak.total(), r.device.total() + r.pages[0].objects);
+        QVERIFY(r.peakPath.contains("STUDIO_ROOT"));
+        QVERIFY(r.devicePeakPath.contains("STUDIO_ROOT"));
+        doc["keepParents"] = 3;
+        const auto all = estimateRam(doc, {"A", "B", "C", "D"});
+        QCOMPARE(all.peak, all.total());
+        QVERIFY(!all.peakPath.contains("STUDIO_ROOT"));
+        doc["keepParents"] = 1;
+        doc["pages"] = QJsonArray{page("A"), page("B", {push("C")}), page("C", {video(300)})};
+        QVERIFY(!estimateRam(doc, {}).peakPath.contains("STUDIO_ROOT"));
+    }
+
+    void textAndRowStorage() {
+        const auto cost = [](const QString &type, const QString &text) {
+            QJsonObject w{{"type", type}, {"text", text}};
+            return estimateRam(scene({page("A", {w})}), {}).pages[0].widgets[0].bytes;
+        };
+        const QString longText(128, QChar(0x4e00));
+        QCOMPARE(cost("label", "A"), cost("label", longText));
+        QVERIFY(cost("label", "") < cost("label", "A"));
+        for (const auto type : {"textarea", "checkbox", "dropdown", "roller"})
+            QVERIFY(cost(type, longText) > cost(type, "A") + 350);
+        for (const auto type : {"list", "tileview", "tabview", "spangroup", "table"})
+            QVERIFY(cost(type, "a\nb\nc") > cost(type, "abc"));
+        QVERIFY(cost("table", "a\tb\nc\td") > cost("table", "ab\ncd"));
+        QCOMPARE(cost("chart", "1,2,3,4") - cost("chart", "1,2"), 8);
+    }
+};
+
+QTEST_APPLESS_MAIN(ResourceRamTests)
+#include "resource_ram_tests.moc"

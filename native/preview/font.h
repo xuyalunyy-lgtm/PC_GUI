@@ -34,6 +34,7 @@ public:
     explicit FontSet(const QString &path);
     bool valid() const { return source.isValid(); }
     const lv_font_t *at(int pixelSize);
+
 private:
     QRawFont source;
     // One byte budget across sizes. Changing simulated text cannot grow this

@@ -14,4 +14,4 @@ QString digest(const QByteArray &data);
 // accepts a placeholder checklist. Publish requires the completed manifest.
 bool ownedFiles(const QDir &out, const Files &files, QJsonObject &previous, QString *error);
 bool publish(const QDir &out, const Files &files, const QJsonObject &previous, QString *error);
-}
+} // namespace studio::delivery

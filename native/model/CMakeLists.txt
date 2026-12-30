@@ -1,0 +1,18 @@
+# Both the desktop model and the standalone exporter consume the same resolver.
+add_library(studio_scene STATIC scene.cpp)
+target_compile_features(studio_scene PUBLIC cxx_std_17)
+target_include_directories(studio_scene PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(studio_scene PUBLIC Qt6::Gui)
+studio_warnings(studio_scene)
+
+if(NOT STUDIO_EXPORT_ONLY)
+  add_library(studio_model STATIC document.cpp catalog.cpp structure.cpp project_store.cpp draft_store.cpp)
+  target_link_libraries(studio_model PUBLIC studio_scene)
+  if(MINGW)
+    target_link_libraries(studio_model PRIVATE z)
+  else()
+    find_package(ZLIB REQUIRED)
+    target_link_libraries(studio_model PRIVATE ZLIB::ZLIB)
+  endif()
+  studio_warnings(studio_model)
+endif()

@@ -1,0 +1,96 @@
+name: Native Linux sanitizers
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  asan-ubsan:
+    runs-on: ubuntu-24.04
+    # The Ubuntu 24.04 archive has Qt 6.4. Use a distro providing Qt 6.8
+    # for the same color-scheme and widget APIs as the Windows build.
+    container: debian:trixie-slim
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      QT_QPA_PLATFORM: offscreen
+      ASAN_OPTIONS: halt_on_error=1:detect_leaks=1
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      CMAKE_BUILD_PARALLEL_LEVEL: '2'
+    steps:
+      - name: Install build tools and Qt
+        run: |
+          apt-get update
+          apt-get install --no-install-recommends -y \
+            git ca-certificates curl unzip cmake ninja-build build-essential zlib1g-dev \
+            qt6-base-dev qt6-qpa-plugins qt6-image-formats-plugins fonts-noto-cjk
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Fetch the two verified LVGL archives
+        run: |
+          set -euo pipefail
+          mkdir -p runtime build
+          for version in 8.4.0 9.5.0; do
+            # Reuse the repository's pinned codeload ZIP digests, without
+            # executing application code or depending on the Python editor.
+            sha=$(awk -F'"' -v v="$version" '$2 == v && length($4) == 64 {print $4}' infrastructure/lvgl_simulator.py)
+            [[ "$sha" =~ ^[0-9a-f]{64}$ ]]
+            archive="build/lvgl-$version.zip"
+            curl --fail --location --retry 3 --output "$archive" \
+              "https://codeload.github.com/lvgl/lvgl/zip/refs/tags/v$version"
+            printf '%s  %s\n' "$sha" "$archive" | sha256sum --check -
+            unzip -q "$archive" -d runtime
+          done
+      - name: Build and test both native preview engines and the editor
+        run: |
+          set -euo pipefail
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/qt-runtime"
+          install -d -m 700 "$XDG_RUNTIME_DIR"
+          # Qt consumes some child-process stderr and can restart a worker.
+          # Persist per-process findings even when a later retry succeeds.
+          export ASAN_OPTIONS="$ASAN_OPTIONS:log_path=$RUNNER_TEMP/studio-sanitizer"
+          export UBSAN_OPTIONS="$UBSAN_OPTIONS:log_path=$RUNNER_TEMP/studio-sanitizer"
+          san='-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer'
+          options=(-G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+                   -DSTUDIO_WARNINGS_AS_ERRORS=ON "-DCMAKE_CXX_FLAGS_DEBUG=-g1 $san"
+                   -DCMAKE_EXE_LINKER_FLAGS=-no-pie)
+          for version in 8.4.0 9.5.0; do
+            tag=$(echo "$version" | cut -d. -f1,2 | tr -d .)
+            out="build/native-preview-qt$tag"
+            cmake -S native/preview -B "$out" "${options[@]}" "-DCMAKE_C_FLAGS_DEBUG=-g1 $san" \
+              -DPREVIEW_RELEASE="$version" -DLVGL_DIR="$PWD/runtime/lvgl-$version"
+            cmake --build "$out"
+            ctest --test-dir "$out" --output-on-failure --no-tests=error
+          done
+
+          # CTest and the interactive verifier compile exported C via a
+          # separate compiler invocation, outside CMake's compile flags.
+          printf '#!/bin/sh\nexec gcc %s -no-pie "$@"\n' "$san" > build/firmware-cc
+          chmod +x build/firmware-cc
+          app=build/native-studio
+          cmake -S native -B "$app" "${options[@]}" -DSTUDIO_TEST_FIRMWARE=ON \
+            -DSTUDIO_TEST_CC="$PWD/build/firmware-cc"
+          cmake --build "$app"
+          cp build/native-preview-qt84/preview84 build/native-preview-qt95/preview95 "$app/"
+          cp -r fonts "$app/"
+          ctest --test-dir "$app" --output-on-failure --no-tests=error
+          "$app/LVGLStudio" --verify-package
+      - name: Check sanitizer reports from all processes
+        if: always()
+        run: |
+          shopt -s nullglob
+          status=0
+          for report in "$RUNNER_TEMP"/studio-sanitizer.*; do
+            if [[ -s "$report" ]]; then
+              cat "$report"
+              status=1
+            fi
+          done
+          exit "$status"

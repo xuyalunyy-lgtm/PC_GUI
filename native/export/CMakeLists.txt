@@ -2,45 +2,52 @@ cmake_minimum_required(VERSION 3.20)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     project(StudioExport LANGUAGES CXX)
     include(CTest)
+    include(../cmake/Studio.cmake)
+    set(STUDIO_EXPORT_ONLY ON)
     find_package(Qt6 REQUIRED COMPONENTS Core Gui)
+    add_subdirectory(../model model)
 endif()
 
-add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp ../src/scene.cpp templates.qrc)
+configure_file("${STUDIO_FIRMWARE_DIR}/templates.qrc" "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc" @ONLY)
+add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc")
+studio_warnings(studio_export)
 set_target_properties(studio_export PROPERTIES AUTORCC ON)
 target_compile_features(studio_export PUBLIC cxx_std_17)
 target_include_directories(studio_export PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(studio_export PUBLIC Qt6::Core PRIVATE Qt6::Gui)
+target_link_libraries(studio_export PUBLIC Qt6::Core PRIVATE studio_scene Qt6::Gui)
 
 if(BUILD_TESTING)
-    add_executable(studio_publish_test tests/publish_test.cpp)
+    add_executable(studio_publish_test "${STUDIO_TEST_DIR}/export/publish_tests.cpp")
+    studio_warnings(studio_publish_test)
     target_link_libraries(studio_publish_test PRIVATE studio_export)
     add_test(NAME studio_publish COMMAND studio_publish_test)
 
-    add_executable(studio_export_test tests/exporter_test.cpp)
-    target_link_libraries(studio_export_test PRIVATE studio_export Qt6::Gui)
+    add_executable(studio_export_test "${STUDIO_TEST_DIR}/export/exporter_tests.cpp")
+    studio_warnings(studio_export_test)
+    target_link_libraries(studio_export_test PRIVATE studio_export studio_scene Qt6::Gui)
     target_compile_definitions(studio_export_test PRIVATE
-        STUDIO_TEST_FONT="${CMAKE_CURRENT_SOURCE_DIR}/../../fonts/SourceHanSansSC-Regular.otf")
+        STUDIO_TEST_FONT="${STUDIO_FONT_DIR}/SourceHanSansSC-Regular.otf")
     set(fixtures "${CMAKE_CURRENT_BINARY_DIR}/generated-fixtures")
     add_test(NAME studio_export COMMAND studio_export_test "${fixtures}")
     set_tests_properties(studio_export PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 
     # Compile the generated sources only during CTest, using the same headers,
     # ABI flags and static libraries as the corresponding preview process.
-    option(STUDIO_TEST_FIRMWARE "Run firmware checks against both preview SDKs" ${MINGW})
+    # The host Qt C++ compiler need not be the C compiler used for the
+    # generated firmware. Keep these checks on for GCC and Clang hosts too.
+    option(STUDIO_TEST_FIRMWARE "Run firmware checks against both preview SDKs" ON)
     if(STUDIO_TEST_FIRMWARE)
-        get_filename_component(repo "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
-        get_filename_component(toolchain "${CMAKE_CXX_COMPILER}" DIRECTORY)
-        set(STUDIO_PREVIEW_BUILD_ROOT "${repo}/build" CACHE PATH "Parent of native-preview-qt84 and native-preview-qt95")
-        set(STUDIO_LVGL_ROOT "${repo}/runtime" CACHE PATH "Parent of the two LVGL source trees")
-        find_program(STUDIO_TEST_CC NAMES gcc clang HINTS "${toolchain}" REQUIRED)
+        studio_find_c_compiler()
         set_tests_properties(studio_export PROPERTIES FIXTURES_SETUP exported_sources)
         set(sequences "${CMAKE_CURRENT_BINARY_DIR}/sequence-fixtures")
-        add_executable(studio_sequence_test tests/sequence_test.cpp)
-        target_link_libraries(studio_sequence_test PRIVATE studio_export Qt6::Gui)
+        add_executable(studio_sequence_test "${STUDIO_TEST_DIR}/export/sequence_tests.cpp")
+        studio_warnings(studio_sequence_test)
+        target_link_libraries(studio_sequence_test PRIVATE studio_export studio_scene Qt6::Gui)
         add_test(NAME studio_sequence_export COMMAND studio_sequence_test "${sequences}")
         set_tests_properties(studio_sequence_export PROPERTIES FIXTURES_SETUP sequence_sources)
         set(videos "${CMAKE_CURRENT_BINARY_DIR}/video-fixtures")
-        add_executable(studio_video_test tests/video_test.cpp)
+        add_executable(studio_video_test "${STUDIO_TEST_DIR}/export/video_tests.cpp")
+        studio_warnings(studio_video_test)
         target_link_libraries(studio_video_test PRIVATE studio_export)
         add_test(NAME studio_video_export COMMAND studio_video_test "${videos}")
         set_tests_properties(studio_video_export PROPERTIES FIXTURES_SETUP video_sources)
@@ -51,10 +58,10 @@ if(BUILD_TESTING)
             # The fixture writes ui_sources.txt during CTest, after configure.
             add_test(NAME ${name}_compile COMMAND "${CMAKE_COMMAND}"
                 "-DCC=${STUDIO_TEST_CC}" "-DOPTIONS=${defines};${ARGN}"
-                "-DCONFIG=${repo}/native/preview" "-DLVGL_DIR=${STUDIO_LVGL_ROOT}/lvgl-${version}"
-                "-DLAYOUT=${layout}" "-DCHECK=${CMAKE_CURRENT_SOURCE_DIR}/tests/${check}"
+                "-DCONFIG=${STUDIO_FIRMWARE_DIR}" "-DLVGL_DIR=${STUDIO_LVGL_ROOT}/lvgl-${version}"
+                "-DLAYOUT=${layout}" "-DCHECK=${STUDIO_TEST_DIR}/firmware/${check}"
                 "-DARCHIVE=${archive}" "-DRUNNER=${runner}"
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/compile.cmake")
+                -P "${STUDIO_TEST_DIR}/firmware/compile.cmake")
             set_tests_properties(${name}_compile PROPERTIES
                 FIXTURES_REQUIRED ${fixture} FIXTURES_SETUP ${name}_binary TIMEOUT 120)
             add_test(NAME ${name} COMMAND "${runner}")
@@ -64,11 +71,11 @@ if(BUILD_TESTING)
             set(defines -DLV_CONF_INCLUDE_SIMPLE -DLV_LVGL_H_INCLUDE_SIMPLE -DLV_KCONFIG_IGNORE)
             if(version STREQUAL "8.4.0")
                 set(tag 84)
-                set(archive "${STUDIO_PREVIEW_BUILD_ROOT}/native-preview-qt84/lib/liblvgl.a")
+                set(archive "${STUDIO_LVGL84_ARCHIVE}")
                 list(APPEND defines -DPREVIEW_LVGL8=1)
             else()
                 set(tag 95)
-                set(archive "${STUDIO_PREVIEW_BUILD_ROOT}/native-preview-qt95/lvgl/lib/liblvgl.a")
+                set(archive "${STUDIO_LVGL95_ARCHIVE}")
             endif()
             add_firmware_check(studio_runtime${tag} "${fixtures}" exported_sources firmware_check.c)
             add_firmware_check(studio_sequence${tag} "${sequences}" sequence_sources sequence_check.c

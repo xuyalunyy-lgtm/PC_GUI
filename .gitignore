@@ -24,6 +24,7 @@
 /lvgl_check/
 /all_components_check/
 /build*/
+/release/
 /tmp_verify_lvgl9/
 /diagnostic.log
 /debug-*.log

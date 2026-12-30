@@ -1,0 +1,23 @@
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: c++17
+IndentWidth: 4
+ContinuationIndentWidth: 4
+ColumnLimit: 110
+BreakBeforeBraces: Attach
+AllowShortFunctionsOnASingleLine: InlineOnly
+AllowShortBlocksOnASingleLine: Empty
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortLambdasOnASingleLine: Inline
+AccessModifierOffset: -4
+PointerAlignment: Right
+DerivePointerAlignment: false
+SortIncludes: Never
+FixNamespaceComments: true
+IndentCaseLabels: false
+NamespaceIndentation: None
+SpaceBeforeParens: ControlStatements
+StatementMacros: [Q_OBJECT, Q_GADGET, Q_NAMESPACE, Q_ENUM, Q_FLAG, Q_DECLARE_METATYPE, Q_PROPERTY, Q_UNUSED]
+ForEachMacros: [foreach, Q_FOREACH]

@@ -1,81 +1,71 @@
 cmake_minimum_required(VERSION 3.21)
 project(LVGLStudio VERSION 0.1.0 LANGUAGES CXX)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_AUTOMOC ON)
-if(MSVC)
-  add_compile_options(/utf-8)
-endif()
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Widgets)
 include(CTest)
+include(cmake/Studio.cmake)
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets)
+add_subdirectory(model)
 add_subdirectory(export)
-add_library(studio_core STATIC
-  src/appearance.cpp
-  src/resource_monitor.cpp
-  src/resource_panel.cpp
-  src/resource_flash.cpp
-  src/resource_ram.cpp
-  src/project_store.cpp
-  src/document.cpp
-  src/catalog.cpp
-  src/media.cpp
-  src/video_reader.cpp
-  src/video_playback.cpp
-  src/structure.cpp
-  src/library.cpp
-  src/preview.cpp
-  src/firmware_build.cpp
-  src/simulator.cpp
-  src/verifier.cpp
-  src/canvas.cpp
-  src/window.cpp
-)
-target_include_directories(studio_core PUBLIC src)
-target_link_libraries(studio_core PUBLIC Qt6::Widgets studio_export)
-if(MINGW)
-  target_link_libraries(studio_core PRIVATE z)
-else()
-  find_package(ZLIB REQUIRED)
-  target_link_libraries(studio_core PRIVATE ZLIB::ZLIB)
-endif()
+
+function(studio_module target directory)
+  add_library(${target} STATIC ${ARGN})
+  target_include_directories(${target} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/${directory}")
+  target_compile_definitions(${target} PRIVATE QT_NO_CAST_TO_ASCII)
+  studio_warnings(${target})
+endfunction()
+
+studio_module(studio_logging app app/logging.cpp)
+target_link_libraries(studio_logging PUBLIC Qt6::Core)
+studio_module(studio_resources resources
+  resources/resource_monitor.cpp resources/resource_ram.cpp resources/resource_flash.cpp)
+target_link_libraries(studio_resources PUBLIC studio_model PRIVATE studio_export)
+
 if(WIN32)
-  target_link_libraries(studio_core PRIVATE mfplat mfreadwrite mfuuid ole32 shlwapi)
+  set(video_backend media/video_reader.cpp)
+else()
+  set(video_backend media/video_reader_stub.cpp)
 endif()
-target_compile_definitions(studio_core PRIVATE QT_NO_CAST_TO_ASCII)
+studio_module(studio_media media media/media.cpp media/video_playback.cpp ${video_backend})
+target_link_libraries(studio_media PUBLIC studio_model)
+if(WIN32)
+  target_link_libraries(studio_media PRIVATE mfplat mfreadwrite mfuuid ole32 shlwapi)
+endif()
+
+studio_module(studio_toolchain toolchain
+  toolchain/preview.cpp toolchain/firmware_build.cpp toolchain/verifier.cpp)
+target_link_libraries(studio_toolchain PUBLIC studio_media studio_export)
 option(STUDIO_PORTABLE "Use only the offline SDK next to LVGLStudio.exe" OFF)
 if(NOT STUDIO_PORTABLE)
-  get_filename_component(STUDIO_DEV_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-  set_source_files_properties(src/firmware_build.cpp PROPERTIES COMPILE_DEFINITIONS "STUDIO_DEV_ROOT=\"${STUDIO_DEV_ROOT}\"")
+  studio_find_c_compiler()
+  target_compile_definitions(studio_toolchain PRIVATE
+    STUDIO_DEV_CONFIG="${STUDIO_FIRMWARE_DIR}" STUDIO_DEV_CC="${STUDIO_TEST_CC}"
+    STUDIO_DEV_LVGL="${STUDIO_LVGL_ROOT}" STUDIO_DEV_84="${STUDIO_LVGL84_ARCHIVE}"
+    STUDIO_DEV_95="${STUDIO_LVGL95_ARCHIVE}")
 endif()
-add_executable(LVGLStudio WIN32 src/main.cpp)
-target_link_libraries(LVGLStudio PRIVATE studio_core)
+
+# The independent simulator has a QWidget front end. Keep it out of the
+# verification/compiler library so logic tests never pull in Qt Widgets.
+studio_module(studio_ui ui
+  ui/appearance.cpp ui/resource_panel.cpp ui/canvas.cpp toolchain/simulator.cpp
+  ui/window/window.cpp ui/window/window_library.cpp ui/window/window_edit.cpp
+  ui/window/window_files.cpp ui/window/window_inspector.cpp ui/window/window_navigation.cpp
+  ui/window/window_toolbar.cpp)
+target_include_directories(studio_ui PUBLIC ui/window)
+target_link_libraries(studio_ui PUBLIC Qt6::Widgets studio_toolchain studio_resources studio_logging)
+qt_add_resources(studio_ui "studio_icons" PREFIX "/" BASE "ui" FILES ui/check.xpm ui/up.xpm ui/down.xpm)
+
+add_executable(LVGLStudio WIN32 app/main.cpp)
+target_link_libraries(LVGLStudio PRIVATE studio_ui)
+studio_warnings(LVGLStudio)
+
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
-  foreach(suite IN ITEMS resource_flash resource_ram compiled_size resource_panel)
-    add_executable(studio_${suite}_tests tests/${suite}_tests.cpp)
-    target_link_libraries(studio_${suite}_tests PRIVATE studio_core Qt6::Test)
-    add_test(NAME studio_${suite}_tests COMMAND studio_${suite}_tests)
-    set_tests_properties(studio_${suite}_tests PROPERTIES
-      ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${CMAKE_BINARY_DIR}/fonts" TIMEOUT 120)
-  endforeach()
-  # The optional HD album test builds and verifies the generated module for both LVGL releases.
-  set_tests_properties(studio_resource_panel_tests PROPERTIES TIMEOUT 1080)
-  add_executable(studio_bench validation/smoke.cpp)
-  target_link_libraries(studio_bench PRIVATE studio_core Qt6::Test)
-  add_executable(studio_tests tests/studio_tests.cpp)
-  add_executable(studio_album_tests tests/album_tests.cpp)
-  add_executable(studio_simulator_tests tests/simulator_tests.cpp)
-  target_link_libraries(studio_simulator_tests PRIVATE studio_core Qt6::Test)
-  add_test(NAME studio_simulator_tests COMMAND studio_simulator_tests)
-  set_tests_properties(studio_simulator_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${CMAKE_BINARY_DIR}/fonts" TIMEOUT 300)
-  target_link_libraries(studio_album_tests PRIVATE studio_core Qt6::Test)
-  add_test(NAME studio_album_tests COMMAND studio_album_tests)
-  set_tests_properties(studio_album_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${CMAKE_BINARY_DIR}/fonts" TIMEOUT 180)
-  add_executable(studio_structure_tests tests/structure_tests.cpp)
-  target_link_libraries(studio_structure_tests PRIVATE studio_core Qt6::Test)
-  add_test(NAME studio_structure_tests COMMAND studio_structure_tests)
-  set_tests_properties(studio_structure_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${CMAKE_BINARY_DIR}/fonts" TIMEOUT 90)
-  target_link_libraries(studio_tests PRIVATE studio_core Qt6::Test)
-  add_test(NAME studio_tests COMMAND studio_tests)
-  set_tests_properties(studio_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QPA_FONTDIR=${CMAKE_BINARY_DIR}/fonts" TIMEOUT 180)
+  add_subdirectory(tests/unit)
+  add_executable(studio_bench bench/smoke.cpp)
+  target_link_libraries(studio_bench PRIVATE studio_ui Qt6::Test)
+  studio_warnings(studio_bench)
 endif()

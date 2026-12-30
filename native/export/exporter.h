@@ -12,4 +12,4 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
 // outputDir's parent, so keep the name "output" for the .incbin path.
 bool exportSimulatorFirmware(const QJsonObject &project, const QString &outputDir, QString *error,
                              const QString &fontPath = {});
-}
+} // namespace studio
