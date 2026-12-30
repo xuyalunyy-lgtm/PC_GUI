@@ -1,0 +1,2 @@
+// The Windows platform plugin of Qt gives the icon with this name to every window.
+IDI_ICON1 ICON "studio.ico"

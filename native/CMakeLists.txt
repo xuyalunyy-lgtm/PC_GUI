@@ -61,6 +61,16 @@ qt_add_resources(studio_ui "studio_icons" PREFIX "/" BASE "ui" FILES ui/check.xp
 add_executable(LVGLStudio WIN32 app/main.cpp)
 target_link_libraries(LVGLStudio PRIVATE studio_ui)
 studio_warnings(LVGLStudio)
+if(WIN32)
+  # Explorer and the task bar read the icon from the executable. A separate
+  # target keeps the C++ warning flags away from the resource compiler.
+  enable_language(RC)
+  add_library(studio_icon OBJECT app/studio.rc)
+  set_target_properties(studio_icon PROPERTIES AUTOMOC OFF)
+  set_source_files_properties(app/studio.rc PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/app/studio.ico")
+  target_sources(LVGLStudio PRIVATE $<TARGET_OBJECTS:studio_icon>)
+endif()
 
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
