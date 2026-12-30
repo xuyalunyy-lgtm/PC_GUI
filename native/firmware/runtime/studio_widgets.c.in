@@ -35,11 +35,14 @@ static lv_obj_t *create_basic(lv_obj_t *root, const widget_t *w)
     lv_obj_set_style_radius(obj, w->radius, 0);
 #ifdef STUDIO_HAS_BUTTON
     if (w->flags & BUTTON) {
-        lv_color_t pressed = lv_color_make(((w->bg >> 16) & 255) * 3 / 4,
-                                           ((w->bg >> 8) & 255) * 3 / 4, (w->bg & 255) * 3 / 4);
+        lv_color_t pressed = lv_color_make((uint8_t)(((w->bg >> 16) & 255) * 3 / 4),
+                                           (uint8_t)(((w->bg >> 8) & 255) * 3 / 4),
+                                           (uint8_t)((w->bg & 255) * 3 / 4));
         lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
+        /* LVGL carries user data as void *. studio_clicked reads it back as
+           const widget_t * and never writes through it. */
         if (w->action != NO_ACTION)
-            lv_obj_add_event_cb(obj, studio_clicked, LV_EVENT_CLICKED, (void *)w);
+            lv_obj_add_event_cb(obj, studio_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)w);
     } else
 #endif
         lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE);
@@ -75,9 +78,9 @@ void studio_page_sequences(frame_t *entry, bool resume)
         if (!(w->flags & IMAGE_ASSET) || w->frame_count <= 1) continue;
         lv_obj_t *obj = lv_obj_get_child(entry->root, i);
 #if LVGL_VERSION_MAJOR == 8
-        studio_sequence_t *seq = (studio_sequence_t *)lv_img_get_src(obj);
+        studio_sequence_t *seq = (studio_sequence_t *)(uintptr_t)lv_img_get_src(obj);
 #else
-        studio_sequence_t *seq = (studio_sequence_t *)lv_image_get_src(obj);
+        studio_sequence_t *seq = (studio_sequence_t *)(uintptr_t)lv_image_get_src(obj);
 #endif
         if (!resume) {
             lv_timer_pause(seq->timer);

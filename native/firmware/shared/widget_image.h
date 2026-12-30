@@ -80,8 +80,9 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const uint8_t *
     if (!img)
         return NULL;
     memset(img, 0, header_size);
-    img->header.w = w;
-    img->header.h = h;
+    /* Both are 1..2047 here. The mask shows that they fit the 11-bit fields of LVGL 8. */
+    img->header.w = (uint32_t)w & 0x7ffu;
+    img->header.h = (uint32_t)h & 0x7ffu;
     studio_image_format(img, rgb565);
 #ifdef STUDIO_IMAGE_NATIVE
     img->data = pixels;

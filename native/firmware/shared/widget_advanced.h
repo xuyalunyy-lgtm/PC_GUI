@@ -2,6 +2,15 @@
 #define STUDIO_WIDGET_ADVANCED_H
 #include <string.h>
 
+/* LVGL 8 takes 16-bit indices, counts and values where LVGL 9 takes 32-bit ones. */
+#if LVGL_VERSION_MAJOR == 8
+typedef uint16_t studio_index_t;
+typedef int16_t studio_value_t;
+#else
+typedef uint32_t studio_index_t;
+typedef int32_t studio_value_t;
+#endif
+
 #if STUDIO_USE_ALL || STUDIO_USE_LIST
 static void studio_list_select(lv_event_t *event) {
     lv_obj_t *button = (lv_obj_t *)lv_event_get_user_data(event);
@@ -14,7 +23,7 @@ static void studio_list_select(lv_event_t *event) {
     uint32_t count = lv_obj_get_child_count(list);
 #endif
     for (uint32_t i = 0; i < count; i++) {
-        lv_obj_t *item = lv_obj_get_child(list, i);
+        lv_obj_t *item = lv_obj_get_child(list, (int32_t)i);
         if (item == button)
             lv_obj_add_state(item, LV_STATE_CHECKED);
         else {
@@ -79,20 +88,20 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
         lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, LV_PART_ITEMS);
         lv_obj_set_style_bg_opa(obj, LV_OPA_30, LV_PART_ITEMS | LV_STATE_PRESSED);
 #if LVGL_VERSION_MAJOR == 8
-        lv_table_set_col_cnt(obj, columns);
-        lv_table_set_row_cnt(obj, rows);
+        lv_table_set_col_cnt(obj, (uint16_t)columns);
+        lv_table_set_row_cnt(obj, (uint16_t)rows);
 #else
-        lv_table_set_column_count(obj, columns);
-        lv_table_set_row_count(obj, rows);
+        lv_table_set_column_count(obj, (uint32_t)columns);
+        lv_table_set_row_count(obj, (uint32_t)rows);
 #endif
         for (int i = 0; i < columns; i++) {
             int width = w / columns + (i < w % columns);
             if (width < 9)
                 width = 9;
 #if LVGL_VERSION_MAJOR == 8
-            lv_table_set_col_width(obj, i, width);
+            lv_table_set_col_width(obj, (uint16_t)i, (lv_coord_t)width);
 #else
-            lv_table_set_column_width(obj, i, width);
+            lv_table_set_column_width(obj, (uint32_t)i, width);
 #endif
         }
     }
@@ -139,7 +148,7 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_TABLE
         case STUDIO_WIDGET_TABLE:
-            lv_table_set_cell_value(obj, row, column, field);
+            lv_table_set_cell_value(obj, (studio_index_t)row, (studio_index_t)column, field);
             break;
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_TABVIEW || STUDIO_USE_TILEVIEW
@@ -226,18 +235,18 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
     if (kind == STUDIO_WIDGET_TABVIEW) {
 #if LVGL_VERSION_MAJOR == 8
         studio_button_states(lv_tabview_get_tab_btns(obj), LV_PART_ITEMS, ink);
-        lv_tabview_set_act(obj, value, LV_ANIM_OFF);
+        lv_tabview_set_act(obj, (uint32_t)value, LV_ANIM_OFF);
 #else
-        lv_tabview_set_active(obj, value, LV_ANIM_OFF);
+        lv_tabview_set_active(obj, (uint32_t)value, LV_ANIM_OFF);
 #endif
     }
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_TILEVIEW
     if (kind == STUDIO_WIDGET_TILEVIEW) {
 #if LVGL_VERSION_MAJOR == 8
-        lv_obj_set_tile_id(obj, value, 0, LV_ANIM_OFF);
+        lv_obj_set_tile_id(obj, (uint32_t)value, 0, LV_ANIM_OFF);
 #else
-        lv_tileview_set_tile_by_index(obj, value, 0, LV_ANIM_OFF);
+        lv_tileview_set_tile_by_index(obj, (uint32_t)value, 0, LV_ANIM_OFF);
 #endif
     }
 #endif
@@ -265,7 +274,7 @@ static inline bool studio_fill_chart(lv_obj_t *obj, const char *p, lv_color_t in
             return false;
         unsigned point = 0;
         do {
-            point = point * 10 + (*p++ - '0');
+            point = point * 10 + (unsigned)(*p++ - '0');
             if (point > 100)
                 return false;
         } while (*p >= '0' && *p <= '9');
@@ -280,7 +289,7 @@ static inline bool studio_fill_chart(lv_obj_t *obj, const char *p, lv_color_t in
     if (count < 2)
         return false;
     lv_chart_set_type(obj, LV_CHART_TYPE_LINE);
-    lv_chart_set_point_count(obj, count);
+    lv_chart_set_point_count(obj, (studio_index_t)count);
 #if LVGL_VERSION_MAJOR == 8
     lv_chart_set_range(obj, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
 #else
@@ -320,17 +329,17 @@ static inline bool studio_fill_gauge(lv_obj_t *obj, int kind, int side, lv_color
     if (!ticks)
         return false;
     lv_meter_set_scale_range(obj, ticks, minimum, maximum, 270, 135);
-    lv_meter_set_scale_ticks(obj, ticks, 21, 1, major / 2, ink);
+    lv_meter_set_scale_ticks(obj, ticks, 21, 1, (uint16_t)(major / 2), ink);
     if (side >= 80)
-        lv_meter_set_scale_major_ticks(obj, ticks, 5, 2, major, ink, 2);
+        lv_meter_set_scale_major_ticks(obj, ticks, 5, 2, (uint16_t)major, ink, 2);
     lv_meter_indicator_t *indicator = NULL;
 #if STUDIO_USE_ALL || STUDIO_USE_METER
     if (kind == STUDIO_WIDGET_METER)
-        indicator = lv_meter_add_needle_line(obj, ticks, 3, ink, -major);
+        indicator = lv_meter_add_needle_line(obj, ticks, 3, ink, (int16_t)-major);
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_SCALE
     if (kind == STUDIO_WIDGET_SCALE) {
-        indicator = lv_meter_add_arc(obj, ticks, 3, ink, -major);
+        indicator = lv_meter_add_arc(obj, ticks, 3, ink, (int16_t)-major);
         if (indicator)
             lv_meter_set_indicator_start_value(obj, indicator, minimum);
     }
@@ -485,7 +494,7 @@ static inline lv_obj_t *studio_advanced_create(lv_obj_t *parent, int kind, int x
     lv_obj_set_style_border_width(obj, 0, 0);
     lv_obj_set_style_pad_all(obj, 0, 0);
     lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_opa(obj, opacity, 0);
+    lv_obj_set_style_bg_opa(obj, (lv_opa_t)opacity, 0);
     lv_obj_set_style_radius(obj, radius, 0);
     lv_obj_set_style_text_color(obj, ink, 0);
     if (font)

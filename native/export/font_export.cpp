@@ -25,7 +25,7 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QBy
         return false;
     };
     const QString dir = QStringLiteral("firmware/assets/fonts/");
-    QByteArray output = "#include \"studio_ui.h\"\n\n";
+    QByteArray output = "#include \"core/studio_internal.h\"\n\n";
     QByteArray selector = "const lv_font_t *studio_project_font(uint16_t pixels)\n"
                           "{\n    switch (pixels) {\n";
     if (!sets.isEmpty()) {

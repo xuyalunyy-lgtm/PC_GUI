@@ -75,6 +75,10 @@ studio_status_t studio_dispatch(message_t m)
             studio_ctx.door = m.value != 0;
             studio_ctx.has_door = true;
             break;
+        case STUDIO_PUSH:
+        case STUDIO_REPLACE:
+        case STUDIO_BACK:
+        case STUDIO_ROOT:
         default: return studio_navigate(m.op, (uint16_t)m.value);
     }
     studio_refresh(m.op);

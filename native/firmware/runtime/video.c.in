@@ -102,8 +102,8 @@ studio_status_t studio_video_get(studio_video_t *out)
     const video_image_t *video = active_video();
     if (!video) return STUDIO_INVALID;
     const widget_t *w = video->widget;
-    const uint32_t bytes = (uint32_t)w->width * w->height * STUDIO_VIDEO_BYTES_PER_PIXEL;
-    *out = (studio_video_t){w->intent_id, video->token, bytes, w->width, w->height};
+    const uint32_t bytes = (uint32_t)w->width * (uint32_t)w->height * STUDIO_VIDEO_BYTES_PER_PIXEL;
+    *out = (studio_video_t){w->intent_id, video->token, bytes, (uint16_t)w->width, (uint16_t)w->height};
     return STUDIO_OK;
 }
 
@@ -136,7 +136,7 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
     if (studio_ctx.busy) return STUDIO_BUSY;
     video_image_t *video = active_video();
     if (!video || token != video->token) return STUDIO_STALE;
-    const uint32_t count = (uint32_t)video->widget->width * video->widget->height;
+    const uint32_t count = (uint32_t)video->widget->width * (uint32_t)video->widget->height;
     const uint32_t expected = count * (rgb565 ? 2u : STUDIO_VIDEO_BYTES_PER_PIXEL);
     if (bytes != (pixels ? expected : 0)) return STUDIO_INVALID;
     studio_ctx.busy = true;

@@ -137,7 +137,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
     lv_obj_set_pos(obj, x, y);
     lv_obj_set_size(obj, w, h);
     lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_opa(obj, opacity, 0);
+    lv_obj_set_style_bg_opa(obj, (lv_opa_t)opacity, 0);
     lv_obj_set_style_radius(obj, radius, 0);
     lv_obj_set_style_text_color(obj, lv_color_hex(fg), 0);
     lv_obj_set_style_text_font(obj, font ? font : LV_FONT_DEFAULT, 0);
@@ -196,13 +196,13 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
         lv_obj_set_style_arc_width(obj, stroke, 0);
         lv_obj_set_style_arc_width(obj, stroke, LV_PART_INDICATOR);
         lv_obj_set_style_arc_color(obj, lv_color_hex(bg), 0);
-        lv_obj_set_style_arc_opa(obj, opacity, 0);
+        lv_obj_set_style_arc_opa(obj, (lv_opa_t)opacity, 0);
         lv_obj_set_style_arc_color(obj, lv_color_hex(fg), LV_PART_INDICATOR);
         lv_obj_set_style_arc_rounded(obj, true, LV_PART_INDICATOR);
 #if STUDIO_USE_ALL || STUDIO_USE_ARC
         if (kind == STUDIO_WIDGET_ARC) {
-            lv_arc_set_range(obj, minimum, maximum);
-            lv_arc_set_value(obj, bounded);
+            lv_arc_set_range(obj, (studio_value_t)minimum, (studio_value_t)maximum);
+            lv_arc_set_value(obj, (studio_value_t)bounded);
         }
 #endif
         break;
@@ -222,7 +222,11 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
         int digits = 1;
         for (int n = -minimum > maximum ? -minimum : maximum; n >= 10; n /= 10)
             ++digits;
-        lv_spinbox_set_digit_format(obj, digits, 0);
+#if LVGL_VERSION_MAJOR == 8
+        lv_spinbox_set_digit_format(obj, (uint8_t)digits, 0);
+#else
+        lv_spinbox_set_digit_format(obj, (uint32_t)digits, 0);
+#endif
         lv_spinbox_set_range(obj, minimum, maximum);
         lv_spinbox_set_value(obj, bounded);
         lv_obj_set_style_pad_all(obj, 3, 0);
@@ -251,7 +255,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
 #if STUDIO_USE_ALL || STUDIO_USE_DROPDOWN
         if (kind == STUDIO_WIDGET_DROPDOWN) {
             lv_dropdown_set_options(obj, *text ? text : " ");
-            lv_dropdown_set_selected(obj, index);
+            lv_dropdown_set_selected(obj, (studio_index_t)index);
             lv_obj_set_style_pad_hor(obj, 5, 0);
             lv_obj_set_style_text_font(obj, LV_FONT_DEFAULT, LV_PART_INDICATOR);
             lv_obj_t *popup = lv_dropdown_get_list(obj);
@@ -270,7 +274,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
             lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_SELECTED);
             lv_obj_set_style_bg_opa(obj, LV_OPA_20, LV_PART_SELECTED);
             lv_roller_set_options(obj, *text ? text : " ", LV_ROLLER_MODE_NORMAL);
-            lv_roller_set_selected(obj, index, LV_ANIM_OFF);
+            lv_roller_set_selected(obj, (studio_index_t)index, LV_ANIM_OFF);
         }
 #endif
         break;
