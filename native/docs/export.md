@@ -102,7 +102,7 @@ target_compile_features(app PRIVATE c_std_11)
 
 `"imageAccess": "readahead"` 且工程里有动图时，生成的代码定义 `STUDIO_FRAME_READAHEAD`，`studio_port_t` 多一个可选回调 `asset_pending`，`studio_ui.h` 多一个函数 `studio_asset_service`。没有动图的工程与 `"read"` 完全相同。
 
-- 每个动图从 LVGL 堆申请两帧：一帧在屏幕上，另一帧交给读帧任务提前读好。到换帧时间 UI 任务只交换两个指针，不读存储。每个动图比 `"read"` 多占一帧 RAM，“设备 RAM”页按两帧估算。
+- 首屏完整创建后才通知后台任务。每个动图常驻两帧，一帧显示，另一帧用于预读。换帧时 UI 任务只交换指针，设备 RAM 估算已计入这两帧。
 - UI 任务需要下一帧时调用 `asset_pending`，这个回调应唤醒读帧任务后立即返回。读帧任务被唤醒后循环调用 `studio_asset_service()`，直到它返回 `false`。每次调用最多读一帧，读取期间不持有 `lock`。
 - 同一时刻只有一帧在读。多个动图轮流使用读帧任务，没轮到的每 10 毫秒再问一次，可用 `STUDIO_AHEAD_POLL_MS` 调整。
 - `read_asset` 会被 UI 任务（创建页面、恢复视频封面）和读帧任务调用，两者要用一把独立的互斥量串行。不要用 `lock`，它只保护请求队列，持有时间必须很短。

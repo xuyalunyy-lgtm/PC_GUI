@@ -49,6 +49,7 @@ static bool is_ui(void *user) {
 }
 static void asset_pending(void *user) {
     assert(user == &context && !locked && !serving);
+    assert(studio_stack_size() > 0); /* no work before the first page commits */
     ++pending;
 }
 
@@ -67,8 +68,12 @@ static bool read_asset(void *user, uint32_t offset, void *buffer, uint32_t size)
     }
     if (failing && failing--)
         return false;
-    if (fail_after && !--fail_after)
+    if (fail_after && !--fail_after) {
+        /* A reader polling during startup cannot claim the reserved frame,
+           even after its first successful run with the same port. */
+        assert(!studio_asset_service());
         return false;
+    }
     return !fseek(file, (long)offset, SEEK_SET) && fread(buffer, 1, size, file) == size;
 }
 
@@ -288,13 +293,18 @@ int main(void) {
     assert(serve() && !serve());
     assert(studio_stop() == STUDIO_OK && !serve());
 
-    /* A start that fails on its second image has asked for a frame of the
-       first. Nothing is left for the reader, and the next start is clean. */
+    /* Failing on the second image must not expose the first frame request.
+       Switch to a synchronous port without locks, then enable prefetch again. */
     reads = pending = 0;
     fail_after = 3;
-    assert(studio_start(host, &port) == STUDIO_BUILD_FAILED && reads == 3 && pending == 1);
+    assert(studio_start(host, &port) == STUDIO_BUILD_FAILED && reads == 3 && pending == 0);
     assert(!serve() && lv_obj_get_child(host, 0) == NULL);
-    assert(studio_start(host, &port) == STUDIO_OK && pending == 2 && serve() && !serve());
+    const studio_port_t sync_port = {.context = &context, .read_asset = read_asset};
+    assert(studio_start(host, &sync_port) == STUDIO_OK && studio_process() == STUDIO_OK);
+    lv_tick_inc(FAST);
+    lv_timer_handler();
+    assert(!pending && shown(image(0)) == 1 && studio_stop() == STUDIO_OK);
+    assert(studio_start(host, &port) == STUDIO_OK && pending == 1 && serve() && !serve());
     assert(studio_stop() == STUDIO_OK);
 
     /* Without the callback the same build reads its frames in the tick. */

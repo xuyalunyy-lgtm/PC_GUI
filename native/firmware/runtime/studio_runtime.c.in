@@ -75,8 +75,11 @@ bool studio_ahead_post(uint8_t *state, uint32_t offset, void *buffer, uint32_t s
         ahead.state = AHEAD_ASKED;
         *state = STUDIO_AHEAD_ASKED;
     }
+    /* Reserve the first request during startup, but keep it private until
+       the whole page exists. A failed build can then free every block. */
+    const bool wake = taken && ahead.open;
     ahead_unlock();
-    if (taken) studio_ctx.port.asset_pending(studio_ctx.port.context);
+    if (wake) studio_ctx.port.asset_pending(studio_ctx.port.context);
     return taken;
 }
 
@@ -133,23 +136,23 @@ static void ahead_open(void)
     if (!studio_ahead_enabled()) return;
     /* A restart with the same port writes nothing the reader task may read. */
     if (memcmp(&ahead.port, &studio_ctx.port, sizeof ahead.port)) ahead.port = studio_ctx.port;
-    ahead_collect();
     ahead_lock();
     ahead.open = true;
+    const bool waiting = ahead.state == AHEAD_ASKED;
     ahead_unlock();
+    if (waiting) studio_ctx.port.asset_pending(studio_ctx.port.context);
 }
 
 /* Withdraws a request that the reader task has not taken yet, so no read
-   starts from now on. With wait set it refuses, and returns false, while
-   that task is inside read_asset. */
-static bool ahead_close(bool wait)
+   starts from now on. Refuses while the reader owns a frame buffer. */
+static bool ahead_close(void)
 {
     if (!studio_ahead_enabled()) return true;
     ahead_collect();
     ahead_lock();
     if (ahead.state == AHEAD_ASKED) ahead.state = AHEAD_FREE;
     const bool idle = ahead.state == AHEAD_FREE;
-    if (idle || !wait) ahead.open = false;
+    if (idle) ahead.open = false;
     ahead_unlock();
     return idle;
 }
@@ -175,17 +178,13 @@ studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
         return STUDIO_INVALID;
     }
 #endif
-#ifdef STUDIO_FRAME_READAHEAD
-    ahead_open();
-#endif
     studio_ctx.host = host;
     studio_ctx.busy = true;
     lv_obj_t *root = studio_build_page(INITIAL_PAGE);
     if (!root) {
 #ifdef STUDIO_FRAME_READAHEAD
-        /* A frame of the page that failed may still be on its way. The
-           block is freed by the next start. */
-        ahead_close(false);
+        /* The reader is still closed, so there is no outstanding I/O. */
+        ahead_close();
 #endif
         studio_ctx = (studio_context_t){0};
         return STUDIO_BUILD_FAILED;
@@ -193,6 +192,9 @@ studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
     studio_ctx.stack[0] = (frame_t){root, INITIAL_PAGE};
     studio_ctx.depth = 1;
     studio_ctx.presentation = 1;
+#ifdef STUDIO_FRAME_READAHEAD
+    ahead_open();
+#endif
     studio_ctx.busy = false;
     return STUDIO_OK;
 }
@@ -240,7 +242,7 @@ studio_status_t studio_stop(void)
     if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
     if (studio_ctx.busy) return STUDIO_BUSY;
 #ifdef STUDIO_FRAME_READAHEAD
-    if (!ahead_close(true)) return STUDIO_BUSY;
+    if (!ahead_close()) return STUDIO_BUSY;
 #endif
     studio_ctx.busy = true;
     while (studio_ctx.depth) studio_release_page(&studio_ctx.stack[--studio_ctx.depth]);
