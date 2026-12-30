@@ -142,12 +142,24 @@ SimulatorWindow::SimulatorWindow(Document &source, QWidget *parent)
     state->setObjectName("simStatus");
     state->setTextFormat(Qt::PlainText);
     layout->addWidget(state);
+    // Keep the last report across animation ticks, navigation and pauses.
+    // Reserve the row up front so a click never changes the canvas size.
+    lastEvent = new QLabel("最近事件    尚未触发", this);
+    lastEvent->setObjectName("simEvent");
+    lastEvent->setProperty("muted", true);
+    lastEvent->setTextFormat(Qt::PlainText);
+    lastEvent->setMargin(6);
+    lastEvent->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    lastEvent->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    lastEvent->setVisible(!events.isEmpty());
+    layout->addWidget(lastEvent);
     setMinimumSize(430, 260);
     // Album pages already supply their own title. Use a single line of host
     // controls and reserve the same progress strip for stills and movies so
     // changing pages never causes a native-sized frame to be resampled.
     const int barHeight = row->sizeHint().height() + progress->height();
-    const int footer = project["example"] == "album" ? 0 : state->sizeHint().height();
+    const int footer = (project["example"] == "album" ? 0 : state->sizeHint().height()) +
+                       (events.isEmpty() ? 0 : lastEvent->sizeHint().height());
     resize((screenSize.expandedTo({580, 380}) + QSize(0, barHeight + footer))
                .boundedTo(screen()->availableSize() - QSize(40, 80)));
     connect(&source, &Document::sampleChanged, this, [this, &source] {
@@ -245,6 +257,7 @@ void SimulatorWindow::fail(const QString &what) {
         button->setEnabled(false);
     state->setText("修复后可从编辑器重新启动独立模拟器");
     state->show();
+    lastEvent->hide();
     emit error(what);
 }
 void SimulatorWindow::start() {
@@ -394,11 +407,11 @@ void SimulatorWindow::display(const QList<QByteArray> &fields, const QByteArray 
     }
     // What the user did since the last frame, as the application would get it.
     const int event = fields[8].toInt();
-    if (event >= 0 && event < events.size() && project["example"] != "album") {
-        state->setText(QString("操作事件  STUDIO_EVENT_%1    值 %2%3")
-                           .arg(events.at(event).toUpper(), QString::fromLatin1(fields[9]),
-                                fields[10] == "1" ? "    拖动中" : ""));
-        state->show();
+    if (event >= 0 && event < events.size()) {
+        lastEvent->setText(QString("最近事件    STUDIO_EVENT_%1    值 %2%3")
+                               .arg(events.at(event).toUpper(), QString::fromLatin1(fields[9]),
+                                    fields[10] == "1" ? "    拖动中" : ""));
+        lastEvent->setToolTip(lastEvent->text());
     }
     surface->frame = QImage(reinterpret_cast<const uchar *>(bytes.constData()), screenSize.width(),
                             screenSize.height(), screenSize.width() * 4, QImage::Format_RGBA8888)

@@ -2,7 +2,9 @@
 
 #include <QDir>
 #include <QHash>
+#include <QLabel>
 #include <QPushButton>
+#include <QSignalSpy>
 #include <QTest>
 
 using namespace studio;
@@ -44,11 +46,26 @@ class SimulatorTests : public QObject {
         click(win, {20, 166, 280, 38});
         QTRY_COMPARE_WITH_TIMEOUT(win.pageId(), QString("detail"), 4000);
         QCOMPARE(win.depth(), 2);
+        auto *event = win.findChild<QLabel *>("simEvent");
+        auto *state = win.findChild<QLabel *>("simStatus");
+        auto *pause = win.findChild<QPushButton *>("firmwarePause");
+        QVERIFY(event && event->isVisible() && state && pause);
+        QVERIFY(event->text().contains("STUDIO_EVENT_DETAILS") && event->text().endsWith("值 0"));
+        const auto report = event->text();
+        QSignalSpy frames(&win, &SimulatorWindow::presented);
+        QTRY_VERIFY_WITH_TIMEOUT(frames.count() >= 2, 4000);
+        QVERIFY(state->text().contains("第 2 层"));
+        QCOMPARE(event->text(), report);
+        QTest::mouseClick(pause, Qt::LeftButton);
+        QVERIFY(state->text().contains("已暂停"));
+        QCOMPARE(event->text(), report);
+        QTest::mouseClick(pause, Qt::LeftButton);
         const QRect warning(20, 105, 280, 38);
         const auto alarm = win.image().copy(warning);
         QCOMPARE(alarm, start.copy(warning));
         click(win, {20, 146, 280, 34});
         QTRY_VERIFY_WITH_TIMEOUT(win.image().copy(warning) != alarm, 4000);
+        QVERIFY(event->text().contains("STUDIO_EVENT_ACKNOWLEDGE"));
         const auto acknowledged = win.image().copy(warning);
         click(win, {20, 184, 280, 38});
         QTRY_COMPARE_WITH_TIMEOUT(win.pageId(), QString("home"), 4000);
@@ -166,6 +183,12 @@ private slots:
             auto thermostat = exampleProject();
             thermostat["lvgl"] = version;
             QVERIFY2(doc.load(thermostat, &error), qPrintable(error));
+            QVERIFY(doc.select("navigate"));
+            QVERIFY(doc.changeWidget({{"event", "details"}}));
+            QVERIFY(doc.switchPage("detail"));
+            QVERIFY(doc.select("confirm"));
+            QVERIFY(doc.changeWidget({{"event", "acknowledge"}}));
+            QVERIFY(doc.switchPage("home"));
             doc.setSample({87, true, false});
         } else {
             QVERIFY2(doc.open(album, &error), qPrintable(error));

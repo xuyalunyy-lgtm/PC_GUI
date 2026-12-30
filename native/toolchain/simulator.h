@@ -58,7 +58,7 @@ private:
     QTimer deadline, tick;
     QElapsedTimer elapsed;
     SimulatorSurface *surface;
-    QLabel *pageLabel, *state, *message;
+    QLabel *pageLabel, *state, *lastEvent, *message;
     QProgressBar *progress;
     QPushButton *back, *home, *pause;
     VideoPlayback video;
