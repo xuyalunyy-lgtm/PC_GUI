@@ -1,7 +1,9 @@
 #include "integration.h"
 #include "c_literals.h"
+#include "scene.h"
 
 #include <QJsonArray>
+#include <QSet>
 #include <QStringList>
 
 namespace studio {
@@ -222,28 +224,63 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                         QMap<QString, QByteArray> &files) {
     QStringList pages;
     QList<Confirm> confirms;
-    bool temperature = false, alarm = false, door = false;
+    // The first control that reports each event, and how many do.
+    struct Source {
+        QString page, widget, type;
+        int count = 0;
+    };
+    QMap<QString, Source> sources;
+    QSet<QString> bound;
     for (const auto entry : project["pages"].toArray()) {
         const auto page = entry.toObject();
         pages.append(page["id"].toString());
         for (const auto item : page["widgets"].toArray()) {
             const auto w = item.toObject();
-            temperature |= w["textSignal"] == "temperature";
-            alarm |= w["visibleSignal"] == "alarm";
-            door |= w["visibleSignal"] == "door";
+            for (const auto key : {"textSignal", "visibleSignal", "valueSignal"})
+                bound.insert(w[key].toString());
             if (w["action"] == "confirm")
                 confirms.append({pages.last(), w["id"].toString()});
+            const auto event = w["event"].toString();
+            if (!event.isEmpty()) {
+                auto &source = sources[event];
+                if (!source.count++)
+                    source = {pages.last(), w["id"].toString(), w["type"].toString(), 1};
+            }
         }
     }
     const bool lvgl8 = project["lvgl"] == "8.4.0";
 
-    QByteArray inputs;
-    if (temperature)
-        inputs += "studio_status_t studio_app_set_temperature(int32_t celsius);\n";
-    if (alarm)
-        inputs += "studio_status_t studio_app_set_alarm(bool active);\n";
-    if (door)
-        inputs += "studio_status_t studio_app_set_door(bool open);\n";
+    // One function per data point the project defines, and per built-in one
+    // that a page shows.
+    QByteArray inputs, setters;
+    QStringList setterNames;
+    for (const auto &point : dataPoints(project)) {
+        if (point.builtin && !bound.contains(point.id))
+            continue;
+        const auto id = point.id.toLatin1();
+        const QByteArray function = "studio_app_set_" + id, constant = "STUDIO_DATA_" + id.toUpper();
+        setterNames.append(QString::fromLatin1(function));
+        if (point.type == "text") {
+            inputs += "/* Up to " + QByteArray::number(point.length) +
+                      " bytes of UTF-8. The text is copied. */\n" + "studio_status_t " + function +
+                      "(const char *text);\n";
+            setters += "studio_status_t " + function +
+                       "(const char *text)\n{\n    return studio_data_set_text(" + constant + ", text);\n}\n";
+            continue;
+        }
+        const bool flag = point.type == "bool";
+        const QByteArray argument = point.id == "temperature" ? "int32_t celsius"
+                                    : point.id == "alarm"     ? "bool active"
+                                    : point.id == "door"      ? "bool open"
+                                    : flag                    ? "bool value"
+                                                              : "int32_t value";
+        if (!flag && !point.builtin)
+            inputs += "/* " + QByteArray::number(point.minimum) + " to " + QByteArray::number(point.maximum) +
+                      ". Outside that range: STUDIO_INVALID. */\n";
+        inputs += "studio_status_t " + function + "(" + argument + ");\n";
+        setters += "studio_status_t " + function + "(" + argument + ")\n{\n    return studio_data_set(" +
+                   constant + ", " + argument.mid(argument.indexOf(' ') + 1) + ");\n}\n";
+    }
     QByteArray list;
     for (const auto &page : pages) {
         // A page id is free text. Keep a comment terminator out of the comment.
@@ -273,11 +310,16 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                              : "") +
         "\n"
         "/* The functions below may be called by any task after start and before\n"
-        "   stop, never by an interrupt. A request is queued and takes effect in the\n"
-        "   next studio_app_process(). STUDIO_QUEUE_FULL asks the caller to retry. */\n";
+        "   stop, never by an interrupt. They are the only ones another task may\n"
+        "   call. What they ask for is shown by the next studio_app_process(). */\n";
     if (!inputs.isEmpty())
-        header += "\n/* Data shown by this project. */\n" + inputs;
-    header += "\n/* Pages of this project:\n   " + list +
+        header += "\n/* Data shown by this project. The UI keeps the latest value of each and\n"
+                  "   shows it on every page that uses it. Writing faster than the UI draws\n"
+                  "   is fine: the values in between are skipped, and nothing queues up. */\n" +
+                  inputs;
+    header += "\n/* Page requests wait in a small queue and keep their order.\n"
+              "   STUDIO_QUEUE_FULL asks the caller to retry.\n   Pages of this project:\n   " +
+              list +
               ". */\n"
               "studio_status_t studio_app_show_page(const char *page_id);\n"
               "studio_status_t studio_app_back(void);\n"
@@ -313,12 +355,13 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
               "#define STUDIO_APP_USE_TASKS 0\n\n"
               "#if STUDIO_APP_USE_TASKS\n"
               "#error \"Fill in the four functions below, then remove this line.\"\n\n"
-              "/* Guards the small request queue. Held for a few instructions only. */\n"
+              "/* Guards the latest data values and the small page request queue. Held\n"
+              "   for a few instructions only. */\n"
               "static void app_lock(void *context) { (void)context; }\n"
               "static void app_unlock(void *context) { (void)context; }\n"
               "/* True when the caller is the task that runs studio_app_process(). */\n"
               "static bool app_is_ui_task(void *context) { (void)context; return false; }\n"
-              "/* Optional. Wakes the UI task after a request was queued. */\n"
+              "/* Optional. Wakes the UI task after data or a page request arrived. */\n"
               "static void app_wake(void *context) { (void)context; }\n"
               "#endif\n";
     if (!confirms.isEmpty()) {
@@ -333,6 +376,39 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                       name(c.widget) + ") == 0) {\n        /* TODO: button " + hint(c.widget) + " on page " +
                       hint(c.page) + ". */\n        return true;\n    }\n";
         source += "    return false;\n}\n";
+    }
+    if (!sources.isEmpty()) {
+        source += "\n"
+                  "/* ---- What the user did ---------------------------------------------------\n"
+                  " * Called by the UI task while LVGL handles the touch. Hand the event to\n"
+                  " * your application, for example through a queue, and return at once. Do\n"
+                  " * not call studio_app_process() or studio_app_stop() here.\n"
+                  " *\n"
+                  " * The control already shows what the user set. The other widgets that show\n"
+                  " * the same data change when your application writes the data point, and\n"
+                  " * writing the old value again puts the control back. */\n"
+                  "static void app_on_event(void *context, const studio_event_t *event)\n"
+                  "{\n    (void)context;\n    switch (event->id) {\n";
+        for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
+            const auto &type = it->type;
+            const char *value = type == "button"                         ? "It carries no value."
+                                : type == "slider" || type == "arc"      ? "event->value is the new value. "
+                                                                           "event->held is true while the\n"
+                                                                           "           control is still being "
+                                                                           "dragged."
+                                : type == "switch" || type == "checkbox" ? "event->value is 1 when it is on."
+                                : type == "spinbox"                      ? "event->value is the new value."
+                                : type == "textarea"                     ? "event->text is what was entered. "
+                                                                           "Copy it before returning."
+                                                                         : "event->value is the chosen row, "
+                                                                           "from 0.";
+            source += "    case STUDIO_EVENT_" + it.key().toLatin1().toUpper() +
+                      ":\n        /* TODO: " + type.toLatin1() + " " + hint(it->widget) + " on page " +
+                      hint(it->page) +
+                      (it->count > 1 ? " and " + QByteArray::number(it->count - 1) + " more" : QByteArray()) +
+                      ".\n           " + value + " */\n        break;\n";
+        }
+        source += "    default:\n        break;\n    }\n}\n";
     }
     if (readImages)
         source += QByteArray(assetReader)
@@ -352,6 +428,8 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
         "#endif\n";
     if (!confirms.isEmpty())
         source += "    .on_confirm = app_on_confirm,\n";
+    if (!sources.isEmpty())
+        source += "    .on_event = app_on_event,\n";
     if (readImages)
         source += "    .read_asset = app_read_asset,\n";
     if (readAhead)
@@ -370,16 +448,8 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                            "    return status;\n}\n"
                          : "studio_status_t studio_app_stop(void) { return studio_stop(); }\n";
     if (!inputs.isEmpty())
-        source += "\n/* ---- Data shown by this project ------------------------------------------ */\n";
-    if (temperature)
-        source += "studio_status_t studio_app_set_temperature(int32_t celsius)\n{\n"
-                  "    return studio_post(STUDIO_TEMPERATURE, celsius);\n}\n";
-    if (alarm)
-        source += "studio_status_t studio_app_set_alarm(bool active) { return studio_post(STUDIO_ALARM, "
-                  "active); }\n";
-    if (door)
         source +=
-            "studio_status_t studio_app_set_door(bool open) { return studio_post(STUDIO_DOOR, open); }\n";
+            "\n/* ---- Data shown by this project ------------------------------------------ */\n" + setters;
     source += "\n"
               "/* ---- Pages --------------------------------------------------------------- */\n"
               "studio_status_t studio_app_show_page(const char *page_id)\n{\n"
@@ -404,15 +474,10 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
         "3. 按文件里的 TODO 填写业务代码，之后只修改你的副本。\n\n"
         "- 启动与循环：LVGL 初始化并注册显示后调用 studio_app_start，"
         "UI 循环里先调用 studio_app_process，再调用 lv_timer_handler。\n");
-    QStringList setters;
-    if (temperature)
-        setters.append("studio_app_set_temperature");
-    if (alarm)
-        setters.append("studio_app_set_alarm");
-    if (door)
-        setters.append("studio_app_set_door");
-    if (!setters.isEmpty())
-        notes += QStringLiteral("- 数据输入：%1。\n").arg(setters.join(QStringLiteral("、")));
+    if (!setterNames.isEmpty())
+        notes += QStringLiteral("- 数据输入：%1。界面只保留每个数据点的最新值，"
+                                "写入不排队，写得比界面刷新快时中间值自动合并。\n")
+                     .arg(setterNames.join(QStringLiteral("、")));
     notes +=
         QStringLiteral(
             "- 页面切换：studio_app_show_page、studio_app_back、studio_app_show_root，本工程共 %1 个页面。\n")
@@ -420,6 +485,11 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
     if (!confirms.isEmpty())
         notes += QStringLiteral("- 按钮事件：本工程有 %1 个“确认”按钮，在 app_on_confirm 中各有一处 TODO。\n")
                      .arg(confirms.size());
+    if (!sources.isEmpty())
+        notes +=
+            QStringLiteral("- 操作事件：本工程有 %1 种操作事件，在 app_on_event 的 switch 中各有一处 TODO。"
+                           "回调在 UI 任务里、LVGL 处理触摸的过程中执行，把事件转交给业务后立即返回。\n")
+                .arg(sources.size());
     if (readImages)
         notes += QStringLiteral(
             "- 图片读取：模板已写好读取中间层（首次读取时打开文件、可选分段读取、失败后重新打开再试一次）。"
@@ -433,7 +503,8 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
     if (video)
         notes += QStringLiteral("- 视频：模板已包含取帧循环，需要实现三个 board_ 函数。\n");
     notes += QStringLiteral(
-        "- 多任务：有其他任务调用上述函数时，把 STUDIO_APP_USE_TASKS 设为 1 并补全四个平台函数。\n"
+        "- 多任务：只有数据输入和页面切换这两组函数可以由其他任务调用，其余都只在 UI 任务里调用。"
+        "有其他任务调用时，把 STUDIO_APP_USE_TASKS 设为 1 并补全四个平台函数。\n"
         "\n重新导出后清单里这两个文件标为“更新”时，请对照差异同步到你的副本。\n");
     return notes;
 }

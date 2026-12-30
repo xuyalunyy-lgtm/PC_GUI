@@ -18,9 +18,14 @@ QJsonObject makeWidget(const QString &id, const QString &type, QRect rect, const
                        const QString &bg = "#ffffff", const QString &fg = "#18283d", int fontSize = 16);
 QString validate(const QJsonObject &project);
 
+// What the simulated device has sent. The three built-in data points have
+// members of their own.
 struct Sample {
     int temperature = 36;
     std::optional<bool> alarm, door;
+    // The data points of the project, by id: a number or a text. One that
+    // is absent has not been sent, and its widgets show the design.
+    QJsonObject custom = {};
 };
 
 class Document : public QObject {
@@ -99,6 +104,10 @@ public:
     void click(const QString &id);
     void setSample(Sample v);
     bool isVisible(const QJsonObject &item) const;
+    // The data points of the project, the built-in ones first.
+    const QList<DataPoint> &dataPoints() const { return points; }
+    // What the simulated device sent for a data point. Undefined: nothing yet.
+    QJsonValue dataValue(const DataPoint &point) const;
 signals:
     void resetView();
     void selectionChanged();
@@ -148,6 +157,7 @@ private:
     QHash<QString, int> positions;
     Mode state = Design;
     Sample values;
+    QList<DataPoint> points;
     Location origin;
     QJsonObject pausePoint;
     int scale = 100;

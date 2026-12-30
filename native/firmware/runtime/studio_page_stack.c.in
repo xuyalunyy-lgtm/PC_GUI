@@ -60,7 +60,8 @@ studio_status_t studio_navigate(studio_operation_t op, uint16_t index)
     if (destination > STUDIO_KEEP_PARENTS)
         studio_release_page(&studio_ctx.stack[destination - STUDIO_KEEP_PARENTS - 1]);
     if (retained) {
-        studio_refresh(STUDIO_BACK);
+        /* What changed while this page was below the top. */
+        studio_bind_page(root, studio_pages[index], NULL);
 #ifdef STUDIO_USE_SEQUENCE
         studio_page_sequences(studio_top(), true);
 #endif

@@ -75,6 +75,20 @@ static void flush(display_t *screen, const lv_area_t *area, uint8_t *data) {
 }
 #endif
 
+#ifdef STUDIO_HAS_EVENTS
+/* The last thing the user did, sent to the editor with the next frame. */
+static int event_id = -1, event_held;
+static long event_value;
+static void on_event(void *context, const studio_event_t *event) {
+    (void)context;
+    event_id = (int)event->id;
+    event_value = (long)event->value;
+    event_held = event->held;
+}
+#else
+enum { event_id = -1, event_held = 0, event_value = 0 };
+#endif
+
 static bool confirm(void *context, const char *page, const char *widget) {
     (void)context;
     (void)page;
@@ -133,6 +147,9 @@ static bool start(void) {
     lv_obj_set_scrollbar_mode(host, LV_SCROLLBAR_MODE_OFF);
     const studio_port_t port = {
         .on_confirm = confirm,
+#ifdef STUDIO_HAS_EVENTS
+        .on_event = on_event,
+#endif
 #ifdef STUDIO_IMAGE_READ
         .read_asset = read_asset,
 #endif
@@ -187,8 +204,13 @@ static bool send_frame(void) {
     }
 #endif
     const unsigned bytes = (unsigned)STUDIO_WIDTH * STUDIO_HEIGHT * 4u;
-    return printf("FRAME %u %u %u %u %s %u %u\n", bytes, (unsigned)studio_current_page(),
-                  (unsigned)studio_stack_size(), token, id, width, height) > 0 &&
+    const int reported = event_id;
+#ifdef STUDIO_HAS_EVENTS
+    event_id = -1;
+#endif
+    return printf("FRAME %u %u %u %u %s %u %u %d %ld %d\n", bytes, (unsigned)studio_current_page(),
+                  (unsigned)studio_stack_size(), token, id, width, height, reported, (long)event_value,
+                  (int)event_held) > 0 &&
            fwrite(rgba, 1, bytes, stdout) == bytes && fflush(stdout) == 0;
 }
 
@@ -287,6 +309,10 @@ static bool execute(const char *op, const int64_t *arg, int count) {
             (arg[1] != -1 && studio_post(STUDIO_ALARM, (int32_t)arg[1]) != STUDIO_OK) ||
             (arg[2] != -1 && studio_post(STUDIO_DOOR, (int32_t)arg[2]) != STUDIO_OK))
             return false;
+    } else if (!strcmp(op, "data") && count == 2 && arg[0] >= 0 && arg[0] < STUDIO_DATA_COUNT &&
+               arg[1] >= INT32_MIN && arg[1] <= INT32_MAX) {
+        if (studio_data_set((studio_data_t)arg[0], (int32_t)arg[1]) != STUDIO_OK)
+            return false;
 #ifdef STUDIO_HAS_VIDEO
     } else if (!strcmp(op, "video") && count == 2 && arg[0] > 0 && arg[0] <= UINT32_MAX && arg[1] > 0 &&
                arg[1] <= UINT32_MAX) {
@@ -321,8 +347,30 @@ static bool execute(const char *op, const int64_t *arg, int count) {
     return process();
 }
 
+#ifdef STUDIO_DATA_TEXT_BYTES
+/* "text <data point> <bytes in hexadecimal, or - for none>" */
+static bool set_text(const char *point, const char *hex) {
+    char text[128], *end;
+    if (!point || !hex)
+        return false;
+    errno = 0;
+    const long id = strtol(point, &end, 10);
+    size_t length = 0;
+    if (errno || *end || id < 0 || id >= STUDIO_DATA_COUNT)
+        return false;
+    for (; strcmp(hex, "-") && hex[2 * length]; ++length) {
+        unsigned byte;
+        if (length + 1 == sizeof text || sscanf(hex + 2 * length, "%2x", &byte) != 1 || !hex[2 * length + 1])
+            return false;
+        text[length] = (char)byte;
+    }
+    text[length] = 0;
+    return studio_data_set_text((studio_data_t)id, text) == STUDIO_OK;
+}
+#endif
+
 static int run(void) {
-    char line[160];
+    char line[320];
     const char *space = " \t\r\n";
     while (fgets(line, sizeof line, stdin)) {
         if (!strchr(line, '\n'))
@@ -330,6 +378,16 @@ static int run(void) {
         const char *op = strtok(line, space);
         if (!op)
             return 2;
+#ifdef STUDIO_DATA_TEXT_BYTES
+        if (!strcmp(op, "text")) {
+            const char *point = strtok(NULL, space), *hex = strtok(NULL, space);
+            if (strtok(NULL, space) || !set_text(point, hex) || !process())
+                return 2;
+            if (!send_frame())
+                return 3;
+            continue;
+        }
+#endif
         int64_t args[3];
         int count = 0;
         for (char *part = strtok(NULL, space); part; part = strtok(NULL, space)) {

@@ -143,8 +143,6 @@ static QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded,
                 !number(w["opacity"], 0, 255) || !number(w["radius"], 0, 2048) || !color(w["fg"]) ||
                 !color(w["bg"]) || !w["text"].isString() || w["text"].toString().contains(QChar(0)) ||
                 !w["initialHidden"].isBool() || !w["canvasVisible"].isBool() ||
-                !QStringList{"", "alarm", "door"}.contains(w["visibleSignal"].toString()) ||
-                !QStringList{"", "temperature"}.contains(w["textSignal"].toString()) ||
                 !QStringList{"", "back", "confirm", "push"}.contains(action) ||
                 (!action.isEmpty() && w["type"] != "button") ||
                 (action == "push" && !pageIds.contains(w["target"].toString())))
@@ -330,6 +328,7 @@ void Document::restore(const QJsonObject &project, const Location &view, const Q
     const bool swapped = project["lvgl"] != data["lvgl"];
     data = project;
     resolved = expanded;
+    points = studio::dataPoints(expanded);
     current = view.page;
     selected = view.widget;
     group = view.group;
@@ -439,8 +438,13 @@ bool Document::changeProject(const QJsonObject &fields) {
     if (fields.contains("pages") || fields.contains("format") || fields.contains("components"))
         return false;
     auto next = data;
-    for (auto i = fields.begin(); i != fields.end(); ++i)
-        next[i.key()] = i.value();
+    // A null takes an optional key out of the project.
+    for (auto i = fields.begin(); i != fields.end(); ++i) {
+        if (i.value().isNull())
+            next.remove(i.key());
+        else
+            next[i.key()] = i.value();
+    }
     return edit(next, current, selected, "修改工程");
 }
 
@@ -519,24 +523,52 @@ bool Document::removePage() {
     return edit(next, next["initialPage"].toString(), {}, "删除页面");
 }
 
+QJsonValue Document::dataValue(const DataPoint &point) const {
+    if (point.id == "temperature")
+        return values.temperature;
+    if (point.id == "alarm" || point.id == "door") {
+        const auto &flag = point.id == "alarm" ? values.alarm : values.door;
+        return flag ? QJsonValue(*flag) : QJsonValue(QJsonValue::Undefined);
+    }
+    // A value that no longer fits its data point counts as not sent.
+    return acceptedValue(point, values.custom.value(point.id));
+}
 bool Document::isVisible(const QJsonObject &w) const {
     if (state == Design)
         return w["canvasVisible"].toBool(true);
     const auto signal = w["visibleSignal"].toString();
-    const bool initial = !w["initialHidden"].toBool();
-    if (signal == "alarm")
-        return values.alarm.value_or(initial);
-    if (signal == "door")
-        return values.door.value_or(initial);
-    return initial;
+    if (!signal.isEmpty())
+        if (const auto *point = findData(points, signal)) {
+            const auto value = dataValue(*point);
+            if (!value.isUndefined())
+                return value.isBool() ? value.toBool() : value.toDouble() != 0;
+        }
+    return !w["initialHidden"].toBool();
 }
 QJsonArray Document::renderList() const {
     QJsonArray a;
     for (const auto &obj : widgets()) {
         auto w = obj.toObject();
         w["visible"] = isVisible(w);
-        if (state != Design && w["textSignal"] == "temperature")
-            w["text"] = QString::number(values.temperature) + " °C";
+        if (state != Design) {
+            // The same result as the bindings of the firmware.
+            const auto *text = findData(points, w["textSignal"].toString());
+            if (text && !dataValue(*text).isUndefined())
+                w["text"] = boundText(w, *text, dataValue(*text));
+            const auto *source = findData(points, w["valueSignal"].toString());
+            if (source && !dataValue(*source).isUndefined()) {
+                const auto type = w["type"].toString();
+                const auto sent = dataValue(*source);
+                int value = sent.isBool() ? sent.toBool() : int(sent.toDouble());
+                if (type == "switch" || type == "checkbox")
+                    value = value != 0;
+                else if (type == "dropdown" || type == "roller")
+                    value = qBound(0, value, int(w["text"].toString().count('\n')));
+                else
+                    value = qBound(w["min"].toInt(), value, w["max"].toInt(100));
+                w["value"] = value;
+            }
+        }
         a.append(w);
     }
     return a;
@@ -632,6 +664,8 @@ void Document::click(const QString &id) {
     if (!isVisible(w))
         return;
     const QString action = w["action"].toString();
+    if (!w["event"].toString().isEmpty())
+        emit message("上报事件 STUDIO_EVENT_" + w["event"].toString().toUpper());
     if (action == "confirm") {
         emit confirmationRequested();
         return;

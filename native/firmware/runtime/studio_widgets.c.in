@@ -41,14 +41,14 @@ static lv_obj_t *create_basic(lv_obj_t *root, const widget_t *w)
         lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
         /* LVGL carries user data as void *. studio_clicked reads it back as
            const widget_t * and never writes through it. */
-        if (w->action != NO_ACTION)
+        if (w->action != NO_ACTION || w->event)
             lv_obj_add_event_cb(obj, studio_clicked, LV_EVENT_CLICKED, (void *)(uintptr_t)w);
     } else
 #endif
         lv_obj_clear_flag(obj, LV_OBJ_FLAG_CLICKABLE);
 #ifdef STUDIO_HAS_TEXT
     const char *text = w->data;
-    if (text[0] || (w->flags & TEMPERATURE)) {
+    if (text[0] || (w->flags & BOUND_TEXT)) {
         lv_obj_t *label = lv_label_create(obj);
         if (!label) return NULL;
         lv_obj_remove_style_all(label);
@@ -58,8 +58,7 @@ static lv_obj_t *create_basic(lv_obj_t *root, const widget_t *w)
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
         lv_obj_set_size(label, w->width, LV_SIZE_CONTENT);
-        if ((w->flags & TEMPERATURE) && studio_ctx.has_temperature) studio_show_temperature(label);
-        else lv_label_set_text_static(label, text);
+        lv_label_set_text_static(label, text);
         lv_obj_center(label);
     }
 #endif
@@ -128,9 +127,52 @@ static bool create_widget(lv_obj_t *root, const widget_t *w)
 #endif
         obj = create_basic(root, w);
     if (!obj) return false;
-    studio_visibility(obj, w);
+    studio_show(obj, w, !(w->flags & INITIAL_HIDDEN));
+#if defined(STUDIO_CONTROL_EVENTS) || defined(STUDIO_HAS_VALUE_BINDING)
+    /* One listener per control. LVGL carries user data as void *, and
+       studio_control_event never writes through it. */
+    if (w->kind != STUDIO_WIDGET_BASIC && (w->event || (w->flags & BOUND_VALUE)))
+        lv_obj_add_event_cb(obj, studio_control_event, LV_EVENT_ALL, (void *)(uintptr_t)w);
+#endif
     return true;
 }
+
+#ifdef STUDIO_HAS_VALUE_BINDING
+void studio_widget_value(lv_obj_t *obj, const widget_t *w, int32_t value)
+{
+    studio_control_set(obj, w->kind, value, w->minimum, w->maximum);
+}
+#endif
+
+#if defined(STUDIO_CONTROL_EVENTS) || defined(STUDIO_HAS_VALUE_BINDING)
+lv_event_code_t studio_widget_signal(const widget_t *w)
+{
+    /* A text input reports when it is submitted, not at every key. */
+    return w->kind == STUDIO_WIDGET_TEXTAREA ? LV_EVENT_READY : LV_EVENT_VALUE_CHANGED;
+}
+#endif
+
+#ifdef STUDIO_CONTROL_EVENTS
+int32_t studio_widget_read(lv_obj_t *obj, const widget_t *w, lv_event_t *event, const char **text)
+{
+    (void)event;
+    (void)text;
+#if defined(STUDIO_USE_TEXTAREA) && STUDIO_USE_TEXTAREA
+    if (w->kind == STUDIO_WIDGET_TEXTAREA) {
+        *text = lv_textarea_get_text(obj);
+        return (int32_t)strlen(*text);
+    }
+#endif
+#if defined(STUDIO_USE_LIST) && STUDIO_USE_LIST
+    /* The list passes on the row that was chosen. */
+    if (w->kind == STUDIO_WIDGET_LIST) {
+        lv_obj_t *row = event ? lv_event_get_param(event) : NULL;
+        return row ? (int32_t)lv_obj_get_index(row) : -1;
+    }
+#endif
+    return studio_control_get(obj, w->kind);
+}
+#endif
 
 lv_obj_t *studio_build_page(uint16_t index)
 {
@@ -161,5 +203,7 @@ lv_obj_t *studio_build_page(uint16_t index)
             lv_keyboard_set_textarea(lv_obj_get_child(root, i), lv_obj_get_child(root, w->target));
     }
 #endif
+    /* Everything the data center already knows, before the first draw. */
+    studio_bind_page(root, page, NULL);
     return root;
 }

@@ -31,7 +31,7 @@ target_compile_features(app PRIVATE c_std_11)
 
 强制退出也可能在准备文件或清理备份时留下 `.studio-<32 位十六进制数>` 目录。下次导出到同一目录时，即使没有文件变化，编辑器也会按事务记录或已知交付摘要回收可核实的副本。新版本将写入中的文件单独标记，重新导出相同内容时可以按字节核对并清理未写完的部分。无法确认归属、被手改或含链接的残留会保留在原处，不会覆盖当前固件，也不会阻止下一次导出。
 
-导出器在 Qt GUI 环境下按字号收集项目文字和动态温度所需的字符，用与预览相同的栅格化函数生成 A8 字形。默认读取应用旁的 `fonts/SourceHanSansSC-Regular.otf`，对应许可证写在 C 文件里。也可以用第四个参数指定字体文件，缺字会报告码点和字号。固件运行时直接读取常量字形，无需字体文件或 Qt。可选的 `studio_port_t.font` 允许固件按像素字号提供另一套字库，返回空指针时仍使用导出的子集。
+导出器在 Qt GUI 环境下按字号收集项目文字和数据绑定所需的字符（格式文字、数字、小数点，文本数据点另加 ASCII 可见字符和 `chars` 中列出的字符），用与预览相同的栅格化函数生成 A8 字形。默认读取应用旁的 `fonts/SourceHanSansSC-Regular.otf`，对应许可证写在 C 文件里。也可以用第四个参数指定字体文件，缺字会报告码点和字号。固件运行时直接读取常量字形，无需字体文件或 Qt。可选的 `studio_port_t.font` 允许固件按像素字号提供另一套字库，返回空指针时仍使用导出的子集。
 
 ## 控件、组件和图片
 
@@ -39,7 +39,7 @@ target_compile_features(app PRIVATE c_std_11)
 
 |类别|支持的工程类型|数据约定|
 |---|---|---|
-|基本控件|`label`、`button`、`box`|可绑定温度文字，按钮支持导航和确认|
+|基本控件|`label`、`button`、`box`|可绑定数据点文字，按钮支持导航、确认和操作事件|
 |图片与动图|`image`|在工程里保存 RGBA8888 首帧和可选的后续帧，导出时统一缩放和转换格式|
 |数值控件|`bar`、`slider`、`arc`、`led`、`spinbox`、`scale`、`meter`|最小值、最大值、当前值使用 16 位有符号整数|
 |开关与输入|`switch`、`checkbox`、`textarea`、`keyboard`|开关和勾选值为 0 或 1，键盘使用自带图标的 LVGL 默认字体|
@@ -130,11 +130,95 @@ target_compile_features(app PRIVATE c_std_11)
 
 导出时，`更新清单.md` 会给出可直接接入 UI 任务的 `pump_video()` 示例。平台负责实现 `board_select`、`board_take_frame` 和 `board_release`，把请求按值送往解码任务，并在收到解码结果后传回原 token。不要从解码线程调用 LVGL。
 
+## 数据点、绑定和事件
+
+生成的运行时分四层，业务代码只和前两层打交道：
+
+```
+业务层（通信、传感器、设备控制）
+   │ 数据更新 studio_data_set            ▲ 用户意图 on_event
+   ▼                                     │
+数据中心（每个数据点的最新值）        事件上报（事件 ID + 数值）
+   │                                     ▲
+   ▼                                     │
+绑定（每页一张常量表）  ◄──►  页面栈（创建、保留、返回、释放）
+   │
+   ▼
+ LVGL
+```
+
+### 数据点
+
+工程顶层的 `data` 数组定义数据点，编辑器在“管理数据点…”里维护。`temperature`（整数）、`alarm`、`door`（开关）三个内置数据点始终存在，编号 0、1、2，其后按工程里的顺序编号。
+
+|字段|含义|
+|---|---|
+|`id`|小写字母开头，只含小写字母、数字和下划线，最多 24 个字符。导出为 `STUDIO_DATA_<ID>`|
+|`type`|`int`、`bool` 或 `text`|
+|`min`、`max`|整数的取值范围，缺省 0 至 100|
+|`length`|文本最多容纳的 UTF-8 字节数，1 至 120，缺省 31|
+|`chars`|文本除 ASCII 外还会出现的字符，用于生成字库|
+
+数据点表是常量，放在 Flash。RAM 里每个数据点只有一个 4 字节的最新值和 1 字节状态，文本另占 `length + 1` 字节。
+
+- `studio_data_set(id, value)` 和 `studio_data_set_text(id, text)` 可由任何任务调用。类型不符、超出范围、文本过长时返回 `STUDIO_INVALID`，界面不变。
+- 写入只更新最新值并置脏，下一次 `studio_process()` 统一刷新。两次处理之间写多少次都只刷新一次，写入和已有值相同时什么也不做。数据不进队列，这两个函数不会返回 `STUDIO_QUEUE_FULL`。
+- `studio_post(STUDIO_TEMPERATURE / STUDIO_ALARM / STUDIO_DOOR, value)` 仍可使用，等同于写对应的内置数据点。
+- 数据点第一次写入前，绑定它的控件保持设计状态。`studio_stop()` 会清空所有数据点。
+
+### 绑定
+
+控件用三个属性绑定数据点，导出器为每页生成一张常量绑定表（每项 16 字节）：
+
+|属性|可绑定的数据点|作用|
+|---|---|---|
+|`visibleSignal`|开关、整数|非零显示，零隐藏。所有控件可用|
+|`textSignal`|整数、文本|标签、按钮、色块显示数据。`textFormat` 用 `{}` 标出数值位置，例如 `{} km/h`；`textDecimals` 为 1 至 3 时按定点数显示，235 显示为 23.5|
+|`valueSignal`|整数、开关|写入进度条、滑块、圆弧、指示灯、数字输入框的数值，开关和复选框的状态，下拉框和滚轮的选中项|
+
+- 页面创建时先按设计建好控件，再把数据中心已有的值写一遍，所以新页面第一帧就是最新数据。
+- 之后只刷新栈顶页面。保留在内存里的父页不随数据刷新，返回时整页按最新值补一次。
+- 仪表和刻度盘的指针、列表、表格和图表暂不支持 `valueSignal`，仍使用设计初值。
+
+### 操作事件
+
+给按钮、滑块、圆弧、开关、复选框、数字输入框、下拉框、滚轮、列表或输入框填写 `event`（命名规则同数据点），导出为 `STUDIO_EVENT_<名称>`，多个控件可以共用一个事件。用户操作时在 UI 任务里调用 `studio_port_t.on_event`：
+
+```c
+static void on_event(void *context, const studio_event_t *event)
+{
+    switch (event->id) {
+    case STUDIO_EVENT_VOLUME:        /* 滑块：event->value 是数值，拖动中 event->held 为 true */
+        if (!event->held) audio_request_volume(event->value);
+        break;
+    case STUDIO_EVENT_NAME_ENTERED:  /* 输入框提交：event->text 只在回调期间有效 */
+        settings_copy_name(event->text);
+        break;
+    default:
+        break;
+    }
+}
+```
+
+- 回调在 LVGL 处理触摸的过程中执行，把事件转交给业务后立即返回。回调里可以调用 `studio_data_set` 和 `studio_post`，`studio_process`、`studio_stop` 会返回 `STUDIO_BUSY`。
+- 事件只有 ID 和数值，没有动态订阅，也不携带控件指针。隐藏的控件和不在栈顶的页面不上报。
+- 列表上报选中行号，下拉框和滚轮上报选中项序号，开关和复选框上报 0 或 1，输入框在提交（键盘确认）时上报文本和字节数，按钮上报 0。
+- 带页面跳转的按钮先上报事件，跳转仍排到下一次 `studio_process()`。原有的 `on_confirm` 不变。
+
+### 双向控件
+
+同时绑定 `valueSignal` 和 `event` 的控件按下面的规则工作，界面和业务不会互相追逐：
+
+1. 用户操作只上报意图。控件先显示用户设置的值，其他绑定同一数据点的控件仍显示数据中心的值。
+2. 业务层确认后调用 `studio_data_set` 写回，所有绑定控件一起更新。业务层拒绝时把原值再写一次，被操作的控件会回到原值。
+3. 数据驱动的刷新不触发事件。
+4. 用户按住控件期间到达的数据先不覆盖它，松手并上报最终值后再写入。
+
 ## 接入固件
 
 先初始化 LVGL、时钟、显示和输入设备。传入的 `host` 可以是活动屏幕，或与工程分辨率一致、内边距为零的专用容器。请保持它有效，直到 `studio_stop()` 返回。生成的 UI 自己管理控件顺序及生存期。每个生成模块维护一份运行状态。
 
-以下示例用于裸机单线程。温度和告警由固件采样，示例函数向调用方返回投递结果。队列满时由业务层决定重试时机。
+以下示例用于裸机单线程。温度和告警由固件采样，示例函数向调用方返回结果。数据写入不排队，页面请求排队，队列满时由业务层决定重试时机。
 
 ```c
 #include "studio_ui.h"
@@ -146,7 +230,7 @@ studio_status_t ui_init(lv_obj_t *host)
 
 studio_status_t report_temperature(int32_t degrees)
 {
-    return studio_post(STUDIO_TEMPERATURE, degrees);
+    return studio_data_set(STUDIO_DATA_TEMPERATURE, degrees);
 }
 
 studio_status_t open_detail(void)
@@ -164,8 +248,9 @@ studio_status_t ui_tick(void)
 }
 ```
 
-- 在主循环中反复调用 `ui_tick()` 并处理非 `STUDIO_OK` 状态。成功投递代表已入队，页面栈满、根页返回、确认请求被拒绝等结果在处理时报告。每轮最多处理 `STUDIO_QUEUE_CAPACITY` 条，遇错后保留尚未处理的消息。默认容量为 16。
-- 温度绑定显示整数和 `°C`。告警及门开信号分别使用 `studio_post(STUDIO_ALARM, value)` 和 `studio_post(STUDIO_DOOR, value)`，值只能是 0 或 1。第一条有效样本到达前遵循控件的初始隐藏设置。初始值和收到有效的 0 有不同语义。
+- 在主循环中反复调用 `ui_tick()` 并处理非 `STUDIO_OK` 状态。每轮先把数据中心里变化过的数据点刷新到栈顶页面，再按顺序处理页面请求和确认请求。页面请求成功投递代表已入队，页面栈满、根页返回、确认请求被拒绝等结果在处理时报告。每轮最多处理 `STUDIO_QUEUE_CAPACITY` 条请求，遇错后保留尚未处理的请求。默认容量为 16，队列里只有页面请求和确认请求。
+- 温度绑定默认显示整数和 `°C`，可用 `textFormat` 修改。告警及门开的值只能是 0 或 1。第一条有效数据到达前遵循控件的初始隐藏设置。初始值和收到有效的 0 有不同语义。
+- 图片读取、动图帧和视频帧属于资源与平台层，不经过数据中心，接口见前面的相关章节。
 - `STUDIO_PUSH` 入栈，`STUDIO_REPLACE` 替换当前页。`STUDIO_BACK` 和 `STUDIO_ROOT` 分别返回上一页、栈底，投递值可以为 0。默认只保留直接父页的 LVGL 对象，超过 `keepParents` 的页面只保留索引，返回时按最新数据重建。默认栈深和仿真一致，均为 32。可在整个固件项目中统一定义 `STUDIO_STACK_CAPACITY`，此值须大于保留层数。切换时先创建目标页，再释放超出保留范围的页面，RAM 预算应包含这段重叠时间。
 - 按钮动作推迟到下一次处理消息，避免在 LVGL 单击回调内部删除控件。排队期间原页面已切换的操作返回 `STUDIO_STALE`。确认按钮只发出业务请求，不会自行改变告警状态。
 
@@ -180,14 +265,15 @@ const studio_port_t port = {
     .unlock = queue_unlock,
     .is_ui_thread = is_display_task,
     .wake = notify_display_task,
-    .on_confirm = enqueue_confirmation
+    .on_confirm = enqueue_confirmation,
+    .on_event = enqueue_user_event  /* 工程里有操作事件时才有这个成员 */
 };
 studio_status_t status = studio_start(host, &port);
 ```
 
 1. 在 UI 任务中启动，成功后再启动生产者。停止时先让生产者退出，再在 UI 任务中调用 `studio_stop()`。上下文与外接字库在此期间必须有效。
-2. 业务任务可查询只读页面索引并用 `studio_post` 按值投递。中断处理程序应先通过平台机制中转。除上述两个函数外，生成接口和 LVGL 调用均由 UI 任务串行执行。
-3. `lock`、`unlock` 和 `is_ui_thread` 要一起提供。前两个只保护有界队列，不能包住 LVGL 调用。可选的 `wake` 在解锁后通知 UI 任务，不能直接递归调用 `studio_process`。
+2. 线程边界：业务任务只能调用 `studio_data_set`、`studio_data_set_text`、`studio_post` 和只读的 `studio_page_index`（启用动图后台预读时，读帧任务另可调用 `studio_asset_service`）。中断处理程序应先通过平台机制中转。其余生成接口、所有回调和 LVGL 调用均由 UI 任务串行执行。
+3. `lock`、`unlock` 和 `is_ui_thread` 要一起提供。锁只保护数据点的最新值和页面请求队列，每次只持有几条指令的时间，不能包住 LVGL 调用。可选的 `wake` 在解锁后通知 UI 任务，不能直接递归调用 `studio_process`。
 4. `on_confirm(context, page_id, widget_id)` 在 UI 任务中接收页面和控件标识。固件可将标识转发给业务任务并立即返回是否接收。缺少处理器或返回假时，UI 任务会收到 `STUDIO_EVENT_REJECTED`。最终界面状态由固件后续投递的数据决定。
 
 ## 复现测试

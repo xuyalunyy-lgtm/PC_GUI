@@ -206,6 +206,14 @@ studio_status_t studio_process(void)
 #ifdef STUDIO_FRAME_READAHEAD
     ahead_collect();
 #endif
+    /* Data first, and only on the page that is shown. A page that a request
+       below builds or returns to takes its values from the data center. */
+#if defined(STUDIO_CONTROL_EVENTS) && defined(STUDIO_USE_SPINBOX) && STUDIO_USE_SPINBOX
+    studio_ctx.stepped = NULL;
+#endif
+    uint8_t changed[STUDIO_DATA_MASK_BYTES];
+    if (studio_data_take(changed))
+        studio_bind_page(studio_top()->root, studio_pages[studio_top()->page], changed);
     studio_status_t result = studio_ctx.input_error;
     studio_ctx.input_error = STUDIO_OK;
     /* Bound each UI iteration even when producers run continuously. */

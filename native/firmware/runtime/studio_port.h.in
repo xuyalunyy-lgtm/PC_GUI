@@ -8,7 +8,8 @@
 typedef struct {
     void *context;
     /* Bare metal: all three may be NULL if all calls are serialized.
-       RTOS: provide all three. Protect only the bounded FIFO. */
+       RTOS: provide all three. The lock is held for a few instructions at
+       a time, around the latest data values and the page request queue. */
     void (*lock)(void *context);
     void (*unlock)(void *context);
     bool (*is_ui_thread)(void *context);
@@ -20,6 +21,6 @@ typedef struct {
     /* UI thread: optional project font for a requested pixel size.
        Returned fonts must remain valid until studio_stop. */
     const lv_font_t *(*font)(void *context, uint16_t pixels);
-@ASSET_PORT@} studio_port_t;
+@ASSET_PORT@@EVENT_PORT@} studio_port_t;
 
 #endif

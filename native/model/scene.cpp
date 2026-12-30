@@ -2,7 +2,10 @@
 #include <QSet>
 #include <QRect>
 #include <QImage>
+#include <QRegularExpression>
+#include <cmath>
 #include <cstring>
+#include <limits>
 
 namespace studio {
 QStringList controlTypes() {
@@ -22,6 +25,160 @@ bool usesRange(const QString &t) {
 QString kindOf(const QJsonObject &w) {
     return w["nodeKind"].toString(w["type"].toString());
 }
+bool acceptsValue(const QString &t) {
+    return t == "bar" || t == "slider" || t == "arc" || t == "led" || t == "spinbox" || t == "switch" ||
+           t == "checkbox" || t == "dropdown" || t == "roller";
+}
+bool reportsEvent(const QString &t) {
+    return t == "button" || t == "slider" || t == "arc" || t == "switch" || t == "checkbox" ||
+           t == "spinbox" || t == "dropdown" || t == "roller" || t == "list" || t == "textarea";
+}
+
+namespace {
+// Becomes part of a C enumerator: STUDIO_DATA_<ID> or STUDIO_EVENT_<ID>.
+bool enumName(const QString &id) {
+    static const QRegularExpression rx("\\A[a-z][a-z0-9_]{0,23}\\z");
+    return rx.match(id).hasMatch();
+}
+bool wholeNumber(const QJsonValue &v, double low, double high) {
+    return v.isDouble() && v.toDouble() == std::floor(v.toDouble()) && v.toDouble() >= low &&
+           v.toDouble() <= high;
+}
+const int int32Min = std::numeric_limits<int>::min(), int32Max = std::numeric_limits<int>::max();
+} // namespace
+
+QList<DataPoint> dataPoints(const QJsonObject &project) {
+    QList<DataPoint> points;
+    for (const auto *id : {"temperature", "alarm", "door"}) {
+        DataPoint point;
+        point.id = id;
+        point.builtin = true;
+        point.type = points.isEmpty() ? "int" : "bool";
+        point.name = points.isEmpty() ? "温度" : points.size() == 1 ? "高温告警" : "门开告警";
+        if (points.isEmpty()) {
+            point.minimum = int32Min;
+            point.maximum = int32Max;
+        }
+        points.append(point);
+    }
+    for (const auto item : project["data"].toArray()) {
+        const auto row = item.toObject();
+        DataPoint point;
+        point.id = row["id"].toString();
+        point.name = row["name"].toString();
+        point.type = row["type"].toString();
+        if (point.type == "int") {
+            point.minimum = row["min"].toInt(0);
+            point.maximum = row["max"].toInt(100);
+        } else if (point.type == "text") {
+            point.minimum = point.maximum = 0;
+            point.length = row["length"].toInt(31);
+            point.chars = row["chars"].toString();
+        }
+        points.append(point);
+    }
+    return points;
+}
+
+QString dataError(const QJsonObject &project) {
+    const auto value = project["data"];
+    if (value.isUndefined())
+        return {};
+    if (!value.isArray() || value.toArray().size() > 252)
+        return "数据点列表无效，最多 252 个";
+    QSet<QString> seen{"temperature", "alarm", "door", "count"};
+    for (const auto item : value.toArray()) {
+        const auto row = item.toObject();
+        const auto id = row["id"].toString(), type = row["type"].toString();
+        if (!item.isObject() || !enumName(id))
+            return "数据点标识须以小写字母开头，只含小写字母、数字和下划线，最多 24 个字符：" + id.left(40);
+        if (seen.contains(id))
+            return "数据点标识重复或与内置数据点同名：" + id;
+        seen.insert(id);
+        const auto name = row["name"];
+        if (!name.isUndefined() && (!name.isString() || name.toString().size() > 40))
+            return "数据点 " + id + " 的名称最多 40 个字符";
+        if (type == "int") {
+            const auto low = row["min"], high = row["max"];
+            if ((!low.isUndefined() && !wholeNumber(low, int32Min, int32Max)) ||
+                (!high.isUndefined() && !wholeNumber(high, int32Min, int32Max)) ||
+                row["min"].toInt(0) >= row["max"].toInt(100))
+                return "数据点 " + id + " 的最小值须小于最大值，且都在 32 位整数范围内";
+        } else if (type == "text") {
+            const auto length = row["length"], chars = row["chars"];
+            if ((!length.isUndefined() && !wholeNumber(length, 1, 120)) ||
+                (!chars.isUndefined() && (!chars.isString() || chars.toString().size() > 512)))
+                return "数据点 " + id + " 的文本长度须为 1 至 120 字节，可用字符最多 512 个";
+            for (const QChar ch : chars.toString())
+                if (ch.category() == QChar::Other_Control || ch.isSurrogate() ||
+                    ch == QChar::ReplacementCharacter)
+                    return "数据点 " + id + " 的可用字符包含不支持的字符";
+        } else if (type != "bool") {
+            return "数据点 " + id + " 的类型应为 int、bool 或 text";
+        }
+    }
+    return {};
+}
+
+const DataPoint *findData(const QList<DataPoint> &points, const QString &id) {
+    for (const auto &point : points)
+        if (point.id == id)
+            return &point;
+    return nullptr;
+}
+
+QJsonValue acceptedValue(const DataPoint &point, const QJsonValue &value) {
+    if (point.type == "text")
+        return value.isString() && value.toString().toUtf8().size() <= point.length &&
+                       !value.toString().contains(QChar(0))
+                   ? value
+                   : QJsonValue(QJsonValue::Undefined);
+    const double number = value.isBool() ? value.toBool() : value.toDouble();
+    const bool flag = point.type == "bool";
+    if ((!value.isDouble() && !value.isBool()) || number != std::floor(number) ||
+        number < (flag ? 0 : point.minimum) || number > (flag ? 1 : point.maximum))
+        return QJsonValue::Undefined;
+    return number;
+}
+
+QString defaultTextFormat(const QString &dataId) {
+    return dataId == "temperature" ? QStringLiteral("{} °C") : QStringLiteral("{}");
+}
+
+QString boundText(const QJsonObject &w, const DataPoint &point, const QJsonValue &value) {
+    auto format = w["textFormat"].toString();
+    if (format.isEmpty())
+        format = defaultTextFormat(point.id);
+    QString shown;
+    if (point.type == "text") {
+        shown = value.toString();
+    } else {
+        // The same digits as the firmware, which has no floating point here.
+        const qint64 number = qint64(value.toDouble());
+        const int decimals = w["textDecimals"].toInt();
+        shown = QString::number(qAbs(number)).rightJustified(decimals + 1, '0');
+        if (decimals)
+            shown.insert(shown.size() - decimals, '.');
+        if (number < 0)
+            shown.prepend('-');
+    }
+    const auto at = format.indexOf("{}");
+    return at < 0 ? format : format.left(at) + shown + format.mid(at + 2);
+}
+
+QStringList eventNames(const QJsonObject &resolved) {
+    QSet<QString> names;
+    for (const auto page : resolved["pages"].toArray())
+        for (const auto item : page.toObject()["widgets"].toArray()) {
+            const auto name = item.toObject()["event"].toString();
+            if (!name.isEmpty())
+                names.insert(name);
+        }
+    auto sorted = names.values();
+    sorted.sort();
+    return sorted;
+}
+
 int anchorOffset(const QString &anchor, int available, int extent) {
     const int delta = available - extent;
     return anchor == "center" ? delta / 2 : anchor == "end" ? delta : 0;
@@ -72,7 +229,7 @@ QString controlError(const QJsonObject &w) {
         return "刻度盘与仪表布局后的直径须为 8 至 1024 像素";
     const bool basic = t == "button" || t == "box" || t == "label";
     if (!basic && !w["textSignal"].toString().isEmpty())
-        return "该控件不支持温度文字绑定";
+        return "该控件不支持文字绑定";
     if (!validNumber(w, "min", -32768, 32767) || !validNumber(w, "max", -32768, 32767) ||
         !validNumber(w, "value", -32768, 32767))
         return "数值应为 -32768 至 32767 的整数";
@@ -112,6 +269,53 @@ QString controlError(const QJsonObject &w) {
     }
     if (t == "spangroup" && (text.count('\t') + text.count('\n') >= 64 || text.trimmed().isEmpty()))
         return "富文本需要 1 至 64 个片段";
+    return {};
+}
+
+// What a widget asks of the data center and the event bus.
+QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
+    const QString t = w["type"].toString();
+    // Reading a missing key of a mutable object leaves a null behind.
+    for (const auto key : {"textSignal", "visibleSignal", "valueSignal", "event", "textFormat"})
+        if (!w[key].isUndefined() && !w[key].isNull() && !w[key].isString())
+            return QString("%1 应为文字").arg(key);
+    const auto text = w["textSignal"].toString(), visible = w["visibleSignal"].toString(),
+               value = w["valueSignal"].toString(), event = w["event"].toString(),
+               format = w["textFormat"].toString();
+    if (!text.isEmpty()) {
+        const auto *point = findData(points, text);
+        if (!point || point->type == "bool")
+            return "显示内容须绑定已定义的整数或文本数据点：" + text.left(40);
+        if (!validNumber(w, "textDecimals", 0, 3) || (point->type == "text" && w["textDecimals"].toInt()))
+            return "小数位数须为 0 至 3，且只用于整数数据点";
+    }
+    if (!format.isEmpty()) {
+        if (text.isEmpty())
+            return "显示格式需要先绑定显示内容";
+        const auto issue = textError(format);
+        if (!issue.isEmpty())
+            return issue;
+        if (format.size() > 64 || format.count("{}") != 1 || format.contains('\n') || format.contains('\r'))
+            return "显示格式最多 64 个字符，不换行，并且恰好包含一个 {} 表示数值的位置";
+    }
+    if (!visible.isEmpty()) {
+        const auto *point = findData(points, visible);
+        if (!point || point->type == "text")
+            return "显隐须绑定已定义的开关或整数数据点：" + visible.left(40);
+    }
+    if (!value.isEmpty()) {
+        if (!acceptsValue(t))
+            return "该控件不支持数值绑定";
+        const auto *point = findData(points, value);
+        if (!point || point->type == "text")
+            return "数值须绑定已定义的整数或开关数据点：" + value.left(40);
+    }
+    if (!event.isEmpty()) {
+        if (!reportsEvent(t))
+            return "该控件不上报操作事件";
+        if (!enumName(event) || event == "count" || event == "rejected")
+            return "事件名须以小写字母开头，只含小写字母、数字和下划线，最多 24 个字符：" + event.left(40);
+    }
     return {};
 }
 
@@ -321,6 +525,7 @@ struct Resolver {
     SceneImageCache::Images prepared;
     QString imageScope;
     QSet<QString> videoIds;
+    QList<DataPoint> points;
     QHash<QString, QJsonObject> definitions;
     QSet<QString> active, used;
     QString error;
@@ -387,7 +592,8 @@ struct Resolver {
                     "bg",         "fg",          "text",          "min",     "max",           "value",
                     "fontSize",   "radius",      "opacity",       "inputId", "initialHidden", "canvasVisible",
                     "locked",     "textSignal",  "visibleSignal", "action",  "target",        "pixels",
-                    "imageWidth", "imageHeight", "frames",        "frameMs", "videoId"};
+                    "imageWidth", "imageHeight", "frames",        "frameMs", "videoId",       "valueSignal",
+                    "event",      "textFormat",  "textDecimals"};
                 for (auto it = patch.begin(); it != patch.end(); ++it) {
                     if (!allowed.contains(it.key()))
                         return reject(path, "不支持的实例覆写 " + it.key());
@@ -448,6 +654,8 @@ struct Resolver {
                     w["text"] = values.join(',');
                 }
                 auto err = controlError(w);
+                if (err.isEmpty())
+                    err = bindingError(w, points);
                 if (!err.isEmpty())
                     return reject(path, err);
                 if (type == "image") {
@@ -528,6 +736,10 @@ QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImag
         resolver.cached = &cache->images;
     if (project.contains("videos") && !project["videos"].isArray())
         return fail("视频资源列表无效");
+    const auto dataIssue = dataError(project);
+    if (!dataIssue.isEmpty())
+        return fail(dataIssue);
+    resolver.points = dataPoints(project);
     qint64 bytes = 0;
     for (auto item : project["videos"].toArray()) {
         const auto video = item.toObject();
@@ -598,6 +810,8 @@ QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImag
     auto next = project;
     next["pages"] = pages;
     next.remove("components");
+    if (eventNames(next).size() > 255)
+        return fail("操作事件最多 255 种");
     return next;
 }
 } // namespace studio

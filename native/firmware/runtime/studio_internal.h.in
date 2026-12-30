@@ -25,12 +25,26 @@ typedef struct {
     uint16_t page;
 } frame_t;
 
+/* Page requests and confirmations only. Data never waits in this queue. */
 typedef struct {
     studio_operation_t op;
     int32_t value;
     uint32_t origin; /* 0 for firmware messages, otherwise a presentation ID */
     const widget_t *intent;
 } message_t;
+
+/* One row per data point, in studio_data_t order. */
+enum { DATA_INT, DATA_BOOL, DATA_TEXT };
+typedef struct {
+    int32_t minimum, maximum;
+    uint16_t offset; /* DATA_TEXT: where its bytes start in the text store */
+    uint8_t capacity; /* DATA_TEXT: bytes, without the terminator */
+    uint8_t type;
+} data_point_t;
+extern const data_point_t studio_points[STUDIO_DATA_COUNT];
+/* DATA_TOUCHED: the user has moved a control that shows this value. */
+enum { DATA_KNOWN = 1, DATA_PENDING = 2, DATA_TOUCHED = 4 };
+#define STUDIO_DATA_MASK_BYTES ((STUDIO_DATA_COUNT + 7) / 8)
 
 typedef struct {
     lv_obj_t *host;
@@ -40,8 +54,21 @@ typedef struct {
     uint16_t depth, head, count;
     uint32_t presentation;
     studio_status_t input_error;
-    int32_t temperature;
-    bool busy, has_temperature, has_alarm, has_door, alarm, door;
+    /* The latest value of every data point. These three are shared with the
+       tasks that call studio_data_set, and only touched inside the lock. */
+    int32_t value[STUDIO_DATA_COUNT];
+    uint8_t state[STUDIO_DATA_COUNT]; /* DATA_KNOWN, DATA_PENDING */
+#ifdef STUDIO_DATA_TEXT_BYTES
+    char text[STUDIO_DATA_TEXT_BYTES];
+#endif
+#if defined(STUDIO_CONTROL_EVENTS) && defined(STUDIO_USE_SPINBOX) && STUDIO_USE_SPINBOX
+    /* The number input and the value it reported since the last pass. */
+    const lv_obj_t *stepped;
+    int32_t step;
+#endif
+    bool pending; /* inside the lock: some data point is DATA_PENDING */
+    bool busy;
+    bool applying; /* a binding is writing to a control: not a user action */
 } studio_context_t;
 extern studio_context_t studio_ctx;
 
@@ -78,14 +105,49 @@ bool studio_ahead_release(uint8_t *state, void *block);
 studio_status_t studio_navigate(studio_operation_t op, uint16_t index);
 studio_status_t studio_enqueue(message_t message);
 studio_status_t studio_dispatch(message_t message);
-void studio_visibility(lv_obj_t *obj, const widget_t *widget);
-void studio_refresh(studio_operation_t change);
+
+/* Data center. All three are for the UI thread. */
+/* Moves the data points written since the last call into mask, one bit
+   each. False when there are none. */
+bool studio_data_take(uint8_t *mask);
+/* False until the data point has been set. */
+bool studio_data_get(uint8_t id, int32_t *value);
+#ifdef STUDIO_DATA_TEXT_BYTES
+/* Copies the text and its terminator: out holds capacity + 1 bytes. */
+bool studio_data_text(uint8_t id, char *out);
+#endif
+
+/* Bindings. A widget shows its designed state until its data point is set. */
+void studio_show(lv_obj_t *obj, const widget_t *widget, bool visible);
+/* Writes the latest values into one page: those of the data points in
+   mask, or with mask NULL every one that has been set. */
+void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask);
+#ifdef STUDIO_HAS_VALUE_BINDING
+/* A value arrived while the user held the control. */
+#define STUDIO_VALUE_WAITS LV_OBJ_FLAG_USER_1
+void studio_data_touched(uint8_t id);
+/* The user changed the control that shows a data point. */
+void studio_bind_touched(lv_obj_t *obj, const widget_t *widget);
+/* The control was let go: write the value that arrived while it was held. */
+void studio_bind_released(lv_obj_t *obj, const widget_t *widget);
+void studio_widget_value(lv_obj_t *obj, const widget_t *widget, int32_t value);
+#endif
 
 #ifdef STUDIO_HAS_BUTTON
 void studio_clicked(lv_event_t *event);
 #endif
-#ifdef STUDIO_HAS_TEXT
-void studio_show_temperature(lv_obj_t *label);
+#if defined(STUDIO_CONTROL_EVENTS) || defined(STUDIO_HAS_VALUE_BINDING)
+/* Listens to the control of one widget_t. */
+void studio_control_event(lv_event_t *event);
+/* The LVGL event that carries a change made by the user. */
+lv_event_code_t studio_widget_signal(const widget_t *widget);
+#endif
+#ifdef STUDIO_CONTROL_EVENTS
+/* A report was made while the control was held: one more follows. */
+#define STUDIO_EVENT_HELD LV_OBJ_FLAG_USER_2
+/* What the control shows now. event is the LVGL event that reported it,
+   or NULL. text is set for a text input only. */
+int32_t studio_widget_read(lv_obj_t *obj, const widget_t *widget, lv_event_t *event, const char **text);
 #endif
 #if defined(STUDIO_HAS_TEXT) || defined(STUDIO_USE_CONTROLS)
 const lv_font_t *studio_project_font(uint16_t pixels);

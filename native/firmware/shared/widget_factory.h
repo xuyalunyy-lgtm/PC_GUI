@@ -6,6 +6,70 @@
 #ifndef STUDIO_USE_ALL
 #define STUDIO_USE_ALL 0
 #endif
+/* A control the project does not use is switched off, not left undefined. */
+#ifndef STUDIO_USE_BAR
+#define STUDIO_USE_BAR 0
+#endif
+#ifndef STUDIO_USE_SLIDER
+#define STUDIO_USE_SLIDER 0
+#endif
+#ifndef STUDIO_USE_SWITCH
+#define STUDIO_USE_SWITCH 0
+#endif
+#ifndef STUDIO_USE_CHECKBOX
+#define STUDIO_USE_CHECKBOX 0
+#endif
+#ifndef STUDIO_USE_ARC
+#define STUDIO_USE_ARC 0
+#endif
+#ifndef STUDIO_USE_LED
+#define STUDIO_USE_LED 0
+#endif
+#ifndef STUDIO_USE_SPINBOX
+#define STUDIO_USE_SPINBOX 0
+#endif
+#ifndef STUDIO_USE_TEXTAREA
+#define STUDIO_USE_TEXTAREA 0
+#endif
+#ifndef STUDIO_USE_DROPDOWN
+#define STUDIO_USE_DROPDOWN 0
+#endif
+#ifndef STUDIO_USE_ROLLER
+#define STUDIO_USE_ROLLER 0
+#endif
+#ifndef STUDIO_USE_SPINNER
+#define STUDIO_USE_SPINNER 0
+#endif
+#ifndef STUDIO_USE_LINE
+#define STUDIO_USE_LINE 0
+#endif
+#ifndef STUDIO_USE_LIST
+#define STUDIO_USE_LIST 0
+#endif
+#ifndef STUDIO_USE_TABLE
+#define STUDIO_USE_TABLE 0
+#endif
+#ifndef STUDIO_USE_CHART
+#define STUDIO_USE_CHART 0
+#endif
+#ifndef STUDIO_USE_KEYBOARD
+#define STUDIO_USE_KEYBOARD 0
+#endif
+#ifndef STUDIO_USE_TABVIEW
+#define STUDIO_USE_TABVIEW 0
+#endif
+#ifndef STUDIO_USE_TILEVIEW
+#define STUDIO_USE_TILEVIEW 0
+#endif
+#ifndef STUDIO_USE_SPANGROUP
+#define STUDIO_USE_SPANGROUP 0
+#endif
+#ifndef STUDIO_USE_SCALE
+#define STUDIO_USE_SCALE 0
+#endif
+#ifndef STUDIO_USE_METER
+#define STUDIO_USE_METER 0
+#endif
 
 #include "widget_kind.h"
 #include "widget_advanced.h"
@@ -291,5 +355,120 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
         break;
     }
     return obj;
+}
+
+/* Writes a value that comes from the application into a control that
+ * studio_create_control made. Kinds without a value are left alone. */
+static inline void studio_control_set(lv_obj_t *obj, int kind, int32_t value, int minimum, int maximum) {
+    if (minimum >= maximum) {
+        minimum = 0;
+        maximum = 100;
+    }
+    const int bounded = value < minimum ? minimum : value > maximum ? maximum : (int)value;
+    (void)bounded;
+    switch (kind) {
+#if STUDIO_USE_ALL || STUDIO_USE_BAR || STUDIO_USE_SLIDER
+    case STUDIO_WIDGET_SLIDER:
+    case STUDIO_WIDGET_BAR:
+        lv_bar_set_value(obj, bounded, LV_ANIM_OFF);
+        break;
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_SWITCH || STUDIO_USE_CHECKBOX
+    case STUDIO_WIDGET_SWITCH:
+    case STUDIO_WIDGET_CHECKBOX:
+        if (value)
+            lv_obj_add_state(obj, LV_STATE_CHECKED);
+        else {
+#if LVGL_VERSION_MAJOR == 8
+            lv_obj_clear_state(obj, LV_STATE_CHECKED);
+#else
+            lv_obj_remove_state(obj, LV_STATE_CHECKED);
+#endif
+        }
+        break;
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_ARC
+    case STUDIO_WIDGET_ARC:
+        lv_arc_set_value(obj, (studio_value_t)bounded);
+        break;
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_LED
+    case STUDIO_WIDGET_LED:
+        lv_led_set_brightness(obj, (uint8_t)(LV_LED_BRIGHT_MIN + (int32_t)(bounded - minimum) *
+                                                                     (LV_LED_BRIGHT_MAX - LV_LED_BRIGHT_MIN) /
+                                                                     (maximum - minimum)));
+        break;
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_SPINBOX
+    case STUDIO_WIDGET_SPINBOX:
+        lv_spinbox_set_value(obj, bounded);
+        break;
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_DROPDOWN
+    case STUDIO_WIDGET_DROPDOWN: {
+#if LVGL_VERSION_MAJOR == 8
+        const int32_t count = (int32_t)lv_dropdown_get_option_cnt(obj);
+#else
+        const int32_t count = (int32_t)lv_dropdown_get_option_count(obj);
+#endif
+        lv_dropdown_set_selected(obj, (studio_index_t)(value < 0 || count < 1 ? 0
+                                                       : value >= count       ? count - 1
+                                                                              : value));
+        break;
+    }
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_ROLLER
+    case STUDIO_WIDGET_ROLLER: {
+#if LVGL_VERSION_MAJOR == 8
+        const int32_t count = (int32_t)lv_roller_get_option_cnt(obj);
+#else
+        const int32_t count = (int32_t)lv_roller_get_option_count(obj);
+#endif
+        lv_roller_set_selected(obj,
+                               (studio_index_t)(value < 0 || count < 1 ? 0
+                                                : value >= count       ? count - 1
+                                                                       : value),
+                               LV_ANIM_OFF);
+        break;
+    }
+#endif
+    default:
+        break;
+    }
+}
+
+/* What the user has set on a control. 0 for kinds without a value. */
+static inline int32_t studio_control_get(lv_obj_t *obj, int kind) {
+    switch (kind) {
+#if STUDIO_USE_ALL || STUDIO_USE_BAR || STUDIO_USE_SLIDER
+    case STUDIO_WIDGET_SLIDER:
+    case STUDIO_WIDGET_BAR:
+        return lv_bar_get_value(obj);
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_SWITCH || STUDIO_USE_CHECKBOX
+    case STUDIO_WIDGET_SWITCH:
+    case STUDIO_WIDGET_CHECKBOX:
+        return lv_obj_has_state(obj, LV_STATE_CHECKED) ? 1 : 0;
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_ARC
+    case STUDIO_WIDGET_ARC:
+        return lv_arc_get_value(obj);
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_SPINBOX
+    case STUDIO_WIDGET_SPINBOX:
+        return lv_spinbox_get_value(obj);
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_DROPDOWN
+    case STUDIO_WIDGET_DROPDOWN:
+        return (int32_t)lv_dropdown_get_selected(obj);
+#endif
+#if STUDIO_USE_ALL || STUDIO_USE_ROLLER
+    case STUDIO_WIDGET_ROLLER:
+        return (int32_t)lv_roller_get_selected(obj);
+#endif
+    default:
+        (void)obj;
+        return 0;
+    }
 }
 #endif

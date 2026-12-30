@@ -35,7 +35,7 @@ private slots:
             auto doc = scene({page("A", {picture, sequence, longer}), page("B")});
             doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
             const auto report = estimateRam(doc, {});
-            QCOMPARE(report.staticBytes, 572);
+            QCOMPARE(report.staticBytes, 580);
             QVERIFY(report.resident > 0 && report.resident < 8192);
             QCOMPARE(report.video, 0);
             QCOMPARE(report.pages.size(), 2);
@@ -49,7 +49,7 @@ private slots:
             RamSettings nativeApi;
             nativeApi.video = RamSettings::Video::NativeOpaque;
             const auto native = estimateRam(doc, {"B"}, nativeApi);
-            QCOMPARE(native.staticBytes, 580);
+            QCOMPARE(native.staticBytes, 588);
             QCOMPARE(native.video, 2500 * (v8 ? 2 : 4));
             QCOMPARE(native.current, native.pages[1].objects);
             QCOMPARE(native.peak, native.total());
@@ -304,6 +304,73 @@ private slots:
             QVERIFY(cost(type, "a\nb\nc") > cost(type, "abc"));
         QVERIFY(cost("table", "a\tb\nc\td") > cost("table", "ab\ncd"));
         QCOMPARE(cost("chart", "1,2,3,4") - cost("chart", "1,2"), 8);
+    }
+
+    // Measured on 32-bit builds of both versions with the LVGL allocator.
+    void dataCenterBindingsAndEvents() {
+        for (bool v8 : {true, false}) {
+            auto estimate = [v8](QJsonArray widgets, QJsonArray data = {}) {
+                auto doc = scene({page("A", widgets)});
+                doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
+                if (!data.isEmpty())
+                    doc["data"] = data;
+                return estimateRam(doc, {"A"});
+            };
+            auto bytes = [&](QJsonObject widget, QJsonArray data = {}) {
+                return estimate({widget}, data).pages[0].widgets[0];
+            };
+            const QJsonArray data{QJsonObject{{"id", "speed"}, {"type", "int"}},
+                                  QJsonObject{{"id", "title"}, {"type", "text"}, {"length", 31}}};
+            // One value and one state byte per data point, plus the text.
+            QCOMPARE(estimate({}).staticBytes, 580);
+            QCOMPARE(estimate({}, data).staticBytes, 620);
+            const QJsonObject slider{{"type", "slider"}, {"w", 100}, {"h", 20}};
+            auto reporting = slider;
+            reporting["event"] = "volume";
+            QCOMPARE(estimate({reporting}, data).staticBytes, 624);
+            QJsonObject stepper{{"type", "spinbox"}, {"w", 100}, {"h", 40}, {"event", "volume"}};
+            QCOMPARE(estimate({stepper}, data).staticBytes, 636);
+
+            // A listener is one entry in an event list the control has
+            // already, or the first entry of a new one.
+            const qint64 entry = v8 ? 16 : 24, list = v8 ? 56 : 76;
+            QCOMPARE(bytes(reporting, data).bytes - bytes(slider).bytes, entry);
+            QVERIFY(bytes(reporting, data).detail.contains("含事件监听"));
+            auto driven = slider;
+            driven["valueSignal"] = "speed";
+            QCOMPARE(bytes(driven, data).bytes, bytes(reporting, data).bytes);
+            driven["event"] = "volume"; // still one listener
+            QCOMPARE(bytes(driven, data).bytes, bytes(reporting, data).bytes);
+            const QJsonObject bar{{"type", "bar"}, {"w", 100}, {"h", 20}};
+            auto filled = bar;
+            filled["valueSignal"] = "speed";
+            QCOMPARE(bytes(filled, data).bytes - bytes(bar).bytes, list);
+            auto silent = bar;
+            silent["event"] = "volume"; // a bar reports nothing
+            QCOMPARE(bytes(silent, data).bytes, bytes(bar).bytes);
+
+            // A bound label owns a copy of the longest text it can show.
+            const QJsonObject label{{"type", "label"}, {"w", 100}, {"h", 20}, {"text", "x"}};
+            auto number = label;
+            number["textSignal"] = "speed";
+            number["textFormat"] = "{} km/h";
+            QCOMPARE(bytes(number, data).bytes - bytes(label).bytes, 24); // 5 + 11 + NUL, in words, + header
+            QVERIFY(bytes(number, data).detail.contains("数据绑定"));
+            number["textDecimals"] = 2;
+            QCOMPARE(bytes(number, data).bytes - bytes(label).bytes, 24);
+            auto words = label;
+            words["textSignal"] = "title";
+            QCOMPARE(bytes(words, data).bytes - bytes(label).bytes, 36);
+            auto empty = words;
+            empty.remove("text"); // the child label exists for the binding alone
+            QCOMPARE(bytes(empty, data).bytes, bytes(words, data).bytes);
+
+            const QJsonObject plain{{"type", "button"}, {"w", 100}, {"h", 20}};
+            auto pressed = plain;
+            pressed["event"] = "start";
+            QCOMPARE(bytes(pressed).bytes - bytes(plain).bytes, v8 ? 60 : 92);
+            QCOMPARE(estimate({pressed}).staticBytes, 584);
+        }
     }
 };
 

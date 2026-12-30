@@ -66,7 +66,8 @@ public:
 
 SimulatorWindow::SimulatorWindow(Document &source, QWidget *parent)
     : QWidget(parent, Qt::Window), project(source.project()), revision(source.revision()),
-      sample(source.sample()), screenSize(source.size()) {
+      points(source.dataPoints()), events(eventNames(source.resolvedProject())), sample(source.sample()),
+      screenSize(source.size()) {
     setObjectName("firmwareSimulator");
     setWindowTitle("独立模拟器  ·  LVGL " + source.version() + "  ·  " + QString::number(screenSize.width()) +
                    " × " + QString::number(screenSize.height()));
@@ -318,6 +319,19 @@ void SimulatorWindow::sendSample() {
     };
     enqueue("sample " + QByteArray::number(sample.temperature) + " " + bit(sample.alarm) + " " +
             bit(sample.door));
+    // The data points of the project, by firmware ID. One the device has
+    // not sent, or one that no longer fits, is left as the firmware has it.
+    for (int id = 0; id < points.size(); ++id) {
+        const auto &point = points.at(id);
+        const auto value = acceptedValue(point, sample.custom.value(point.id));
+        if (point.builtin || value.isUndefined() || sent.value(point.id) == value)
+            continue;
+        sent[point.id] = value;
+        const auto text = value.toString().toUtf8().toHex();
+        enqueue(point.type == "text"
+                    ? "text " + QByteArray::number(id) + " " + (text.isEmpty() ? QByteArray("-") : text)
+                    : "data " + QByteArray::number(id) + " " + QByteArray::number(qint64(value.toDouble())));
+    }
 }
 void SimulatorWindow::enqueue(QByteArray command, bool movement) {
     if (failed || paused)
@@ -359,7 +373,7 @@ void SimulatorWindow::receive() {
     if (split < 0 || input.size() < split + 1 + length)
         return;
     const auto fields = input.left(split).split(' ');
-    if (fields.size() != 8 || fields.first() != "FRAME" || fields[1].toInt() != length ||
+    if (fields.size() != 11 || fields.first() != "FRAME" || fields[1].toInt() != length ||
         input.size() != split + 1 + length) {
         fail("固件画面尺寸不匹配。");
         return;
@@ -377,6 +391,14 @@ void SimulatorWindow::display(const QList<QByteArray> &fields, const QByteArray 
     if (next < 0 || next >= pages.size() || depth < 1) {
         fail("固件返回了无效页码。");
         return;
+    }
+    // What the user did since the last frame, as the application would get it.
+    const int event = fields[8].toInt();
+    if (event >= 0 && event < events.size() && project["example"] != "album") {
+        state->setText(QString("操作事件  STUDIO_EVENT_%1    值 %2%3")
+                           .arg(events.at(event).toUpper(), QString::fromLatin1(fields[9]),
+                                fields[10] == "1" ? "    拖动中" : ""));
+        state->show();
     }
     surface->frame = QImage(reinterpret_cast<const uchar *>(bytes.constData()), screenSize.width(),
                             screenSize.height(), screenSize.width() * 4, QImage::Format_RGBA8888)

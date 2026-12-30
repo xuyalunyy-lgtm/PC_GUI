@@ -17,6 +17,7 @@
 #include <QMap>
 #include <QRegularExpression>
 #include <QSet>
+#include <limits>
 
 // The templates live in a static library, so explicitly retain its resources.
 static void registerTemplates() {
@@ -94,12 +95,23 @@ bool installTemplate(Files &files, const QString &path, const QString &source, Q
     return true;
 }
 
+// What the data center, the bindings and the event bus of one project need.
+struct DataUse {
+    QByteArray table;      // rows of studio_points
+    int textBytes = 0;     // RAM for the text data points
+    int bindBuffer = 0;    // longest bound text and its terminator
+    bool values = false;   // a data point writes the value of a control
+    bool events = false;   // a widget reports what the user did
+    bool controls = false; // one of them is not a plain button
+};
+
 bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
-                 bool sequences, bool readImages, bool readAhead, const QByteArray &video, QString *error) {
+                 bool sequences, bool readImages, bool readAhead, const DataUse &data,
+                 const QByteArray &video, QString *error) {
     for (const QString path :
          {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c", "core/studio_message.c",
-          "core/studio_page_stack.c", "bindings/studio_bindings.c", "components/studio_widgets.c",
-          "port/studio_port.h", "port/studio_storage.h"}) {
+          "core/studio_page_stack.c", "core/studio_data.c", "bindings/studio_bindings.c",
+          "components/studio_widgets.c", "port/studio_port.h", "port/studio_storage.h"}) {
         if (!installTemplate(files, path, path.section('/', -1) + ".in", error))
             return false;
     }
@@ -121,12 +133,32 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
                      "       assets/studio_assets.bin into buffer. Return false if that failed. */\n"
                      "    bool (*read_asset)(void *context, uint32_t offset, void *buffer, uint32_t size);\n";
     files["firmware/port/studio_port.h"].replace("@ASSET_PORT@", port);
+    files["firmware/port/studio_port.h"].replace(
+        "@EVENT_PORT@", data.events
+                            ? "    /* UI thread, optional: the user operated a control that has an event.\n"
+                              "       LVGL is in the middle of that event, so copy what is needed and\n"
+                              "       return at once. studio_data_set and studio_post may be called here.\n"
+                              "       studio_process and studio_stop return STUDIO_BUSY. A value that a\n"
+                              "       data point writes into a control is never reported. */\n"
+                              "    void (*on_event)(void *context, const studio_event_t *event);\n"
+                            : "");
+    files["firmware/core/studio_data.c"].replace("@DATA_POINTS@", data.table);
     QByteArray flags = "#ifndef STUDIO_FEATURES_H\n#define STUDIO_FEATURES_H\n\n";
-    if (buttons) {
+    if (buttons)
         flags += "#define STUDIO_HAS_BUTTON 1\n";
-        if (!installTemplate(files, "events/studio_events.c", "studio_events.c.in", error))
-            return false;
-    }
+    if (data.events)
+        flags += "#define STUDIO_HAS_EVENTS 1\n";
+    if (data.controls)
+        flags += "#define STUDIO_CONTROL_EVENTS 1\n";
+    if (data.values)
+        flags += "#define STUDIO_HAS_VALUE_BINDING 1\n";
+    if (data.textBytes)
+        flags += "#define STUDIO_DATA_TEXT_BYTES " + QByteArray::number(data.textBytes) + "\n";
+    if (data.bindBuffer)
+        flags += "#define STUDIO_BIND_BUFFER " + QByteArray::number(data.bindBuffer) + "\n";
+    if ((buttons || data.controls || data.values) &&
+        !installTemplate(files, "events/studio_events.c", "studio_events.c.in", error))
+        return false;
     if (labels)
         flags += "#define STUDIO_HAS_TEXT 1\n";
     if (images) {
@@ -221,14 +253,29 @@ firmware::PackedImage firmware::packImage(const QJsonObject &w, bool v8, bool al
     return {imagePixels(w, count, v8, false), false};
 }
 
-void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, CharacterSets &sets) {
+void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, const QList<DataPoint> &points,
+                             CharacterSets &sets) {
     const auto type = w["type"].toString();
     if (type == "image")
         return;
     const int size = w["fontSize"].toInt(16);
     auto displayed = w["text"].toString();
-    if (w["textSignal"] == "temperature")
-        displayed += QStringLiteral("-0123456789 °C");
+    if (const auto *point = findData(points, w["textSignal"].toString())) {
+        // Everything the label may show once the application writes the value.
+        auto format = w["textFormat"].toString();
+        if (format.isEmpty())
+            format = defaultTextFormat(point->id);
+        displayed += format.remove(QStringLiteral("{}"));
+        if (point->type == "text") {
+            displayed += point->chars;
+            for (uint cp = 32; cp <= 126; ++cp)
+                sets[size].insert(cp);
+        } else {
+            displayed += QStringLiteral("-0123456789");
+            if (w["textDecimals"].toInt())
+                displayed += '.';
+        }
+    }
     if (type == "spinbox" || type == "scale" || type == "meter" || type == "chart")
         displayed += QStringLiteral("+-0123456789. ");
     for (uint cp : displayed.toUcs4())
@@ -555,6 +602,69 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                "   a read is under way. */\n"
                "bool studio_asset_service(void);\n";
     header.replace("@VIDEO_API@", api);
+    // Data points and events become enumerators. resolveProject has checked
+    // that each name is a plain lower-case identifier.
+    const auto points = dataPoints(project);
+    const auto events = eventNames(project);
+    DataUse use;
+    QByteArray types = "/* Data points: what the application tells the UI. */\ntypedef enum {\n";
+    for (const auto &point : points) {
+        const auto id = point.id.toLatin1();
+        QByteArray range, low = QByteArray::number(point.minimum);
+        if (point.minimum == std::numeric_limits<int>::min())
+            low = "INT32_MIN";
+        if (point.type == "text") {
+            range = "text, up to " + QByteArray::number(point.length) + " bytes";
+            use.table += "    {0, 0, " + QByteArray::number(use.textBytes) + ", " +
+                         QByteArray::number(point.length) + ", DATA_TEXT}, /* " + id + " */\n";
+            use.textBytes += point.length + 1;
+        } else {
+            const bool flag = point.type == "bool";
+            range = flag ? QByteArray("0 or 1")
+                    : point.minimum == std::numeric_limits<int>::min() &&
+                            point.maximum == std::numeric_limits<int>::max()
+                        ? QByteArray("whole number")
+                        : QByteArray::number(point.minimum) + " to " + QByteArray::number(point.maximum);
+            use.table += "    {" + low + ", " + QByteArray::number(point.maximum) + ", 0, 0, " +
+                         (flag ? "DATA_BOOL" : "DATA_INT") + "}, /* " + id + " */\n";
+        }
+        types += "    STUDIO_DATA_" + id.toUpper() + ", /* " + range + " */\n";
+    }
+    types += "    STUDIO_DATA_COUNT\n} studio_data_t;\n";
+    if (!events.isEmpty()) {
+        types += "\n/* Events: what the user did, reported through studio_port_t.on_event. */\n"
+                 "typedef enum {\n";
+        for (const auto &event : events)
+            types += "    STUDIO_EVENT_" + event.toLatin1().toUpper() + ",\n";
+        types += "    STUDIO_EVENT_COUNT\n} studio_event_id_t;\n\n"
+                 "typedef struct {\n"
+                 "    studio_event_id_t id;\n"
+                 "    /* A slider, arc or number input: its value. A switch or checkbox: 0 or\n"
+                 "       1. A dropdown, roller or list: the row, from 0. A text input: the\n"
+                 "       number of bytes in text. A button: 0. */\n"
+                 "    int32_t value;\n"
+                 "    /* A text input: what was entered, valid until on_event returns. NULL\n"
+                 "       for every other control. */\n"
+                 "    const char *text;\n"
+                 "    /* True while a slider or arc is being dragged: more reports follow,\n"
+                 "       and the last one has held false. */\n"
+                 "    bool held;\n"
+                 "} studio_event_t;\n";
+        use.events = true;
+    }
+    header.replace("@DATA_TYPES@", types);
+    header.replace("@DATA_API@",
+                   use.textBytes
+                       ? "/* The same for a text data point. The text is copied. Text longer than\n"
+                         "   the data point holds returns STUDIO_INVALID. */\n"
+                         "studio_status_t studio_data_set_text(studio_data_t id, const char *text);\n"
+                       : "");
+    auto dataIndex = [&](const QString &id) {
+        for (int i = 0; i < points.size(); ++i)
+            if (points.at(i).id == id)
+                return i;
+        return -1;
+    };
     Images images(access == "read" || access == "readahead");
     bool labels = false;
     CharacterSets sets;
@@ -587,11 +697,15 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         if (!widgets.isEmpty())
             layout += "\nstatic const widget_t widgets[] = {\n";
         QSet<QString> seen;
-        for (const auto entry : widgets) {
-            const auto w = entry.toObject();
+        QByteArray bindings;
+        for (qsizetype row = 0; row < widgets.size(); ++row) {
+            const auto w = widgets.at(row).toObject();
             const auto name = w["id"].toString(), type = w["type"].toString();
             const auto text = w["text"].toString(), action = w["action"].toString();
             const auto signal = w["visibleSignal"].toString(), binding = w["textSignal"].toString();
+            const auto source = w["valueSignal"].toString(), event = w["event"].toString();
+            const int shown = dataIndex(signal), written = dataIndex(binding), driven = dataIndex(source);
+            const int reported = events.indexOf(event);
             const auto background = color(w["bg"], "#ffffff"), foreground = color(w["fg"], "#18283d");
             const int x = w["x"].toInt(), y = w["y"].toInt();
             const int ww = w["w"].toInt(), wh = w["h"].toInt();
@@ -613,8 +727,10 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 text.contains(QChar::Null) || x < -32768 || x > 32767 || y < -32768 || y > 32767 || ww < 1 ||
                 ww > 32767 || wh < 1 || wh > 32767 || opacity < 0 || opacity > 255 || radius < 0 ||
                 radius > 65535 || size < 1 || size > 128 || background.isEmpty() || foreground.isEmpty() ||
-                (!signal.isEmpty() && signal != "alarm" && signal != "door") ||
-                (!binding.isEmpty() && (binding != "temperature" || control || image)) || target < 0 ||
+                (!signal.isEmpty() && shown < 0) ||
+                (!binding.isEmpty() && (written < 0 || control || image)) ||
+                (!source.isEmpty() && (driven < 0 || !acceptsValue(type))) ||
+                (!event.isEmpty() && (reported < 0 || !reportsEvent(type))) || target < 0 ||
                 (!action.isEmpty() &&
                  (!button || (action != "push" && action != "back" && action != "confirm"))))
                 return fail(error,
@@ -628,14 +744,47 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 return fail(error, QStringLiteral("页面 %1 的图片 %2 缺少有效 RGBA 像素。").arg(id, name));
             if (!image && !control && (!text.isEmpty() || !binding.isEmpty()))
                 labels = true;
-            firmware::collectGlyphs(w, widgets, sets);
+            firmware::collectGlyphs(w, widgets, points, sets);
             QByteArray flags = button ? "BUTTON" : image ? "IMAGE_ASSET" : "0";
             if (packed.rgb565)
                 flags += " | IMAGE_RGB565";
             if (w["initialHidden"].toBool())
                 flags += " | INITIAL_HIDDEN";
             if (!binding.isEmpty())
-                flags += " | TEMPERATURE";
+                flags += " | BOUND_TEXT";
+            if (!source.isEmpty())
+                flags += " | BOUND_VALUE";
+            // One row per bound property, in the order the runtime applies them.
+            auto bind = [&](int data, const char *property, const QByteArray &extra = {}) {
+                bindings += "    {.widget = " + QByteArray::number(row) +
+                            ", .data = " + QByteArray::number(data) + " /* " + points.at(data).id.toLatin1() +
+                            " */, .property = " + property + extra + "},\n";
+            };
+            if (!signal.isEmpty())
+                bind(shown, "BIND_VISIBLE");
+            if (!binding.isEmpty()) {
+                const auto &point = points.at(written);
+                auto format = w["textFormat"].toString();
+                if (format.isEmpty())
+                    format = defaultTextFormat(point.id);
+                const auto at = format.indexOf("{}");
+                const auto prefix = format.left(at), suffix = format.mid(at + 2);
+                const int decimals = w["textDecimals"].toInt();
+                // "-2147483648" with a decimal point, or the longest text.
+                const int longest = point.type == "text" ? point.length : 12;
+                use.bindBuffer =
+                    qMax(use.bindBuffer, int(prefix.toUtf8().size() + suffix.toUtf8().size()) + longest + 1);
+                bind(written, "BIND_TEXT",
+                     ",\n     .prefix = " + strings.reference(prefix) +
+                         ", .suffix = " + strings.reference(suffix) +
+                         (decimals ? ", .decimals = " + QByteArray::number(decimals) : QByteArray()));
+            }
+            if (!source.isEmpty()) {
+                bind(driven, "BIND_VALUE");
+                use.values = true;
+            }
+            if (!event.isEmpty() && !button)
+                use.controls = true;
             const auto key = image ? w["videoId"].toString() : action == "confirm" ? name : QString{};
             needsAssets |= image;
             // Human-readable annotations stay out of the binary. The comment
@@ -671,9 +820,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                           ", .minimum = " + QByteArray::number(minimum) +
                           ", .maximum = " + QByteArray::number(maximum) + ",\n";
             }
-            if (!signal.isEmpty())
-                layout += signal == "alarm" ? "        .signal = ALARM_SIGNAL,\n"
-                                            : "        .signal = DOOR_SIGNAL,\n";
+            if (!event.isEmpty())
+                layout += "        .event = " + QByteArray::number(reported + 1) + ", /* STUDIO_EVENT_" +
+                          event.toLatin1().toUpper() + " */\n";
             if (!action.isEmpty())
                 layout += action == "push"   ? "        .action = PUSH_PAGE,\n"
                           : action == "back" ? "        .action = GO_BACK,\n"
@@ -684,11 +833,15 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             layout.prepend("#include \"assets/studio_assets.h\"\n");
         if (!widgets.isEmpty())
             layout += "};\n";
+        if (!bindings.isEmpty())
+            layout += "\nstatic const binding_t bindings[] = {\n" + bindings + "};\n";
         const auto &symbol = names.at(pi);
         layout +=
             "\nconst page_t " + symbol + " = {\n    .id = " + strings.reference(id) + ", .bg = " + bg + ",\n";
         if (!widgets.isEmpty())
             layout += "    .widgets = widgets, .count = sizeof(widgets) / sizeof(widgets[0]),\n";
+        if (!bindings.isEmpty())
+            layout += "    .bindings = bindings, .binding_count = sizeof(bindings) / sizeof(bindings[0]),\n";
         layout += "};\n";
         files.insert("firmware/pages/" + QString::fromLatin1(symbol) + ".c", layout);
     }
@@ -697,7 +850,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     media.assetFile = images.fileBytes();
     media.readAhead = readAhead && media.assetFile > 0;
     if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, media.assetFile > 0,
-                     media.readAhead, video, error))
+                     media.readAhead, use, video, error))
         return false;
     if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error))
         return false;

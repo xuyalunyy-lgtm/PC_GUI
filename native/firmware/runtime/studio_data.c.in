@@ -1,0 +1,113 @@
+#include "core/studio_internal.h"
+#include <string.h>
+
+/* Data center. It keeps one value per data point, the latest, so a producer
+   that writes faster than the UI draws costs neither memory nor a queue
+   slot: the writes in between are merged. The table below is constant and
+   stays in Flash. RAM holds the value and one state byte per data point. */
+const data_point_t studio_points[STUDIO_DATA_COUNT] = {
+@DATA_POINTS@};
+
+static void data_lock(void)
+{
+    if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
+}
+
+static void data_unlock(void)
+{
+    if (studio_ctx.port.unlock) studio_ctx.port.unlock(studio_ctx.port.context);
+}
+
+/* Inside the lock. A control the user has moved may show something else
+   than the stored value, so the same value is written to it once more. */
+static bool data_differs(uint8_t id, bool same)
+{
+    const uint8_t state = studio_ctx.state[id];
+    if ((state & DATA_KNOWN) && !(state & DATA_TOUCHED) && same) return false;
+    studio_ctx.state[id] = DATA_KNOWN | DATA_PENDING;
+    studio_ctx.pending = true;
+    return true;
+}
+
+static studio_status_t data_written(bool changed)
+{
+    if (changed && studio_ctx.port.wake) studio_ctx.port.wake(studio_ctx.port.context);
+    return STUDIO_OK;
+}
+
+studio_status_t studio_data_set(studio_data_t id, int32_t value)
+{
+    if ((unsigned)id >= STUDIO_DATA_COUNT) return STUDIO_INVALID;
+    const data_point_t *point = &studio_points[id];
+    if (point->type == DATA_TEXT || value < point->minimum || value > point->maximum) return STUDIO_INVALID;
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    data_lock();
+    const bool changed = data_differs((uint8_t)id, studio_ctx.value[id] == value);
+    if (changed) studio_ctx.value[id] = value;
+    data_unlock();
+    return data_written(changed);
+}
+
+#ifdef STUDIO_DATA_TEXT_BYTES
+studio_status_t studio_data_set_text(studio_data_t id, const char *text)
+{
+    if ((unsigned)id >= STUDIO_DATA_COUNT || !text) return STUDIO_INVALID;
+    const data_point_t *point = &studio_points[id];
+    if (point->type != DATA_TEXT) return STUDIO_INVALID;
+    size_t length = 0;
+    while (length <= point->capacity && text[length]) ++length;
+    if (length > point->capacity) return STUDIO_INVALID;
+    if (!studio_ctx.host) return STUDIO_INVALID;
+    char *stored = studio_ctx.text + point->offset;
+    data_lock();
+    const bool changed = data_differs((uint8_t)id, !memcmp(stored, text, length + 1));
+    if (changed) memcpy(stored, text, length + 1);
+    data_unlock();
+    return data_written(changed);
+}
+
+bool studio_data_text(uint8_t id, char *out)
+{
+    const char *stored = studio_ctx.text + studio_points[id].offset;
+    data_lock();
+    const bool known = studio_ctx.state[id] & DATA_KNOWN;
+    if (known) memcpy(out, stored, strlen(stored) + 1);
+    data_unlock();
+    return known;
+}
+#endif
+
+bool studio_data_take(uint8_t *mask)
+{
+    memset(mask, 0, STUDIO_DATA_MASK_BYTES);
+    data_lock();
+    const bool any = studio_ctx.pending;
+    if (any) {
+        for (unsigned i = 0; i < STUDIO_DATA_COUNT; ++i) {
+            if (!(studio_ctx.state[i] & DATA_PENDING)) continue;
+            studio_ctx.state[i] &= (uint8_t)~DATA_PENDING;
+            mask[i >> 3] |= (uint8_t)(1u << (i & 7u));
+        }
+        studio_ctx.pending = false;
+    }
+    data_unlock();
+    return any;
+}
+
+bool studio_data_get(uint8_t id, int32_t *value)
+{
+    data_lock();
+    const bool known = studio_ctx.state[id] & DATA_KNOWN;
+    *value = studio_ctx.value[id];
+    data_unlock();
+    return known;
+}
+
+#ifdef STUDIO_HAS_VALUE_BINDING
+void studio_data_touched(uint8_t id)
+{
+    data_lock();
+    studio_ctx.state[id] |= DATA_TOUCHED;
+    data_unlock();
+}
+#endif

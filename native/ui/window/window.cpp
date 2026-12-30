@@ -373,13 +373,65 @@ void Window::setupData() {
             return c->currentIndex() == 2;
         };
         play->setChecked(false);
-        doc.setSample({manualTemp->value(), flag(manualAlarm), flag(manualDoor)});
+        auto sample = doc.sample();
+        sample.temperature = manualTemp->value();
+        sample.alarm = flag(manualAlarm);
+        sample.door = flag(manualDoor);
+        doc.setSample(sample);
     };
     connect(manualTemp, &QSpinBox::valueChanged, this, manual);
     connect(manualAlarm, &QComboBox::activated, this, manual);
     connect(manualDoor, &QComboBox::activated, this, manual);
     auto content = new QHBoxLayout;
     layout->addLayout(content);
+    // The data points the project defines. An empty value: not sent yet.
+    dataValues = new QTableWidget(0, 2);
+    dataValues->setObjectName("dataValues");
+    dataValues->setHorizontalHeaderLabels({"数据点", "模拟值"});
+    dataValues->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    dataValues->verticalHeader()->setVisible(false);
+    dataValues->setShowGrid(false);
+    dataValues->setSelectionMode(QAbstractItemView::SingleSelection);
+    dataValues->setMinimumHeight(100);
+    dataValues->setMaximumHeight(160);
+    dataValues->setMinimumWidth(200);
+    dataValues->hide();
+    content->addWidget(dataValues, 1);
+    connect(dataValues, &QTableWidget::itemChanged, this, [this](QTableWidgetItem *item) {
+        if (updating || item->column() != 1)
+            return;
+        const auto id = item->data(Qt::UserRole).toString();
+        const auto *point = findData(doc.dataPoints(), id);
+        if (!point)
+            return;
+        auto sample = doc.sample();
+        const auto text = item->text();
+        bool ok = true;
+        if (text.isEmpty()) {
+            sample.custom.remove(id);
+        } else if (point->type == "text") {
+            ok = text.toUtf8().size() <= point->length;
+            sample.custom[id] = text;
+        } else {
+            const int number = text.trimmed().toInt(&ok);
+            const int low = point->type == "bool" ? 0 : point->minimum;
+            const int high = point->type == "bool" ? 1 : point->maximum;
+            ok = ok && number >= low && number <= high;
+            sample.custom[id] = number;
+        }
+        if (!ok) {
+            status(point->type == "text"   ? QString("%1 最多 %2 字节。").arg(id).arg(point->length)
+                   : point->type == "bool" ? id + " 只能是 0 或 1，留空表示未发送。"
+                                           : QString("%1 须为 %2 至 %3 的整数，留空表示未发送。")
+                                                 .arg(id)
+                                                 .arg(point->minimum)
+                                                 .arg(point->maximum));
+            showDataValues();
+            return;
+        }
+        play->setChecked(false);
+        doc.setSample(sample);
+    });
     samples = new QTableWidget(0, 3);
     samples->setObjectName("groups");
     samples->setHorizontalHeaderLabels({"温度 °C", "高温告警", "门开告警"});
@@ -515,10 +567,15 @@ void Window::applySample(int n) {
     }
     sampleIndex = row;
     samples->selectRow(row);
-    doc.setSample({t, samples->item(row, 1)->checkState() == Qt::Checked,
-                   samples->item(row, 2)->checkState() == Qt::Checked});
+    // A group carries the three built-in values. The others stay as they are.
+    auto sample = doc.sample();
+    sample.temperature = t;
+    sample.alarm = samples->item(row, 1)->checkState() == Qt::Checked;
+    sample.door = samples->item(row, 2)->checkState() == Qt::Checked;
+    doc.setSample(sample);
 }
 void Window::displaySample() {
+    showDataValues();
     QScopedValueRollback<bool> guard(updating, true);
     auto v = doc.sample();
     manualTemp->setValue(v.temperature);
@@ -610,6 +667,7 @@ void Window::refreshAll() {
 }
 void Window::refreshSelection() {
     QScopedValueRollback<bool> guard(updating, true);
+    refreshDataChoices();
     const auto w = doc.selectedWidget();
     right->setWindowTitle(doc.mode() == Document::Running     ? "仿真监视"
                           : w.isEmpty() && !editingDefinition ? "页面属性"

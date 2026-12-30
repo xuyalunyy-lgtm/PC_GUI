@@ -459,11 +459,15 @@ void Window::updateStructureTools() {
     inputs["heightPercent"]->setEnabled(height);
     inputs["grow"]->setEnabled(!child && (mode == "row" || mode == "column"));
     const bool simple = type == "box" || type == "button" || type == "label";
-    const auto category = simple ? QString("basic") : type;
+    // A button is the one basic control that reports an event.
+    const auto category = simple ? QString(type == "button" ? "basic-button" : "basic") : type;
     if (propertyType != category) {
         propertyType = category;
         inputs["text"]->setProperty("irrelevant", !(simple || type == "checkbox"));
-        inputs["textSignal"]->setProperty("irrelevant", !simple);
+        for (auto key : {"textSignal", "textFormat", "textDecimals"})
+            inputs.value(key)->setProperty("irrelevant", !simple);
+        inputs["valueSignal"]->setProperty("irrelevant", !acceptsValue(type));
+        inputs["event"]->setProperty("irrelevant", !reportsEvent(type));
         for (auto key : {"fg", "bg", "fontSize", "radius"})
             inputs.value(key)->setProperty("irrelevant", type == "image");
         filter();

@@ -18,9 +18,17 @@ studio_status_t studio_enqueue(message_t m)
 studio_status_t studio_post(studio_operation_t op, int32_t value)
 {
     if ((unsigned)op > STUDIO_ROOT) return STUDIO_INVALID;
-    if ((op == STUDIO_ALARM || op == STUDIO_DOOR) && value != 0 && value != 1)
-        return STUDIO_INVALID;
+    if (op <= STUDIO_DOOR) return studio_data_set((studio_data_t)op, value);
     if ((op == STUDIO_PUSH || op == STUDIO_REPLACE) && (uint32_t)value >= STUDIO_PAGE_COUNT)
         return STUDIO_INVALID;
     return studio_enqueue((message_t){op, value, 0, NULL});
+}
+
+studio_status_t studio_dispatch(message_t m)
+{
+    if (m.origin && m.origin != studio_ctx.presentation) return STUDIO_STALE;
+    if (m.intent)
+        return studio_ctx.port.on_confirm && studio_ctx.port.on_confirm(studio_ctx.port.context, studio_pages[studio_top()->page]->id,
+                 m.intent->intent_id) ? STUDIO_OK : STUDIO_EVENT_REJECTED;
+    return studio_navigate(m.op, (uint16_t)m.value);
 }

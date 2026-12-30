@@ -44,6 +44,11 @@ private:
     void togglePause();
     const QJsonObject project;
     const quint64 revision;
+    // In the order of the firmware IDs.
+    const QList<DataPoint> points;
+    const QStringList events;
+    // The data point values the firmware has, to send only what changed.
+    QJsonObject sent;
     Sample sample;
     QSize screenSize;
     std::shared_ptr<QTemporaryDir> workspace;

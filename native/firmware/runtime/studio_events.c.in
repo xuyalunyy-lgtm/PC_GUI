@@ -1,5 +1,30 @@
 #include "core/studio_internal.h"
 
+/* Events out. What the user does is reported to the application as an
+   event ID and a value, and nothing else happens here: the control keeps
+   what the user set until the application writes the data point. */
+
+#if defined(STUDIO_HAS_BUTTON) || defined(STUDIO_CONTROL_EVENTS)
+static bool live(lv_obj_t *obj)
+{
+    return studio_ctx.depth && lv_obj_get_parent(obj) == studio_top()->root &&
+           !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+#endif
+
+#ifdef STUDIO_HAS_EVENTS
+static void report(const widget_t *w, int32_t value, const char *text, bool held)
+{
+    if (!w->event || !studio_ctx.port.on_event) return;
+    const studio_event_t event = {(studio_event_id_t)(w->event - 1), value, text, held};
+    /* LVGL is in the middle of this event: no page may change under it. */
+    const bool busy = studio_ctx.busy;
+    studio_ctx.busy = true;
+    studio_ctx.port.on_event(studio_ctx.port.context, &event);
+    studio_ctx.busy = busy;
+}
+#endif
+
 #ifdef STUDIO_HAS_BUTTON
 /* Defer navigation until LVGL has finished dispatching the click. Events
    originating before a page transition cannot change the next presentation. */
@@ -7,11 +32,57 @@ void studio_clicked(lv_event_t *event)
 {
     const widget_t *w = lv_event_get_user_data(event);
     lv_obj_t *obj = lv_event_get_target(event);
-    if (!studio_ctx.depth || lv_obj_get_parent(obj) != studio_top()->root ||
-        lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) return;
+    if (!live(obj)) return;
+#ifdef STUDIO_HAS_EVENTS
+    report(w, 0, NULL, false);
+#endif
+    if (w->action == NO_ACTION) return;
     message_t m = {w->action == PUSH_PAGE ? STUDIO_PUSH : STUDIO_BACK, w->target,
                    studio_ctx.presentation, w->action == CONFIRM ? w : NULL};
     studio_status_t status = studio_enqueue(m);
     if (status != STUDIO_OK) studio_ctx.input_error = status;
+}
+#endif
+
+#if defined(STUDIO_CONTROL_EVENTS) || defined(STUDIO_HAS_VALUE_BINDING)
+void studio_control_event(lv_event_t *event)
+{
+    const lv_event_code_t code = lv_event_get_code(event);
+    const bool released = code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST;
+    const widget_t *w = lv_event_get_user_data(event);
+    if (!released && code != studio_widget_signal(w)) return;
+    /* A value written by a binding is not something the user did. */
+    if (studio_ctx.applying) return;
+    lv_obj_t *obj = lv_event_get_target(event);
+#ifdef STUDIO_CONTROL_EVENTS
+    if (w->event && live(obj)) {
+        const char *text = NULL;
+        if (!released) {
+            /* A slider or an arc that is being dragged reports every step. */
+            const bool held = lv_obj_has_state(obj, LV_STATE_PRESSED);
+            if (held) lv_obj_add_flag(obj, STUDIO_EVENT_HELD);
+            const int32_t value = studio_widget_read(obj, w, event, &text);
+#if defined(STUDIO_USE_SPINBOX) && STUDIO_USE_SPINBOX
+            /* LVGL announces one step of a number input twice: once for its
+               text and once for its value. */
+            if (w->kind == STUDIO_WIDGET_SPINBOX) {
+                if (studio_ctx.stepped == obj && studio_ctx.step == value) return;
+                studio_ctx.stepped = obj;
+                studio_ctx.step = value;
+            }
+#endif
+            report(w, value, text, held);
+        } else if (lv_obj_has_flag(obj, STUDIO_EVENT_HELD)) {
+            lv_obj_clear_flag(obj, STUDIO_EVENT_HELD);
+            report(w, studio_widget_read(obj, w, NULL, &text), NULL, false);
+        }
+    }
+#endif
+#ifdef STUDIO_HAS_VALUE_BINDING
+    if (w->flags & BOUND_VALUE) {
+        if (released) studio_bind_released(obj, w);
+        else studio_bind_touched(obj, w);
+    }
+#endif
 }
 #endif

@@ -149,7 +149,25 @@ private slots:
         keyboard["inputIndex"] = -1;
         QVERIFY(bound.fonts > estimator.estimate(scene({input, keyboard})).fonts);
         QCOMPARE(bound.pages.first().bytes + bound.code, bound.total());
-        QCOMPARE(bound.metadata, 20 + 5 + 44 * 2 + 1);
+        QCOMPARE(bound.metadata, 24 + 5 + 44 * 2 + 1);
+        // A binding is one 16-byte row, and a bound text also stores what
+        // surrounds the value. The code it needs is counted once.
+        QJsonObject gauge{{"id", "gauge"}, {"type", "bar"}};
+        const auto plain = estimator.estimate(scene({gauge}));
+        gauge["valueSignal"] = "temperature";
+        gauge["visibleSignal"] = "alarm";
+        const auto driven = estimator.estimate(scene({gauge, gauge}));
+        QCOMPARE(driven.metadata - plain.metadata, 44 + 4 * 16);
+        QCOMPARE(driven.code - plain.code, 1568);
+        QJsonObject knob{{"id", "knob"}, {"type", "slider"}, {"event", "volume"}};
+        QCOMPARE(estimator.estimate(scene({gauge, knob})).code - driven.code, 912 + 416);
+        QJsonObject reading{{"id", "reading"}, {"type", "label"}, {"text", "x"}};
+        const auto fixed = estimator.estimate(scene({reading}));
+        reading["textSignal"] = "temperature";
+        reading["textFormat"] = "T {} C";
+        const auto shown = estimator.estimate(scene({reading}));
+        QCOMPARE(shown.metadata - fixed.metadata, 16 + 3 + 3);
+        QCOMPARE(shown.code - fixed.code, 464);
     }
 };
 

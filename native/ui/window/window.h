@@ -125,8 +125,17 @@ private:
     QPushButton *editSample;
     QProgressBar *videoProgress;
     void updateMonitor();
-    QComboBox *signal, *action, *draftSignal, *draftAction, *draftTarget, *manualAlarm, *manualDoor;
+    QComboBox *signal = nullptr, *action, *draftSignal = nullptr, *draftAction, *draftTarget, *manualAlarm,
+              *manualDoor;
     QComboBox *imageAccess;
+    // Data points of the project: the choices of every binding, the values
+    // of the simulated device, and the dialog that defines them.
+    QComboBox *textSource = nullptr, *valueSource = nullptr;
+    QTableWidget *dataValues = nullptr;
+    QJsonValue loadedData = QJsonValue::Null;
+    void refreshDataChoices();
+    void showDataValues();
+    void editDataPoints();
     QSpinBox *zoom, *depth, *manualTemp, *interval;
     QWidget *properties;
     QLineEdit *search;

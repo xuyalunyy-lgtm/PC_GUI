@@ -1018,6 +1018,109 @@ private slots:
         QCOMPARE(doc.revision(), revision);
         QCOMPARE(doc.undo.count(), commands);
     }
+
+    // The design preview follows the same rules as the firmware bindings.
+    void dataPointsDriveThePreview() {
+        auto data = project();
+        data["data"] = QJsonArray{QJsonObject{{"id", "speed"}, {"type", "int"}, {"min", -500}, {"max", 3000}},
+                                  QJsonObject{{"id", "title"}, {"type", "text"}, {"length", 12}},
+                                  QJsonObject{{"id", "ready"}, {"type", "bool"}}};
+        auto reading = makeWidget("reading", "label", {0, 0, 200, 40}, "--");
+        reading["textSignal"] = "speed";
+        reading["textFormat"] = "{} km/h";
+        reading["textDecimals"] = 1;
+        auto name = makeWidget("name", "label", {0, 40, 200, 40}, "未命名");
+        name["textSignal"] = "title";
+        auto level = makeWidget("level", "slider", {0, 80, 200, 30});
+        level["valueSignal"] = "speed";
+        level["value"] = 40;
+        level["event"] = "level_set";
+        auto lamp = makeWidget("lamp", "led", {0, 120, 30, 30});
+        lamp["visibleSignal"] = "ready";
+        lamp["initialHidden"] = true;
+        Document doc;
+        QString why;
+        QVERIFY2(doc.load(withChildren(data, {reading, name, level, lamp}), &why), qPrintable(why));
+        QStringList ids;
+        for (const auto &point : doc.dataPoints())
+            ids.append(point.id);
+        QCOMPARE(ids, QStringList({"temperature", "alarm", "door", "speed", "title", "ready"}));
+        auto shown = [&](int row, const char *key) -> QJsonValue {
+            return doc.renderList().at(row).toObject().value(QLatin1String(key));
+        };
+        Sample sample;
+        sample.custom = QJsonObject{{"speed", 235}, {"title", "厨房"}, {"ready", true}};
+        doc.setSample(sample);
+        QCOMPARE(shown(0, "text").toString(), QString("--")); // design mode shows the design
+        doc.run();
+        QCOMPARE(shown(0, "text").toString(), QString("23.5 km/h"));
+        QCOMPARE(shown(1, "text").toString(), QString("厨房"));
+        QCOMPARE(shown(2, "value").toInt(), 100); // clamped to the range of the slider
+        QVERIFY(shown(3, "visible").toBool());
+        sample.custom = QJsonObject{{"speed", -5}, {"ready", false}};
+        doc.setSample(sample);
+        QCOMPARE(shown(0, "text").toString(), QString("-0.5 km/h"));
+        QCOMPARE(shown(1, "text").toString(), QString("未命名")); // not sent yet
+        QCOMPARE(shown(2, "value").toInt(), 0);
+        QVERIFY(!shown(3, "visible").toBool());
+        // A value the data point would reject counts as not sent.
+        sample.custom = QJsonObject{{"speed", 3001}, {"title", "十三个字节的文本"}, {"ready", 2}};
+        doc.setSample(sample);
+        QCOMPARE(shown(0, "text").toString(), QString("--"));
+        QCOMPARE(shown(1, "text").toString(), QString("未命名"));
+        QCOMPARE(shown(2, "value").toInt(), 40);
+        QVERIFY(!shown(3, "visible").toBool());
+        QStringList said;
+        connect(&doc, &Document::message, this, [&said](const QString &text) { said.append(text); });
+        doc.click("level");
+        QVERIFY2(said.contains("上报事件 STUDIO_EVENT_LEVEL_SET"), qPrintable(said.join('|')));
+        doc.stop(false);
+
+        const auto before = doc.project();
+        auto rejected = [&](const QString &id, const QJsonObject &fields) {
+            return doc.select(id) && !doc.changeWidget(fields) && doc.project() == before;
+        };
+        QVERIFY(rejected("reading", {{"textSignal", "ready"}})); // a switch has no text
+        QVERIFY(rejected("reading", {{"textSignal", "missing"}}));
+        QVERIFY(rejected("reading", {{"textFormat", "km/h"}})); // no place for the value
+        QVERIFY(rejected("reading", {{"textFormat", "{}{}"}}));
+        QVERIFY(rejected("reading", {{"textDecimals", 4}}));
+        QVERIFY(rejected("name", {{"textDecimals", 1}}));      // text has no decimals
+        QVERIFY(rejected("name", {{"valueSignal", "speed"}})); // a label takes no value
+        QVERIFY(rejected("name", {{"event", "pressed"}}));     // and reports nothing
+        QVERIFY(rejected("level", {{"valueSignal", "title"}}));
+        QVERIFY(rejected("level", {{"event", "Level Set"}}));
+        QVERIFY(rejected("level", {{"event", "count"}}));
+        QVERIFY(rejected("lamp", {{"visibleSignal", "title"}}));
+        // A data point that widgets still use cannot be renamed or removed.
+        auto fewer = data["data"].toArray();
+        fewer.removeAt(0);
+        QVERIFY(!doc.changeProject({{"data", fewer}}));
+        for (const auto &bad :
+             {QJsonObject{{"id", "speed"}, {"type", "int"}},  // twice
+              QJsonObject{{"id", "alarm"}, {"type", "bool"}}, // built in
+              QJsonObject{{"id", "Speed2"}, {"type", "int"}}, QJsonObject{{"id", "other"}, {"type", "float"}},
+              QJsonObject{{"id", "other"}, {"type", "int"}, {"min", 5}, {"max", 5}},
+              QJsonObject{{"id", "other"}, {"type", "text"}, {"length", 121}}}) {
+            auto more = data["data"].toArray();
+            more.append(bad);
+            QVERIFY2(!doc.changeProject({{"data", more}}), qPrintable(bad["id"].toString()));
+        }
+        QCOMPARE(doc.project(), before);
+        // Without its users the data point goes, and with the last one the key.
+        QVERIFY(doc.select("lamp") && doc.changeWidget({{"visibleSignal", ""}}));
+        auto others = data["data"].toArray();
+        others.removeLast();
+        QVERIFY(doc.changeProject({{"data", others}}));
+        QCOMPARE(doc.dataPoints().size(), 5);
+        QVERIFY(doc.select("reading") &&
+                doc.changeWidget({{"textSignal", ""}, {"textFormat", ""}, {"textDecimals", 0}}));
+        QVERIFY(doc.select("name") && doc.changeWidget({{"textSignal", ""}}));
+        QVERIFY(doc.select("level") && doc.changeWidget({{"valueSignal", ""}}));
+        QVERIFY(doc.changeProject({{"data", QJsonValue::Null}}));
+        QVERIFY(!doc.project().contains("data"));
+        QCOMPARE(doc.dataPoints().size(), 3);
+    }
 };
 
 QTEST_MAIN(StructureTests)

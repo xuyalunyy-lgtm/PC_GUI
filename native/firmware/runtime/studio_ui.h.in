@@ -32,21 +32,37 @@ typedef enum {
 } studio_status_t;
 
 typedef enum {
-    STUDIO_TEMPERATURE, /* integer degrees Celsius */
-    STUDIO_ALARM, STUDIO_DOOR, /* 0 or 1, both are valid samples */
+    /* The same as studio_data_set of the data point with that name. */
+    STUDIO_TEMPERATURE, STUDIO_ALARM, STUDIO_DOOR,
     STUDIO_PUSH, STUDIO_REPLACE, /* page index returned by studio_page_index */
     STUDIO_BACK, STUDIO_ROOT /* value ignored */
 } studio_operation_t;
 
+@DATA_TYPES@
 #include "port/studio_port.h"
+
+/* ---- Any task. Not from interrupt context. ----
+   These are the only functions another task may call. */
 
 /* Stable for this build. Never pass page/widget pointers across tasks. */
 uint16_t studio_page_index(const char *id);
-/* Producers may post by value only after start and before shutdown.
-   Do not call from interrupt context. A full queue is reported to the caller. */
+
+/* The three below work after start and before stop. */
+
+/* Data in: the UI keeps the latest value of each data point and shows it on
+   the next studio_process. A value of the wrong type or outside the range of
+   its data point returns STUDIO_INVALID. Setting the value a data point
+   already has does nothing, and any number of writes between two
+   studio_process calls costs one refresh: this never returns
+   STUDIO_QUEUE_FULL. */
+studio_status_t studio_data_set(studio_data_t id, int32_t value);
+@DATA_API@/* Page requests keep their order in a queue of STUDIO_QUEUE_CAPACITY. A full
+   queue is reported to the caller. The data operations are passed on to
+   studio_data_set. */
 studio_status_t studio_post(studio_operation_t operation, int32_t value);
 
-/* UI thread only. The host must outlive the UI. Stop producers before stop.
+/* ---- UI thread only. ----
+   The host must outlive the UI. Stop producers before stop.
    Run process before lv_timer_handler on each iteration. */
 studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port);
 studio_status_t studio_process(void);

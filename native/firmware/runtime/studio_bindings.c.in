@@ -1,11 +1,13 @@
 #include "core/studio_internal.h"
-#include <stdio.h>
+#include <string.h>
 
-void studio_visibility(lv_obj_t *obj, const widget_t *w)
+/* Bindings. Each page has a constant table that says which data point
+   drives which property of which widget. Values are written when a page is
+   built, when the page on top has new data, and when a kept page comes
+   back to the top. A page below the top is not touched. */
+
+void studio_show(lv_obj_t *obj, const widget_t *w, bool visible)
 {
-    bool visible = !(w->flags & INITIAL_HIDDEN);
-    if (w->signal == ALARM_SIGNAL && studio_ctx.has_alarm) visible = studio_ctx.alarm;
-    if (w->signal == DOOR_SIGNAL && studio_ctx.has_door) visible = studio_ctx.door;
 #ifdef STUDIO_HAS_VIDEO
     if (!visible && (w->flags & IMAGE_ASSET) && w->intent_id)
         studio_hide_video(obj);
@@ -14,73 +16,118 @@ void studio_visibility(lv_obj_t *obj, const widget_t *w)
     if (!visible && w->kind == STUDIO_WIDGET_DROPDOWN && lv_dropdown_is_open(obj))
         lv_dropdown_close(obj);
 #endif
+    (void)w;
     if (visible) lv_obj_clear_flag(obj, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
-#ifdef STUDIO_HAS_TEXT
-void studio_show_temperature(lv_obj_t *label)
+#ifdef STUDIO_BIND_BUFFER
+/* Writes value with a fixed number of digits after the point, without the
+   floating point support of printf. Returns the number of bytes. */
+static size_t format_number(char *out, int32_t value, uint8_t decimals)
 {
-    char text[20];
-    snprintf(text, sizeof text, "%ld \302\260C", (long)studio_ctx.temperature);
+    char digits[12];
+    uint32_t rest = value < 0 ? 0u - (uint32_t)value : (uint32_t)value;
+    uint8_t count = 0;
+    do {
+        digits[count++] = (char)('0' + rest % 10u);
+        rest /= 10u;
+    } while (rest || count <= decimals);
+    size_t used = 0;
+    if (value < 0) out[used++] = '-';
+    while (count) {
+        if (count == decimals) out[used++] = '.';
+        out[used++] = digits[--count];
+    }
+    return used;
+}
+
+static void show_text(lv_obj_t *label, const binding_t *b, int32_t value)
+{
+    char text[STUDIO_BIND_BUFFER];
+    size_t used = strlen(b->prefix);
+    memcpy(text, b->prefix, used);
+#ifdef STUDIO_DATA_TEXT_BYTES
+    if (studio_points[b->data].type == DATA_TEXT) {
+        if (!studio_data_text(b->data, text + used)) return;
+        used += strlen(text + used);
+    } else
+#endif
+        used += format_number(text + used, value, b->decimals);
+    strcpy(text + used, b->suffix);
     lv_label_set_text(label, text);
 }
 #endif
 
-void studio_refresh(studio_operation_t change)
+#ifdef STUDIO_HAS_VALUE_BINDING
+/* While the user holds a control, the value that arrives is kept for the
+   moment it is let go: the knob does not jump away under the finger. */
+static void write_value(lv_obj_t *obj, const widget_t *w, int32_t value)
 {
-    const page_t *page = studio_pages[studio_top()->page];
-    for (uint16_t i = 0; i < page->count; ++i) {
-        const widget_t *w = &page->widgets[i];
-        bool visible = (w->signal == ALARM_SIGNAL && change == STUDIO_ALARM) ||
-                       (w->signal == DOOR_SIGNAL && change == STUDIO_DOOR) ||
-                       (w->signal && change == STUDIO_BACK);
-        bool text = (change == STUDIO_TEMPERATURE || change == STUDIO_BACK) &&
-                    (w->flags & TEMPERATURE) && studio_ctx.has_temperature;
-        if (!visible && !text) continue;
-#ifdef STUDIO_HAS_VIDEO
-        if ((w->flags & IMAGE_ASSET) && w->intent_id) {
-            lv_obj_t *video = studio_video_object(w);
-            if (video) studio_visibility(video, w);
-            continue;
-        }
-#endif
-        lv_obj_t *obj = lv_obj_get_child(studio_top()->root, i);
-        if (visible) studio_visibility(obj, w);
-#ifdef STUDIO_HAS_TEXT
-        if (text) studio_show_temperature(lv_obj_get_child(obj, 0));
-#endif
+    if (lv_obj_has_state(obj, LV_STATE_PRESSED)) {
+        lv_obj_add_flag(obj, STUDIO_VALUE_WAITS);
+        return;
     }
+    studio_ctx.applying = true;
+    studio_widget_value(obj, w, value);
+    studio_ctx.applying = false;
 }
 
-studio_status_t studio_dispatch(message_t m)
+static const binding_t *value_binding(lv_obj_t *obj, const widget_t *w)
 {
-    if (m.origin && m.origin != studio_ctx.presentation) return STUDIO_STALE;
-    if (m.intent)
-        return studio_ctx.port.on_confirm && studio_ctx.port.on_confirm(studio_ctx.port.context, studio_pages[studio_top()->page]->id,
-                 m.intent->intent_id) ? STUDIO_OK : STUDIO_EVENT_REJECTED;
-    switch (m.op) {
-        case STUDIO_TEMPERATURE:
-            if (studio_ctx.has_temperature && studio_ctx.temperature == m.value) return STUDIO_OK;
-            studio_ctx.temperature = m.value;
-            studio_ctx.has_temperature = true;
-            break;
-        case STUDIO_ALARM:
-            if (studio_ctx.has_alarm && studio_ctx.alarm == m.value) return STUDIO_OK;
-            studio_ctx.alarm = m.value != 0;
-            studio_ctx.has_alarm = true;
-            break;
-        case STUDIO_DOOR:
-            if (studio_ctx.has_door && studio_ctx.door == m.value) return STUDIO_OK;
-            studio_ctx.door = m.value != 0;
-            studio_ctx.has_door = true;
-            break;
-        case STUDIO_PUSH:
-        case STUDIO_REPLACE:
-        case STUDIO_BACK:
-        case STUDIO_ROOT:
-        default: return studio_navigate(m.op, (uint16_t)m.value);
+    lv_obj_t *root = lv_obj_get_parent(obj);
+    for (uint16_t i = 0; i < studio_ctx.depth; ++i) {
+        if (studio_ctx.stack[i].root != root) continue;
+        const page_t *page = studio_pages[studio_ctx.stack[i].page];
+        for (uint16_t j = 0; j < page->binding_count; ++j) {
+            const binding_t *b = &page->bindings[j];
+            if (b->property == BIND_VALUE && &page->widgets[b->widget] == w) return b;
+        }
     }
-    studio_refresh(m.op);
-    return STUDIO_OK;
+    return NULL;
+}
+
+void studio_bind_touched(lv_obj_t *obj, const widget_t *w)
+{
+    const binding_t *b = value_binding(obj, w);
+    if (b) studio_data_touched(b->data);
+}
+
+void studio_bind_released(lv_obj_t *obj, const widget_t *w)
+{
+    if (!lv_obj_has_flag(obj, STUDIO_VALUE_WAITS)) return;
+    lv_obj_clear_flag(obj, STUDIO_VALUE_WAITS);
+    const binding_t *b = value_binding(obj, w);
+    int32_t value;
+    if (b && studio_data_get(b->data, &value)) write_value(obj, w, value);
+}
+#endif
+
+void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask)
+{
+    for (uint16_t i = 0; i < page->binding_count; ++i) {
+        const binding_t *b = &page->bindings[i];
+        if (mask && !(mask[b->data >> 3] & (1u << (b->data & 7u)))) continue;
+        const widget_t *w = &page->widgets[b->widget];
+        lv_obj_t *obj = lv_obj_get_child(root, b->widget);
+#ifdef STUDIO_HAS_VIDEO
+        /* The video of the page on top is found by its own record. A page
+           that is being built is not on the stack yet. */
+        if ((w->flags & IMAGE_ASSET) && w->intent_id && studio_ctx.depth && studio_top()->root == root)
+            obj = studio_video_object(w);
+#endif
+        if (!obj) continue;
+        int32_t value = 0;
+        if (studio_points[b->data].type != DATA_TEXT && !studio_data_get(b->data, &value)) continue;
+        switch (b->property) {
+            case BIND_VISIBLE: studio_show(obj, w, value != 0); break;
+#ifdef STUDIO_BIND_BUFFER
+            case BIND_TEXT: show_text(lv_obj_get_child(obj, 0), b, value); break;
+#endif
+#ifdef STUDIO_HAS_VALUE_BINDING
+            case BIND_VALUE: write_value(obj, w, value); break;
+#endif
+            default: break;
+        }
+    }
 }

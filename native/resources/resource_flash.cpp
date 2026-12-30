@@ -14,7 +14,9 @@ namespace studio {
 namespace {
 // ABI model for the C declarations in studio_layout.h.in and glyphs.h.in.
 // 32-bit pointers, 4-byte struct alignment, no packing pragmas.
-constexpr int pageBytes = 16 + 4; // page descriptor and registry pointer
+constexpr int pageBytes = 20 + 4;  // page descriptor and registry pointer
+constexpr int bindingBytes = 16;   // one bound property
+constexpr int dataPointBytes = 12; // one row of the data point table
 constexpr int basicWidgetBytes = 36, extendedWidgetBytes = 44;
 constexpr int glyphBytes = 20, glyphSetBytes = 12;
 constexpr int maxCachedImages = 4096, maxCachedGlyphs = 16384;
@@ -23,12 +25,24 @@ constexpr qint64 maxCachedPixels = 192LL * 1024 * 1024;
 struct Features {
     bool v8 = false, image = false, sequence = false, video = false;
     bool button = false, labels = false, compact = false;
+    // Bound text, bound control values, and events of buttons and controls.
+    bool boundText = false, values = false, buttonEvents = false, controlEvents = false;
+    int points = 3;
     QSet<QString> controls;
 
     // Approximate .text deltas measured with MinGW GCC -O0 on the native
     // sequence, video, controls and album fixtures. No LVGL/board library.
     qint64 codeBytes(int fonts) const {
-        qint64 bytes = v8 ? 4160 : 4240;
+        // The data center and the bindings are part of every project.
+        qint64 bytes = (v8 ? 4800 : 4880) + dataPointBytes * points;
+        if (boundText)
+            bytes += 464;
+        if (values)
+            bytes += 1568;
+        if (controlEvents)
+            bytes += values ? 912 : 1168;
+        if (buttonEvents)
+            bytes += 216;
         if (image)
             bytes += v8 ? 1136 : 928;
         if (sequence)
@@ -146,8 +160,10 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
         return failed;
     };
     const auto pages = scene["pages"].toArray();
+    const auto points = dataPoints(scene);
     Features features;
     features.v8 = scene["lvgl"] == "8.4.0";
+    features.points = int(points.size());
     features.compact = firmware::compactImages(scene);
     for (const auto page : pages) {
         for (const auto value : page.toObject()["widgets"].toArray()) {
@@ -205,6 +221,23 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                 item.bytes += literalBytes(w["text"].toString());
             if (w["action"] == "confirm")
                 item.bytes += literalBytes(name);
+            // One binding row per bound property, and the text around a value.
+            if (!w["visibleSignal"].toString().isEmpty())
+                item.bytes += bindingBytes;
+            if (const auto *point = findData(points, w["textSignal"].toString())) {
+                auto format = w["textFormat"].toString();
+                if (format.isEmpty())
+                    format = defaultTextFormat(point->id);
+                const auto at = format.indexOf("{}");
+                item.bytes += bindingBytes + literalBytes(format.left(at)) + literalBytes(format.mid(at + 2));
+                features.boundText = true;
+            }
+            if (!w["valueSignal"].toString().isEmpty()) {
+                item.bytes += bindingBytes;
+                features.values = true;
+            }
+            if (!w["event"].toString().isEmpty())
+                (type == "button" ? features.buttonEvents : features.controlEvents) = true;
             if (!video.isEmpty())
                 item.bytes += literalBytes(video);
             report.metadata += item.bytes;
@@ -245,10 +278,10 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                 usage.append({pi, wi, width, height, picture});
             } else {
                 if (!features.controls.contains(type) &&
-                    (!w["text"].toString().isEmpty() || w["textSignal"] == "temperature"))
+                    (!w["text"].toString().isEmpty() || !w["textSignal"].toString().isEmpty()))
                     features.labels = true;
                 CharacterSets required;
-                firmware::collectGlyphs(w, widgets, required);
+                firmware::collectGlyphs(w, widgets, points, required);
                 qint64 cost = 0;
                 for (auto group = required.cbegin(); group != required.cend(); ++group) {
                     const int size = group.key();

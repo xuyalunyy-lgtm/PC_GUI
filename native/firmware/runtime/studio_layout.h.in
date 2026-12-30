@@ -10,8 +10,11 @@
 #endif
 
 enum { NO_ACTION, PUSH_PAGE, GO_BACK, CONFIRM };
-enum { NO_SIGNAL, ALARM_SIGNAL, DOOR_SIGNAL };
-enum { BUTTON = 1, INITIAL_HIDDEN = 2, TEMPERATURE = 4, IMAGE_ASSET = 8, IMAGE_RGB565 = 16 };
+/* BOUND_TEXT: the label exists even when the designed text is empty.
+   BOUND_VALUE: a data point writes the value of this control. */
+enum { BUTTON = 1, INITIAL_HIDDEN = 2, BOUND_TEXT = 4, IMAGE_ASSET = 8, IMAGE_RGB565 = 16, BOUND_VALUE = 32 };
+/* What a data point drives on a widget. */
+enum { BIND_VISIBLE, BIND_TEXT, BIND_VALUE };
 
 typedef struct {
     const void *data; /* UTF-8 text or immutable native image pixels */
@@ -27,13 +30,23 @@ typedef struct {
     int16_t value, minimum, maximum;
     uint8_t kind;
 #endif
-    uint8_t flags, signal, action;
+    /* event: 0, or 1 + the studio_event_id_t reported when the user operates it. */
+    uint8_t flags, event, action;
 } widget_t;
+/* One row per bound property. The rows of a page are in widget order. */
+typedef struct {
+    const char *prefix, *suffix; /* BIND_TEXT: the text around the value */
+    uint16_t widget; /* index in the page */
+    uint8_t data; /* studio_data_t */
+    uint8_t property;
+    uint8_t decimals; /* BIND_TEXT of a number: digits after the point */
+} binding_t;
 typedef struct {
     const char *id;
     const widget_t *widgets;
+    const binding_t *bindings;
     uint32_t bg;
-    uint16_t count;
+    uint16_t count, binding_count;
 } page_t;
 
 #endif

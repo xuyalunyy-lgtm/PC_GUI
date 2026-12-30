@@ -5,6 +5,7 @@
         <file alias="runtime/studio_internal.h.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_internal.h.in</file>
         <file alias="runtime/studio_runtime.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_runtime.c.in</file>
         <file alias="runtime/studio_message.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_message.c.in</file>
+        <file alias="runtime/studio_data.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_data.c.in</file>
         <file alias="runtime/studio_events.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_events.c.in</file>
         <file alias="runtime/studio_page_stack.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_page_stack.c.in</file>
         <file alias="runtime/studio_bindings.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_bindings.c.in</file>

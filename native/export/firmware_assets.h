@@ -1,6 +1,7 @@
 #pragma once
 
 #include "font_export.h"
+#include "scene.h"
 #include <QJsonArray>
 #include <QJsonObject>
 
@@ -13,5 +14,7 @@ struct PackedImage {
     bool rgb565 = false;
 };
 PackedImage packImage(const QJsonObject &widget, bool v8, bool allowCompact);
-void collectGlyphs(const QJsonObject &widget, const QJsonArray &siblings, CharacterSets &sets);
+// points: the data points of the project, for the text a bound label may show.
+void collectGlyphs(const QJsonObject &widget, const QJsonArray &siblings, const QList<DataPoint> &points,
+                   CharacterSets &sets);
 } // namespace studio::firmware

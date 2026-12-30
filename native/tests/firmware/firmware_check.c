@@ -290,10 +290,18 @@ int main(void) {
     for (int i = 1; i < STUDIO_STACK_CAPACITY; ++i)
         apply(STUDIO_PUSH, 0);
     assert(studio_post(STUDIO_PUSH, 0) == STUDIO_OK && studio_process() == STUDIO_STACK_FULL);
+    /* Data never fills the queue: only the latest value of each is kept. */
+    for (int i = 0; i < 4 * STUDIO_QUEUE_CAPACITY; ++i)
+        assert(studio_post(STUDIO_DOOR, i & 1) == STUDIO_OK &&
+               studio_data_set(STUDIO_DATA_TEMPERATURE, i) == STUDIO_OK);
+    assert(studio_post(STUDIO_ALARM, 1) == STUDIO_OK);
+    /* Page requests still wait in order, and a full queue is reported. */
     for (int i = 0; i < STUDIO_QUEUE_CAPACITY; ++i)
-        assert(studio_post(STUDIO_DOOR, 1) == STUDIO_OK);
-    assert(studio_post(STUDIO_ALARM, 1) == STUDIO_QUEUE_FULL);
+        assert(studio_post(STUDIO_REPLACE, 0) == STUDIO_OK);
+    assert(studio_post(STUDIO_ROOT, 0) == STUDIO_QUEUE_FULL);
+    assert(studio_data_set(STUDIO_DATA_DOOR, 1) == STUDIO_OK);
     assert(studio_process() == STUDIO_OK && !locked && wakeups > 0);
+    assert(studio_stack_size() == STUDIO_STACK_CAPACITY);
     assert(studio_stop() == STUDIO_OK && !child_count(host));
     assert(studio_post(STUDIO_DOOR, 0) == STUDIO_INVALID);
     assert(studio_start(host, NULL) == STUDIO_OK);

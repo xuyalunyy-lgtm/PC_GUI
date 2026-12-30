@@ -53,7 +53,7 @@ studio_module(studio_ui ui
   ui/appearance.cpp ui/resource_panel.cpp ui/canvas.cpp toolchain/simulator.cpp
   ui/window/window.cpp ui/window/window_library.cpp ui/window/window_edit.cpp
   ui/window/window_files.cpp ui/window/window_inspector.cpp ui/window/window_navigation.cpp
-  ui/window/window_toolbar.cpp)
+  ui/window/window_toolbar.cpp ui/window/window_data.cpp)
 target_include_directories(studio_ui PUBLIC ui/window)
 target_link_libraries(studio_ui PUBLIC Qt6::Widgets studio_toolchain studio_resources studio_logging)
 qt_add_resources(studio_ui "studio_icons" PREFIX "/" BASE "ui" FILES ui/check.xpm ui/up.xpm ui/down.xpm)

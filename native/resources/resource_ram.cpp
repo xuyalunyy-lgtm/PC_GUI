@@ -1,4 +1,5 @@
 #include "resource_estimate.h"
+#include "../model/scene.h"
 
 #include <QHash>
 #include <QJsonArray>
@@ -16,6 +17,7 @@ struct Profile {
     bool v8, compact;
     RamSettings::Video input;
     bool ahead = false; // animations keep a second frame for the reader task
+    QList<DataPoint> points = {};
     int bytes(int lv8, int lv9) const { return v8 ? lv8 : lv9; }
 
     qint64 lvglStatic(const QSet<QString> &types) const {
@@ -86,8 +88,10 @@ struct Profile {
         }
         if (type == "label" || type == "box" || type == "button") {
             const bool button = type == "button";
-            const bool event = button && !w["action"].toString().isEmpty();
-            const bool bound = w["textSignal"] == "temperature";
+            const bool event =
+                button && (!w["action"].toString().isEmpty() || !w["event"].toString().isEmpty());
+            const auto *point = findData(points, w["textSignal"].toString());
+            const bool bound = point != nullptr;
             const bool label = bound || !text.isEmpty();
             qint64 size = button ? bytes(156, 168) : bytes(136, 132);
             if (label)
@@ -96,12 +100,21 @@ struct Profile {
             // own either an event list or a child label.
             if (event)
                 size += label ? bytes(16, 32) : bytes(60, 92);
-            if (bound)
-                size += 20;
+            if (bound) {
+                // Once the data arrives the label owns a copy of its text.
+                // Count the longest one: "-2147483648" or the whole text.
+                auto format = w["textFormat"].toString();
+                if (format.isEmpty())
+                    format = defaultTextFormat(point->id);
+                const qint64 longest =
+                    format.toUtf8().size() - 2 +
+                    (point->type == "text" ? point->length : 11 + (w["textDecimals"].toInt() ? 1 : 0));
+                size += ((longest + 4) & ~qint64(3)) + 4;
+            }
             return {size, 0,
-                    bound   ? "含温度标签及动态文本"
-                    : label ? "含子标签，静态文本存于 Flash"
-                            : "对象及局部样式"};
+                    !bound                       ? label ? "含子标签，静态文本存于 Flash" : "对象及局部样式"
+                    : point->id == "temperature" ? "含温度标签及动态文本"
+                                                 : "含数据绑定标签及动态文本"};
         }
 
         // Only controls copying text need additional storage. Do not decode
@@ -175,6 +188,17 @@ struct Profile {
             else
                 return {bytes(136, 132), 0, "按基础对象估算"};
             detail = QString("含 %1 项及其子控件").arg(rows);
+        }
+        // One listener for the event and the bound value. A control that
+        // had no event list yet also gets the block that holds it.
+        const bool driven = !w["valueSignal"].toString().isEmpty();
+        if (driven || (!w["event"].toString().isEmpty() && reportsEvent(type))) {
+            const bool bare = type == "bar" || type == "led" || type == "checkbox" || type == "dropdown";
+            size += bare ? bytes(56, 76) : bytes(16, 24);
+            // LVGL 8 animates a switch that is set, for a moment.
+            if (driven && v8 && type == "switch")
+                size += 164;
+            detail += QString(detail.isEmpty() ? "" : "，") + "含事件监听";
         }
         return {size, 0, detail};
     }
@@ -346,7 +370,7 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     const bool ahead = scene["imageAccess"] == "readahead";
     const bool read = ahead || scene["imageAccess"] == "read";
     const Profile profile{v8, storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565",
-                          settings.video, ahead};
+                          settings.video, ahead, dataPoints(scene)};
     const int keep = qBound(0, scene["keepParents"].toInt(1), 16);
     const auto pages = scene["pages"].toArray();
     QHash<QString, int> indices;
@@ -358,7 +382,7 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
         routes.append(Route{page["name"].toString(id).simplified(), {}, false});
     }
     QSet<QString> types;
-    bool video = false;
+    bool video = false, events = false, controlEvents = false;
     result.pages.reserve(pages.size());
     for (const auto &value : pages) {
         RamPage page;
@@ -370,6 +394,10 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
             const auto w = entry.toObject();
             const auto type = w["type"].toString();
             types.insert(type);
+            if (!w["event"].toString().isEmpty()) {
+                events = true;
+                controlEvents |= type != "button";
+            }
             const bool canShow = !w["initialHidden"].toBool() || !w["visibleSignal"].toString().isEmpty();
             if (type == "button" && canShow) {
                 if (w["action"] == "back")
@@ -408,9 +436,18 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
         }
         result.pages.append(std::move(page));
     }
-    // studio_context_t: host + port, stack, FIFO, counters/status/samples.
-    // Video adds live_videos and a monotonic token serial (not per video).
-    result.staticBytes = 32 + 32 * 8 + 16 * 16 + 28 + (video ? 8 : 0);
+    // studio_context_t: host + port, stack, FIFO, counters and status, then
+    // the data center: one value and one state byte per data point, the
+    // text store, and three flags. Video adds live_videos and a monotonic
+    // token serial (not per video).
+    qint64 data = 4 * profile.points.size() + profile.points.size();
+    for (const auto &point : profile.points)
+        if (point.type == "text")
+            data += point.length + 1;
+    if (controlEvents && types.contains("spinbox"))
+        data = ((data + 3) & ~qint64(3)) + 8; // the last step of a number input
+    data = (data + 3 + 3) & ~qint64(3);
+    result.staticBytes = 32 + (events ? 4 : 0) + 32 * 8 + 16 * 16 + 16 + data + (video ? 8 : 0);
     result.lvglStatic = profile.lvglStatic(types);
     result.resident = result.lvglStatic + profile.bytes(3448, 6068); // initial LVGL heap, incl. TLSF
     QList<int> live;

@@ -14,6 +14,9 @@
 #include <QDir>
 #include <QDockWidget>
 #include <QDialog>
+#include <QDialogButtonBox>
+#include <QStatusBar>
+#include <functional>
 #include <QFile>
 #include <QMessageBox>
 #include <QTimer>
@@ -383,6 +386,182 @@ private slots:
         QVERIFY(system->isChecked());
         QCOMPARE(doc.project(), original);
         QVERIFY(!doc.dirty());
+    }
+    void dataPointsAndBindings() {
+        Window window;
+        window.show();
+        auto &doc = window.doc;
+        auto manage = window.findChild<QPushButton *>("manageData");
+        auto values = window.findChild<QTableWidget *>("dataValues");
+        auto text = window.findChild<QComboBox *>("textSignal");
+        auto format = window.findChild<QLineEdit *>("textFormat");
+        auto decimals = window.findChild<QSpinBox *>("textDecimals");
+        auto source = window.findChild<QComboBox *>("valueSignal");
+        auto event = window.findChild<QLineEdit *>("event");
+        auto shown = window.findChild<QComboBox *>("visibleSignal");
+        QVERIFY(manage && values && text && format && decimals && source && event && shown);
+        QVERIFY(values->isHidden() && values->rowCount() == 0);
+        QCOMPARE(text->count(), 2);
+
+        // The dialog is modal: drive it from its own event loop.
+        QString problem;
+        bool accepted = false;
+        auto dialogDo = [&](std::function<void(QTableWidget *, QPushButton *, QPushButton *)> act) {
+            bool reached = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto dialog = window.findChild<QDialog *>("dataPoints");
+                QVERIFY(dialog);
+                auto table = dialog->findChild<QTableWidget *>("dataTable");
+                auto add = dialog->findChild<QPushButton *>("addData");
+                auto remove = dialog->findChild<QPushButton *>("removeData");
+                auto buttons = dialog->findChild<QDialogButtonBox *>();
+                auto label = dialog->findChild<QLabel *>("dataProblem");
+                if (table && add && remove && buttons && label) {
+                    act(table, add, remove);
+                    table->setCurrentCell(-1, -1); // commits an open editor
+                    buttons->button(QDialogButtonBox::Ok)->click();
+                    accepted = dialog->result() == QDialog::Accepted;
+                    problem = label->isHidden() ? QString() : label->text();
+                    reached = true;
+                }
+                if (dialog->isVisible())
+                    dialog->reject();
+            });
+            manage->click();
+            return reached;
+        };
+        auto kind = [](QTableWidget *table, int row, const char *type) {
+            auto combo = qobject_cast<QComboBox *>(table->cellWidget(row, 2));
+            combo->setCurrentIndex(combo->findData(type));
+            emit combo->activated(combo->currentIndex());
+        };
+        QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *add, QPushButton *) {
+            QCOMPARE(table->rowCount(), 0);
+            add->click();
+            add->click();
+            add->click();
+            QCOMPARE(table->item(2, 0)->text(), QString("data3"));
+            table->item(0, 0)->setText("speed");
+            table->item(0, 1)->setText("车速");
+            table->item(0, 4)->setText("3000");
+            table->item(1, 0)->setText("title");
+            kind(table, 1, "text");
+            QCOMPARE(table->item(1, 5)->text(), QString("31"));
+            QVERIFY(!(table->item(1, 3)->flags() & Qt::ItemIsEnabled));
+            table->item(1, 5)->setText("12");
+            table->item(1, 6)->setText("厨房客厅");
+            table->item(2, 0)->setText("ready");
+            kind(table, 2, "bool");
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        const QJsonArray expected{
+            QJsonObject{{"id", "speed"}, {"type", "int"}, {"name", "车速"}, {"min", 0}, {"max", 3000}},
+            QJsonObject{{"id", "title"}, {"type", "text"}, {"length", 12}, {"chars", "厨房客厅"}},
+            QJsonObject{{"id", "ready"}, {"type", "bool"}}};
+        QCOMPARE(doc.project()["data"].toArray(), expected);
+        // Each binding offers the data points of a type it can use.
+        QVERIFY(text->findData("speed") >= 0 && text->findData("title") >= 0 && text->findData("ready") < 0);
+        QVERIFY(source->findData("speed") >= 0 && source->findData("ready") >= 0 &&
+                source->findData("title") < 0);
+        QVERIFY(shown->findData("ready") >= 0 && shown->findData("title") < 0);
+        QCOMPARE(text->itemText(text->findData("speed")), QString("车速（speed）"));
+        QCOMPARE(values->rowCount(), 3);
+        QVERIFY(!values->isHidden());
+
+        QVERIFY(doc.select("reading"));
+        text->setCurrentIndex(text->findData("speed"));
+        emit text->activated(text->currentIndex());
+        format->setText("{} km/h");
+        emit format->editingFinished();
+        decimals->setValue(1);
+        auto reading = doc.selectedWidget();
+        QCOMPARE(reading["textSignal"].toString(), QString("speed"));
+        QCOMPARE(reading["textFormat"].toString(), QString("{} km/h"));
+        QCOMPARE(reading["textDecimals"].toInt(), 1);
+        format->setText("km/h"); // refused, and the field returns to the project
+        emit format->editingFinished();
+        QCOMPARE(format->text(), QString("{} km/h"));
+        QVERIFY(doc.select("navigate"));
+        event->setText("open_detail");
+        emit event->editingFinished();
+        QCOMPARE(doc.selectedWidget()["event"].toString(), QString("open_detail"));
+        event->setText("Open Detail");
+        emit event->editingFinished();
+        QCOMPARE(event->text(), QString("open_detail"));
+        QVERIFY(doc.addWidget("slider"));
+        source->setCurrentIndex(source->findData("speed"));
+        emit source->activated(source->currentIndex());
+        QCOMPARE(doc.selectedWidget()["valueSignal"].toString(), QString("speed"));
+        const auto slider = doc.selection();
+
+        // A data point in use stays: the dialog reports it and keeps the table.
+        const auto bound = doc.project();
+        QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *, QPushButton *remove) {
+            QCOMPARE(table->rowCount(), 3);
+            QCOMPARE(table->item(0, 4)->text(), QString("3000"));
+            table->setCurrentCell(0, 0);
+            remove->click();
+        }));
+        QVERIFY(!accepted && !problem.isEmpty());
+        QCOMPARE(doc.project(), bound);
+        QVERIFY(dialogDo(
+            [&](QTableWidget *table, QPushButton *, QPushButton *) { table->item(0, 4)->setText("many"); }));
+        QVERIFY2(!accepted && problem.contains("最大值"), qPrintable(problem));
+        QVERIFY(dialogDo(
+            [&](QTableWidget *table, QPushButton *, QPushButton *) { table->item(2, 0)->setText("alarm"); }));
+        QVERIFY(!accepted && !problem.isEmpty());
+        QCOMPARE(doc.project(), bound);
+
+        // The simulated device writes the data points during a test run.
+        auto row = [&](const QString &id) {
+            for (int i = 0; i < values->rowCount(); ++i)
+                if (values->item(i, 1)->data(Qt::UserRole) == id)
+                    return values->item(i, 1);
+            return static_cast<QTableWidgetItem *>(nullptr);
+        };
+        auto drawn = [&](const QString &id, const char *key) -> QJsonValue {
+            for (const auto item : doc.renderList())
+                if (item.toObject()["id"] == id)
+                    return item.toObject().value(QLatin1String(key));
+            return {};
+        };
+        QVERIFY(row("speed") && row("title") && row("ready"));
+        QVERIFY(row("speed")->text().isEmpty());
+        doc.run();
+        QCOMPARE(drawn("reading", "text").toString(), QString("36 °C")); // nothing sent yet
+        row("speed")->setText("235");
+        QCOMPARE(doc.sample().custom["speed"].toInt(), 235);
+        QCOMPARE(drawn("reading", "text").toString(), QString("23.5 km/h"));
+        QCOMPARE(drawn(slider, "value").toInt(), 100);
+        row("speed")->setText("3001"); // out of range: refused and shown again as it was
+        QCOMPARE(row("speed")->text(), QString("235"));
+        QCOMPARE(doc.sample().custom["speed"].toInt(), 235);
+        QVERIFY(window.statusBar()->currentMessage().contains("0 至 3000"));
+        row("ready")->setText("2");
+        QVERIFY(row("ready")->text().isEmpty() && !doc.sample().custom.contains("ready"));
+        row("title")->setText("十三个字节的文本");
+        QVERIFY(!doc.sample().custom.contains("title"));
+        row("title")->setText("厨房");
+        QCOMPARE(doc.sample().custom["title"].toString(), QString("厨房"));
+        row("speed")->setText("");
+        QVERIFY(!doc.sample().custom.contains("speed"));
+        QCOMPARE(drawn("reading", "text").toString(), QString("36 °C"));
+        QStringList said;
+        connect(&doc, &Document::message, this, [&said](const QString &line) { said.append(line); });
+        doc.click("navigate");
+        QVERIFY2(said.contains("上报事件 STUDIO_EVENT_OPEN_DETAIL"), qPrintable(said.join('|')));
+        // A dialog does not open over a running simulation.
+        bool opened = false;
+        QTimer::singleShot(0, &window, [&] {
+            if (auto dialog = window.findChild<QDialog *>("dataPoints")) {
+                opened = true;
+                dialog->reject();
+            }
+        });
+        manage->click();
+        QTest::qWait(20);
+        QVERIFY(!opened);
+        doc.stop(false);
     }
     void transactions() {
         Document doc;

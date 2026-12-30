@@ -271,10 +271,43 @@ void Window::setupProperties() {
         });
     }
     category.clear();
-    auto textBinding = choices({{"设计文字", ""}, {"温度读数", "temperature"}});
+    auto textBinding = textSource = choices({{"设计文字", ""}, {"温度读数", "temperature"}});
     field("textSignal", "显示内容", textBinding);
+    textBinding->setToolTip("由数据点决定显示的文字。数据到达前显示设计文字");
     connect(textBinding, &QComboBox::activated, this, [this, textBinding] {
-        doc.changeWidget({{"textSignal", textBinding->currentData().toString()}});
+        if (!doc.changeWidget({{"textSignal", textBinding->currentData().toString()}}))
+            refreshSelection();
+    });
+    auto format = new QLineEdit;
+    format->setPlaceholderText("{} 表示数值，例如 {} km/h");
+    field("textFormat", "显示格式", format);
+    format->setToolTip("数值前后的固定文字，用 {} 标出数值的位置。留空时只显示数值");
+    connect(format, &QLineEdit::editingFinished, this, [this, format] {
+        if (!updating && !doc.changeWidget({{"textFormat", format->text()}}))
+            refreshSelection();
+    });
+    auto decimals = integer(0, 3);
+    field("textDecimals", "小数位数", decimals);
+    decimals->setToolTip("整数数据点按定点数显示。1 位小数时 235 显示为 23.5");
+    connect(decimals, &QSpinBox::valueChanged, this, [this](int digits) {
+        if (!updating && !doc.changeWidget({{"textDecimals", digits}}))
+            refreshSelection();
+    });
+    valueSource = choices({{"设计数值", ""}});
+    field("valueSignal", "数值来源", valueSource);
+    valueSource->setToolTip("由数据点写入控件的数值、开关状态或选中项。数据到达前保持设计值");
+    connect(valueSource, &QComboBox::activated, this, [this] {
+        if (!doc.changeWidget({{"valueSignal", valueSource->currentData().toString()}}))
+            refreshSelection();
+    });
+    auto event = new QLineEdit;
+    event->setPlaceholderText("例如 volume，留空不上报");
+    field("event", "操作事件", event);
+    event->setToolTip("用户操作该控件时上报给业务层的事件名，导出为 STUDIO_EVENT_<事件名>。"
+                      "小写字母开头，只含小写字母、数字和下划线");
+    connect(event, &QLineEdit::editingFinished, this, [this, event] {
+        if (!updating && !doc.changeWidget({{"event", event->text().trimmed()}}))
+            refreshSelection();
     });
     signal = sources();
     action = actionsList();
@@ -297,6 +330,10 @@ void Window::setupProperties() {
         }
     });
     textBinding->setProperty("tab", 1);
+    format->setProperty("tab", 1);
+    decimals->setProperty("tab", 1);
+    valueSource->setProperty("tab", 1);
+    event->setProperty("tab", 2);
     signal->setProperty("tab", 1);
     action->setProperty("tab", 2);
     noResults = new QLabel;
@@ -310,6 +347,10 @@ void Window::setupProperties() {
         scroll->verticalScrollBar()->setValue(0);
     });
     connect(favOnly, &QCheckBox::toggled, this, &Window::filter);
+    auto manage = button("管理数据点…", layout);
+    manage->setObjectName("manageData");
+    manage->setToolTip("定义业务层写给界面的数据点：标识、类型和取值范围");
+    connect(manage, &QPushButton::clicked, this, &Window::editDataPoints);
     advancedButton = button("展开事件与数据配置", layout);
     connect(advancedButton, &QPushButton::clicked, this, [this] {
         advanced->show();
