@@ -8,6 +8,7 @@
 #include <QImageReader>
 #include <QJsonArray>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <cstdio>
 #include <cstdlib>
 
@@ -110,6 +111,108 @@ int main(int argc, char **argv) {
               "Simulator pixel storage mismatch");
         check(!studio::exportSimulatorFirmware(project, output, &error),
               "Simulator replaced an existing build");
+        // A board that cannot address its image storage gets one binary file
+        // with the same packed pixels, and pages that hold offsets into it.
+        const auto loaded = QDir(app.arguments()[1] + "-read").filePath(version);
+        auto binary = [&](const QString &path) {
+            QFile f(path);
+            check(f.open(QIODevice::ReadOnly), f.errorString());
+            return f.readAll();
+        };
+        project["imageAccess"] = "mapped";
+        check(!studio::exportFirmware(project, loaded, &error), "Invalid access setting accepted");
+        project["imageAccess"] = "read";
+        check(studio::exportFirmware(project, loaded, &error), error);
+        const auto reading = fixtureBytes(loaded);
+        const auto assetFile = binary(loaded + "/firmware/assets/studio_assets.bin");
+        const auto assetHeader = binary(loaded + "/firmware/assets/studio_assets.h");
+        check(reading.contains("#define STUDIO_IMAGE_READ 1") && reading.count(".data = &studio_seq_") == 2 &&
+                  reading.count(".data = &studio_img_") == 1 && !reading.contains("uint64_t") &&
+                  !QDir(loaded + "/firmware/assets/images").exists() &&
+                  !QDir(loaded + "/firmware/assets/animations").exists(),
+              "Pixels of a reading project are still compiled in");
+        check(assetFile.size() == 16 + bytes.size() && assetFile.startsWith("LVSTUDIO") &&
+                  qFromLittleEndian<quint32>(assetFile.constData() + 8) == quint32(assetFile.size()) &&
+                  assetFile.mid(16) == bytes &&
+                  assetHeader.contains("#define STUDIO_ASSET_BYTES " + QByteArray::number(assetFile.size()) +
+                                       "u\n") &&
+                  reading.contains(" = 16u;") &&
+                  reading.contains(" = " + QByteArray::number(16 + offset) + "u;"),
+              "Asset file layout mismatch");
+        check(binary(loaded + "/firmware/port/studio_port.h").contains("(*read_asset)(") &&
+                  !binary(dir + "/firmware/port/studio_port.h").contains("asset") &&
+                  binary(loaded + "/firmware/port/studio_app_template.c")
+                      .contains(".read_asset = app_read_asset,") &&
+                  QString::fromUtf8(binary(loaded + "/更新清单.md"))
+                      .contains("## 放在 SD 卡或外部 Flash 的图片"),
+              "Missing read callback or its instructions");
+        // Reading ahead only adds the reader's entry points. The pixels and
+        // every page stay as they are.
+        const auto ahead = QDir(app.arguments()[1] + "-ahead").filePath(version);
+        project["imageAccess"] = "readahead";
+        check(studio::exportFirmware(project, ahead, &error), error);
+        const auto aheadCode = fixtureBytes(ahead);
+        const auto aheadStarter = binary(ahead + "/firmware/port/studio_app_template.c");
+        check(aheadCode.contains("#define STUDIO_FRAME_READAHEAD 1") &&
+                  !reading.contains("STUDIO_FRAME_READAHEAD 1") &&
+                  binary(ahead + "/firmware/assets/studio_assets.bin") == assetFile &&
+                  binary(ahead + "/firmware/port/studio_port.h").contains("(*asset_pending)(") &&
+                  !binary(loaded + "/firmware/port/studio_port.h").contains("asset_pending") &&
+                  binary(ahead + "/firmware/studio_ui.h").contains("bool studio_asset_service(void);") &&
+                  !binary(loaded + "/firmware/studio_ui.h").contains("studio_asset_service"),
+              "Missing or misplaced frame reader interface");
+        check(aheadStarter.contains("#define STUDIO_APP_ASSET_TASK 0\n") &&
+                  aheadStarter.contains(".asset_pending = app_asset_pending,") &&
+                  binary(ahead + "/firmware/port/studio_app_template.h")
+                      .contains("void studio_app_read_frames(void);") &&
+                  !binary(loaded + "/firmware/port/studio_app_template.c").contains("ASSET_TASK") &&
+                  !binary(loaded + "/firmware/port/studio_app_template.c").contains("@") &&
+                  !aheadStarter.contains("@") &&
+                  QString::fromUtf8(binary(ahead + "/更新清单.md")).contains("studio_app_read_frames"),
+              "Missing frame task in the integration starter");
+        // A project without an animation has nothing to read ahead.
+        {
+            QTemporaryDir plain;
+            check(plain.isValid(), plain.errorString());
+            auto stillOnly = project;
+            auto pages = stillOnly["pages"].toArray();
+            for (qsizetype p = 0; p < pages.size(); ++p) {
+                auto page = pages[p].toObject();
+                auto widgets = page["widgets"].toArray();
+                for (qsizetype i = 0; i < widgets.size(); ++i) {
+                    auto w = widgets[i].toObject();
+                    w.remove("frames");
+                    w.remove("frameMs");
+                    widgets[i] = w;
+                }
+                page["widgets"] = widgets;
+                pages[p] = page;
+            }
+            stillOnly["pages"] = pages;
+            check(studio::exportFirmware(stillOnly, plain.path(), &error), error);
+            check(fixtureBytes(plain.path()).contains("#define STUDIO_IMAGE_READ 1") &&
+                      !fixtureBytes(plain.path()).contains("STUDIO_FRAME_READAHEAD 1") &&
+                      !binary(plain.path() + "/firmware/port/studio_port.h").contains("asset_pending") &&
+                      !binary(plain.path() + "/firmware/studio_ui.h").contains("studio_asset_service"),
+                  "Frame reader in a project without animations");
+        }
+        project["imageAccess"] = "read";
+        // The simulator links the very same file.
+        QTemporaryDir second;
+        check(second.isValid(), second.errorString());
+        check(studio::exportSimulatorFirmware(project, second.filePath("output"), &error), error);
+        check(binary(second.filePath("output/firmware/studio_pixels.bin")) == assetFile &&
+                  fixtureBytes(second.filePath("output")).contains("#define STUDIO_IMAGE_READ 1"),
+              "Simulator does not read the delivered asset file");
+        // Going back to compiled-in pixels removes the binary file again.
+        const auto switched = second.filePath("switched");
+        check(studio::exportFirmware(project, switched, &error), error);
+        project.remove("imageAccess");
+        check(studio::exportFirmware(project, switched, &error), error);
+        check(!QFile::exists(switched + "/firmware/assets/studio_assets.bin") &&
+                  !QFile::exists(switched + "/firmware/assets/studio_assets.c") &&
+                  fixtureBytes(switched) == initial,
+              "Leftover asset file");
         auto bad = fast;
         bad.remove("frameMs");
         check(!generate({bad}), "Missing period accepted");

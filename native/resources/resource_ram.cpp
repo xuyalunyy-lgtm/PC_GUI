@@ -15,6 +15,7 @@ namespace {
 struct Profile {
     bool v8, compact;
     RamSettings::Video input;
+    bool ahead = false; // animations keep a second frame for the reader task
     int bytes(int lv8, int lv9) const { return v8 ? lv8 : lv9; }
 
     qint64 lvglStatic(const QSet<QString> &types) const {
@@ -40,7 +41,8 @@ struct Profile {
         return total;
     }
 
-    RamItem widget(const QJsonObject &w, const QString &type, bool canShow) const {
+    // loaded: pixel bytes this image keeps in RAM, 0 when it is drawn from Flash.
+    RamItem widget(const QJsonObject &w, const QString &type, bool canShow, qint64 loaded) const {
         const QString text = w["text"].toString();
         if (type == "image") {
             if (!w["videoId"].toString().isEmpty()) {
@@ -53,14 +55,34 @@ struct Profile {
                 const int storedBpp = convertible ? 2 : inputBpp;
                 const qint64 pixels = qint64(w["w"].toInt()) * w["h"].toInt();
                 if (!canShow)
-                    return {bytes(256, 316), 0, "始终隐藏，仅保留视频对象"};
-                return {bytes(256, 316), pixels * storedBpp,
+                    return {bytes(256, 316) + loaded, 0,
+                            loaded ? "始终隐藏，保留视频对象和读入的封面" : "始终隐藏，仅保留视频对象"};
+                // A frame that fits is stored where the poster was read to.
+                // The only cost a null buffer leaves is the decoder's input.
+                if (loaded && pixels * storedBpp <= loaded)
+                    return {bytes(256, 316) + loaded, 0,
+                            QString("封面读入 RAM，播放时帧写入封面的缓冲区，另计输入每像素 %1 字节")
+                                .arg(inputBpp),
+                            pixels * inputBpp};
+                const QString poster = loaded ? "封面读入 RAM，帧比封面大，" : QString();
+                return {
+                    bytes(256, 316) + loaded, pixels * storedBpp,
+                    poster +
                         QString("帧副本每像素 %1 字节，另计输入每像素 %2 字节").arg(storedBpp).arg(inputBpp),
-                        pixels * inputBpp};
+                    pixels * inputBpp};
             }
-            if (!w["frames"].toArray().isEmpty())
-                return {bytes(292, 356), 0, "序列帧共用描述符和定时器，像素从 Flash 读取"};
-            return {bytes(236, 296), 0, "仅图像对象和描述符"};
+            if (!w["frames"].toArray().isEmpty()) {
+                // The spare frame starts on a word boundary. Four more
+                // members of the descriptor and the reader's request are
+                // below the rounding of this estimate.
+                if (loaded && ahead)
+                    return {bytes(292, 356) + loaded + ((loaded + 3) & ~qint64(3)), 0,
+                            "RAM 中保留两帧：正在显示的一帧和后台预读的下一帧"};
+                return {bytes(292, 356) + loaded, 0,
+                        loaded ? "RAM 中保留一帧，换帧时从外部存储读取"
+                               : "序列帧共用描述符和定时器，像素从 Flash 读取"};
+            }
+            return {bytes(236, 296) + loaded, 0, loaded ? "整张读入 RAM，随页面释放" : "仅图像对象和描述符"};
         }
         if (type == "label" || type == "box" || type == "button") {
             const bool button = type == "button";
@@ -316,13 +338,15 @@ void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QLis
 } // namespace
 
 RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const RamSettings &settings,
-                      bool videoVisible) {
+                      bool videoVisible, const FlashReport *flash) {
     RamReport result;
     result.settings = settings;
     const bool v8 = scene["lvgl"] == "8.4.0";
     const auto storage = scene["imageStorage"];
+    const bool ahead = scene["imageAccess"] == "readahead";
+    const bool read = ahead || scene["imageAccess"] == "read";
     const Profile profile{v8, storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565",
-                          settings.video};
+                          settings.video, ahead};
     const int keep = qBound(0, scene["keepParents"].toInt(1), 16);
     const auto pages = scene["pages"].toArray();
     QHash<QString, int> indices;
@@ -358,11 +382,25 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
             }
             if (type == "image" && !w["videoId"].toString().isEmpty())
                 video = true;
-            auto item = profile.widget(w, type, canShow);
+            qint64 loaded = 0;
+            if (read && type == "image") {
+                // One frame: a still image, the poster of a video, or the
+                // frame of an animation that is on screen.
+                const int frames = 1 + int(w["frames"].toArray().size());
+                const auto p = result.pages.size(), i = page.widgets.size();
+                if (flash && p < flash->pages.size() && i < flash->pages.at(p).widgets.size())
+                    loaded = flash->pages.at(p).widgets.at(i).media / frames;
+                if (!loaded) {
+                    const bool packed = profile.compact && w["opacity"].toInt(255) == 255;
+                    loaded = qint64(w["w"].toInt()) * w["h"].toInt() * (packed ? 2 : profile.bytes(3, 4));
+                }
+                result.readImages = true;
+            }
+            auto item = profile.widget(w, type, canShow, loaded);
             page.objects += item.bytes; // hidden objects are built too
             // A page supports at most one video. Keep its input and stored
             // sizes together, including when the poster starts hidden.
-            if (item.video) {
+            if (item.video || item.input) {
                 page.video = item.video;
                 page.input = item.input;
             }
@@ -400,7 +438,14 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     result.note = "按 32 位、无主题的 LVGL 内置分配器校准估算，含默认 32 层页面栈和 16 条消息。"
                   "峰值考虑按钮跳转、返回和固件直接回首页，未覆盖自定义路由。";
     if (video)
-        result.note += "视频可见时按一帧副本估算，设备预算另计一帧独立输入。";
+        result.note += read ? "视频帧不大于封面时写入封面的缓冲区，否则按一帧副本估算，"
+                              "设备预算另计一帧独立输入。"
+                            : "视频可见时按一帧副本估算，设备预算另计一帧独立输入。";
+    if (result.readImages)
+        result.note += ahead ? "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、"
+                               "动图两帧（含后台预读的下一帧，按已提供读帧任务估算），随页面创建和释放。"
+                             : "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、动图一帧，"
+                               "随页面创建和释放。";
     result.note += "UI 不含显示缓冲、解码、任务栈、临时绘制与碎片。";
     return result;
 }

@@ -109,6 +109,47 @@ private slots:
         QCOMPARE(monitor.result().ram.device.input, 0);
         QCOMPARE(monitor.result().ram.devicePeak.total(), devicePeak);
     }
+    void imagesOutsideFirmware() {
+        Window window;
+        window.show();
+        auto scene = exampleProject();
+        auto pages = scene["pages"].toArray();
+        auto page = pages.first().toObject();
+        auto image = makeWidget("photo", "image", {0, 0, 10, 10});
+        image["pixels"] = QString::fromLatin1(QByteArray(400, char(255)).toBase64());
+        image["imageWidth"] = 10;
+        image["imageHeight"] = 10;
+        auto widgets = page["widgets"].toArray();
+        widgets.append(image);
+        page["widgets"] = widgets;
+        pages[0] = page;
+        scene["pages"] = pages;
+        scene["imageStorage"] = "rgb565";
+        QString why;
+        QVERIFY2(window.doc.load(scene, &why), qPrintable(why));
+        auto dock = window.findChild<ResourcePanel *>("resourceAnalysis");
+        QVERIFY(dock);
+        auto monitor = dock->findChild<ResourceMonitor *>();
+        auto flashLabel = dock->findChild<QLabel *>("estimatedFlash");
+        QVERIFY(monitor && flashLabel);
+        QTRY_VERIFY_WITH_TIMEOUT(!monitor->pending(), 10000);
+        const auto direct = monitor->result();
+        QCOMPARE(direct.flash.images, 200); // opaque, two bytes per pixel
+        QVERIFY(!direct.ram.readImages && !dock->statusButton()->text().contains("图片文件"));
+        const auto whole = flashLabel->text();
+        // Reading the image moves its pixels out of the firmware and into RAM.
+        QVERIFY(window.doc.changeProject({{"imageAccess", "read"}}));
+        QTRY_VERIFY_WITH_TIMEOUT(!monitor->pending() && monitor->result().ram.readImages, 10000);
+        const auto &read = monitor->result();
+        QCOMPARE(read.flash.total(), direct.flash.total());
+        QCOMPARE(read.ram.current - direct.ram.current, 200);
+        QVERIFY(dock->statusButton()->text().contains("图片文件 ≈ 200 B"));
+        QVERIFY(flashLabel->text() != whole && flashLabel->toolTip().contains("studio_assets.bin"));
+        window.doc.undo.undo();
+        QTRY_VERIFY_WITH_TIMEOUT(!monitor->pending() && !monitor->result().ram.readImages, 10000);
+        QVERIFY(!dock->statusButton()->text().contains("图片文件"));
+        QCOMPARE(flashLabel->text().section(' ', 0, 1), whole.section(' ', 0, 1));
+    }
     void deviceSettings() {
         {
             Window window;

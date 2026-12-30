@@ -1,7 +1,11 @@
 #ifndef STUDIO_WIDGET_IMAGE_H
 #define STUDIO_WIDGET_IMAGE_H
 /* One LVGL image descriptor per live object. Generated data is pre-packed
- * in flash. The desktop worker accepts straight RGBA and owns its copy. */
+ * in flash. The desktop worker accepts straight RGBA and owns its copy.
+ * With STUDIO_IMAGE_READ the pre-packed data is in storage that cannot be
+ * addressed: the source is the offset of the asset, and the object owns a
+ * copy of one frame that the port has read. With STUDIO_FRAME_READAHEAD an
+ * animation owns a second frame, which another task fills ahead of time. */
 #if LVGL_VERSION_MAJOR == 8
 typedef lv_img_dsc_t studio_image_t;
 #define STUDIO_IMAGE_ALLOC lv_mem_alloc
@@ -18,6 +22,13 @@ typedef lv_image_dsc_t studio_image_t;
 #define STUDIO_IMAGE_FREE lv_free
 #define STUDIO_IMAGE_DELETE lv_obj_delete
 #define STUDIO_IMAGE_BYTES 4
+#endif
+
+/* Distance between the two frames of an animation that reads ahead. */
+#define STUDIO_FRAME_STEP(bytes) (((bytes) + 3u) & ~3u)
+/* How soon an animation looks again while the reader task is behind. */
+#ifndef STUDIO_AHEAD_POLL_MS
+#define STUDIO_AHEAD_POLL_MS 10
 #endif
 
 static inline void studio_uncache_image(studio_image_t *img) {
@@ -64,14 +75,25 @@ static inline void studio_image_format(studio_image_t *img, bool rgb565) {
 #endif
 }
 
-static inline studio_image_t *studio_prepare_image(int w, int h, const uint8_t *pixels, uint16_t frame_count,
+static inline studio_image_t *studio_prepare_image(int w, int h, const void *source, uint16_t frame_count,
                                                    size_t header_size, bool rgb565) {
-    if (!pixels || w < 1 || h < 1 || w > 2047 || h > 2047)
+    if (!source || w < 1 || h < 1 || w > 2047 || h > 2047)
         return NULL;
     size_t size = header_size;
-#ifdef STUDIO_IMAGE_NATIVE
+#if defined(STUDIO_IMAGE_READ)
+    const uint32_t *offset = (const uint32_t *)source;
+    const uint32_t bytes = (uint32_t)w * (uint32_t)h * (rgb565 ? 2u : STUDIO_IMAGE_BYTES);
+    size += bytes;
+#ifdef STUDIO_FRAME_READAHEAD
+    if (frame_count > 1 && studio_ahead_enabled())
+        size += STUDIO_FRAME_STEP(bytes); /* the spare frame starts on a word */
+#else
+    (void)frame_count; /* later frames replace the first one in the same buffer */
+#endif
+#elif defined(STUDIO_IMAGE_NATIVE)
     (void)frame_count;
 #else
+    const uint8_t *pixels = (const uint8_t *)source;
     const uint32_t count = (uint32_t)w * h;
     size += count * STUDIO_IMAGE_BYTES * frame_count;
     rgb565 = false; /* the desktop preview always converts RGBA with alpha */
@@ -84,8 +106,15 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const uint8_t *
     img->header.w = (uint32_t)w & 0x7ffu;
     img->header.h = (uint32_t)h & 0x7ffu;
     studio_image_format(img, rgb565);
-#ifdef STUDIO_IMAGE_NATIVE
-    img->data = pixels;
+#if defined(STUDIO_IMAGE_READ)
+    uint8_t *dest = (uint8_t *)img + header_size;
+    img->data = dest;
+    if (!studio_read_asset(*offset, dest, bytes)) {
+        STUDIO_IMAGE_FREE(img);
+        return NULL;
+    }
+#elif defined(STUDIO_IMAGE_NATIVE)
+    img->data = (const uint8_t *)source;
 #else
     uint8_t *dest = (uint8_t *)img + header_size;
     img->data = dest;
@@ -134,8 +163,8 @@ static inline lv_obj_t *studio_show_image(lv_obj_t *parent, int x, int y, int w,
 }
 
 static inline lv_obj_t *studio_create_image_format(lv_obj_t *parent, int x, int y, int w, int h, int opacity,
-                                                   const uint8_t *pixels, bool rgb565) {
-    studio_image_t *img = studio_prepare_image(w, h, pixels, 1, sizeof(studio_image_t), rgb565);
+                                                   const void *source, bool rgb565) {
+    studio_image_t *img = studio_prepare_image(w, h, source, 1, sizeof(studio_image_t), rgb565);
     return studio_show_image(parent, x, y, w, h, opacity, img, studio_drop_image);
 }
 
@@ -148,16 +177,69 @@ static inline lv_obj_t *studio_create_image(lv_obj_t *parent, int x, int y, int 
 
 #if !defined(STUDIO_IMAGE_NATIVE) || defined(STUDIO_USE_SEQUENCE)
 /* The descriptor stays at a stable address for the object's entire lifetime.
- * Only its data pointer changes. Firmware never copies frame bytes to RAM. */
+ * Only its data pointer changes. Firmware never copies frame bytes to RAM,
+ * unless STUDIO_IMAGE_READ is set: then the data pointer is stable too, and
+ * each frame is read into that one buffer when its time comes. An animation
+ * that reads ahead has two buffers. The reader task fills the spare one
+ * while the other is on screen, and the tick only exchanges the pointers. */
 typedef struct {
     studio_image_t image;
+#ifdef STUDIO_IMAGE_READ
+    uint32_t first; /* offset of frame 0 */
+    uint16_t shown; /* frame in the buffer */
+#ifdef STUDIO_FRAME_READAHEAD
+    uint8_t *spare;   /* NULL: frames are read in the tick */
+    uint16_t loading; /* frame the spare buffer was asked for */
+    uint16_t asked;   /* frame that was due at that moment */
+    uint8_t ahead;    /* STUDIO_AHEAD_*, see studio_ahead_state */
+#endif
+#else
     const uint8_t *first;
+#endif
     lv_obj_t *object;
     lv_timer_t *timer;
     uint32_t epoch;
     uint16_t count;
     uint16_t interval;
 } studio_sequence_t;
+
+#ifdef STUDIO_FRAME_READAHEAD
+/* Asks for the frame after the one that is due. It has one interval to
+ * arrive. False while the reader task is busy with another animation. */
+static bool studio_sequence_ask(studio_sequence_t *seq, uint16_t due) {
+    seq->loading = (uint16_t)((due + 1u) % seq->count);
+    seq->asked = due;
+    seq->ahead = STUDIO_AHEAD_NONE;
+    return studio_ahead_post(&seq->ahead, seq->first + seq->loading * seq->image.data_size, seq->spare,
+                             seq->image.data_size);
+}
+
+/* The UI thread never waits for storage here. A frame that is ready is shown
+ * once the frame it was asked at is over: on time if the storage keeps up,
+ * late otherwise, and then the animation skips the frames it has missed. */
+static void studio_sequence_ahead(studio_sequence_t *seq, lv_timer_t *timer, uint32_t position) {
+    const uint16_t due = (uint16_t)(position / seq->interval);
+    uint8_t state = studio_ahead_state(&seq->ahead);
+    if (state == STUDIO_AHEAD_READY && due != seq->asked) {
+        studio_uncache_image(&seq->image);
+        uint8_t *const old = (uint8_t *)(uintptr_t)seq->image.data;
+        seq->image.data = seq->spare;
+        seq->spare = old;
+        seq->shown = seq->loading;
+        lv_obj_invalidate(seq->object);
+        state = STUDIO_AHEAD_NONE;
+    } else if (state == STUDIO_AHEAD_FAILED) {
+        state = STUDIO_AHEAD_NONE; /* ask again, for the frame that is next now */
+    }
+    bool waiting = state == STUDIO_AHEAD_ASKED && due != seq->asked; /* behind with this frame */
+    if (state == STUDIO_AHEAD_NONE)
+        waiting = !studio_sequence_ask(seq, due);
+    if (waiting) {
+        const uint32_t left = seq->interval - position % seq->interval;
+        lv_timer_set_period(timer, left < STUDIO_AHEAD_POLL_MS ? left : STUDIO_AHEAD_POLL_MS);
+    }
+}
+#endif
 
 static void studio_sequence_tick(lv_timer_t *timer) {
 #if LVGL_VERSION_MAJOR == 8
@@ -172,11 +254,27 @@ static void studio_sequence_tick(lv_timer_t *timer) {
     const uint32_t position = elapsed % cycle;
     seq->epoch += elapsed - position;
     lv_timer_set_period(timer, seq->interval - position % seq->interval);
+#ifdef STUDIO_IMAGE_READ
+#ifdef STUDIO_FRAME_READAHEAD
+    if (seq->spare) {
+        studio_sequence_ahead(seq, timer, position);
+        return;
+    }
+#endif
+    const uint16_t index = (uint16_t)(position / seq->interval);
+    if (index == seq->shown)
+        return;
+    studio_uncache_image(&seq->image);
+    /* After a failed read the next tick asks for the frame that is due then. */
+    if (studio_read_asset(seq->first + index * seq->image.data_size, seq + 1, seq->image.data_size))
+        seq->shown = index;
+#else
     const uint8_t *frame = seq->first + (position / seq->interval) * seq->image.data_size;
     if (frame == seq->image.data)
         return;
     studio_uncache_image(&seq->image);
     seq->image.data = frame;
+#endif
     lv_obj_invalidate(seq->object);
 }
 
@@ -189,20 +287,30 @@ static void studio_drop_sequence(lv_event_t *event) {
         lv_timer_delete(seq->timer);
 #endif
     }
+#ifdef STUDIO_FRAME_READAHEAD
+    if (seq->spare && !studio_ahead_release(&seq->ahead, seq)) {
+        studio_uncache_image(&seq->image);
+        return; /* the reader task is writing to the block */
+    }
+#endif
     studio_drop_image(event);
 }
 
 static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, int y, int w, int h,
-                                                      int opacity, const uint8_t *pixels,
-                                                      uint16_t frame_count, uint16_t frame_ms, bool rgb565) {
+                                                      int opacity, const void *source, uint16_t frame_count,
+                                                      uint16_t frame_ms, bool rgb565) {
     if (frame_count < 2 || frame_count > 32 || frame_ms < 20 || frame_ms > 5000)
         return NULL;
-    studio_image_t *img = studio_prepare_image(w, h, pixels, frame_count, sizeof(studio_sequence_t), rgb565);
+    studio_image_t *img = studio_prepare_image(w, h, source, frame_count, sizeof(studio_sequence_t), rgb565);
     lv_obj_t *obj = studio_show_image(parent, x, y, w, h, opacity, img, studio_drop_sequence);
     if (!obj)
         return NULL;
     studio_sequence_t *seq = (studio_sequence_t *)img;
+#ifdef STUDIO_IMAGE_READ
+    seq->first = *(const uint32_t *)source;
+#else
     seq->first = img->data;
+#endif
     seq->object = obj;
     seq->count = frame_count;
     seq->interval = frame_ms;
@@ -212,6 +320,13 @@ static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, i
         STUDIO_IMAGE_DELETE(obj);
         return NULL;
     }
+#ifdef STUDIO_FRAME_READAHEAD
+    if (studio_ahead_enabled()) {
+        seq->spare = (uint8_t *)(seq + 1) + STUDIO_FRAME_STEP(img->data_size);
+        if (!studio_sequence_ask(seq, 0) && frame_ms > STUDIO_AHEAD_POLL_MS)
+            lv_timer_set_period(seq->timer, STUDIO_AHEAD_POLL_MS);
+    }
+#endif
     return obj;
 }
 #ifndef STUDIO_IMAGE_NATIVE

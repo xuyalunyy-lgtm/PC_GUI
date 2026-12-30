@@ -8,6 +8,7 @@
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QtEndian>
 #include <QFile>
 #include <QHash>
 #include <QJsonArray>
@@ -94,7 +95,7 @@ bool installTemplate(Files &files, const QString &path, const QString &source, Q
 }
 
 bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
-                 bool sequences, const QByteArray &video, QString *error) {
+                 bool sequences, bool readImages, bool readAhead, const QByteArray &video, QString *error) {
     for (const QString path :
          {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c", "core/studio_message.c",
           "core/studio_page_stack.c", "bindings/studio_bindings.c", "components/studio_widgets.c",
@@ -102,6 +103,24 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         if (!installTemplate(files, path, path.section('/', -1) + ".in", error))
             return false;
     }
+    // Only a project that reads its images gets the extra callback, so the
+    // port of every other project stays as it was.
+    QByteArray port;
+    if (readImages)
+        port = readAhead
+                   ? "    /* Required. Copy size bytes that start at offset in\n"
+                     "       assets/studio_assets.bin into buffer. Return false if that failed.\n"
+                     "       Called by the UI thread, and with asset_pending also by the task\n"
+                     "       that runs studio_asset_service: serialize the two in that case. */\n"
+                     "    bool (*read_asset)(void *context, uint32_t offset, void *buffer, uint32_t size);\n"
+                     "    /* Optional, needs lock and unlock. UI thread: an animation frame is\n"
+                     "       waiting. Wake the task that calls studio_asset_service, and return\n"
+                     "       at once. Without it, frames are read by the UI thread. */\n"
+                     "    void (*asset_pending)(void *context);\n"
+                   : "    /* UI thread: required. Copy size bytes that start at offset in\n"
+                     "       assets/studio_assets.bin into buffer. Return false if that failed. */\n"
+                     "    bool (*read_asset)(void *context, uint32_t offset, void *buffer, uint32_t size);\n";
+    files["firmware/port/studio_port.h"].replace("@ASSET_PORT@", port);
     QByteArray flags = "#ifndef STUDIO_FEATURES_H\n#define STUDIO_FEATURES_H\n\n";
     if (buttons) {
         flags += "#define STUDIO_HAS_BUTTON 1\n";
@@ -114,8 +133,12 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         if (!installTemplate(files, "components/widget_image.h", "widget_image.h", error))
             return false;
         flags += "#define STUDIO_IMAGE_NATIVE 1\n";
+        if (readImages)
+            flags += "#define STUDIO_IMAGE_READ 1\n";
         if (sequences)
             flags += "#define STUDIO_USE_SEQUENCE 1\n";
+        if (readAhead)
+            flags += "#define STUDIO_FRAME_READAHEAD 1\n";
         if (!video.isEmpty())
             files.insert("firmware/core/studio_video.c", video);
     }
@@ -243,12 +266,17 @@ struct Asset {
 
 class Images {
 public:
+    // Read mode: the pixels are not addressable on the board. They go into
+    // one binary file, and a page refers to an image by its offset there.
+    explicit Images(bool readMode) : read(readMode) {}
+
+    // The expression a page stores in widget_t.data.
     QByteArray intern(const QByteArray &packed, bool animation) {
         if (packed.isEmpty())
             return {};
         const auto existing = index.constFind(packed);
         if (existing != index.cend())
-            return data.at(existing.value()).symbol;
+            return reference(data.at(existing.value()).symbol);
         const auto digest = QCryptographicHash::hash(packed, QCryptographicHash::Sha256).toHex();
         const QByteArray base = (animation ? "studio_seq_" : "studio_img_") + digest.left(16);
         QByteArray symbol = base;
@@ -257,8 +285,10 @@ public:
         symbols.insert(symbol);
         index.insert(packed, data.size());
         data.append({symbol, packed, animation});
-        return symbol;
+        return reference(symbol);
     }
+
+    qint64 fileBytes() const { return read && !data.isEmpty() ? layout().size : 0; }
 
     // Both builds use identical packed pixels. The interactive simulator alone
     // uses a private object section to skip textual conversion of large arrays.
@@ -266,13 +296,55 @@ public:
         if (data.isEmpty())
             return true;
         QByteArray header = "#ifndef STUDIO_ASSETS_H\n#define STUDIO_ASSETS_H\n#include <stdint.h>\n\n";
-        if (simulator) {
-            if (!simulator->open(QIODevice::WriteOnly | QIODevice::NewOnly))
+        if (simulator && !simulator->open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            return fail(error, simulator->errorString());
+        if (read) {
+            const auto plan = layout();
+            if (plan.size > maxFileBytes)
+                return fail(error, QStringLiteral("图片资源文件超过 2 GiB，无法导出。"));
+            QByteArray file = fileHeader(plan.size);
+            QByteArray offsets = "#include \"assets/studio_assets.h\"\n\n";
+            header += "/* The pixels are in assets/studio_assets.bin. Store that file where\n"
+                      "   studio_port_t.read_asset reads it. */\n"
+                      "#define STUDIO_ASSET_BYTES " +
+                      QByteArray::number(plan.size) +
+                      "u\n/* The first 16 bytes of the file. studio_start compares them. */\n"
+                      "#define STUDIO_ASSET_HEADER {";
+            for (int i = 0; i < file.size(); ++i)
+                header += (i ? ", " : "") + QByteArray::number(uchar(file.at(i)));
+            header += "}\n\n/* Offset of each image in the file. */\n";
+            // The simulator links the same file into its own image, so the
+            // code that runs on the board runs there too.
+            auto put = [&](const QByteArray &bytes) {
+                if (simulator)
+                    return simulator->write(bytes) == bytes.size();
+                file += bytes;
+                return true;
+            };
+            qint64 written = file.size();
+            if (simulator && !put(file))
                 return fail(error, simulator->errorString());
+            if (!simulator)
+                file.reserve(plan.size);
+            for (qsizetype i = 0; i < data.size(); ++i) {
+                const auto &asset = data.at(i);
+                const auto offset = plan.offsets.at(i);
+                header += "extern const uint32_t " + asset.symbol + ";\n";
+                offsets += "const uint32_t " + asset.symbol + " = " + QByteArray::number(offset) + "u;\n";
+                if (!put(QByteArray(offset - written, '\0')) || !put(asset.bytes))
+                    return fail(error, simulator->errorString());
+                written = offset + asset.bytes.size();
+            }
+            if (!simulator)
+                files.insert("firmware/assets/studio_assets.bin", file);
+            files.insert("firmware/assets/studio_assets.c", offsets);
+        } else if (simulator) {
             header += "extern const uint8_t studio_sim_pixels[];\n";
         }
         for (const auto &asset : data) {
             const auto &bytes = asset.bytes;
+            if (read)
+                break; // already in the file
             if (simulator) {
                 const qint64 pad = (4 - simulator->pos() % 4) % 4;
                 if (pad && simulator->write("\0\0\0", pad) != pad)
@@ -312,6 +384,41 @@ public:
     }
 
 private:
+    static constexpr qint64 maxFileBytes = 0x7fffffff;
+    static constexpr int headerBytes = 16;
+    struct Layout {
+        QList<qint64> offsets;
+        qint64 size = 0;
+    };
+
+    QByteArray reference(const QByteArray &symbol) const { return read ? "&" + symbol : symbol; }
+
+    // Every image starts on a 4-byte boundary after the file header.
+    Layout layout() const {
+        Layout plan;
+        plan.size = headerBytes;
+        for (const auto &asset : data) {
+            plan.size = (plan.size + 3) & ~qint64(3);
+            plan.offsets.append(plan.size);
+            plan.size += asset.bytes.size();
+        }
+        return plan;
+    }
+
+    // "LVSTUDIO", the file size and four bytes of a digest of all pixels,
+    // both little-endian. A file of another export fails the comparison.
+    QByteArray fileHeader(qint64 size) const {
+        QCryptographicHash pixels(QCryptographicHash::Sha256);
+        for (const auto &asset : data)
+            pixels.addData(asset.bytes);
+        QByteArray out("LVSTUDIO");
+        out.resize(headerBytes);
+        qToLittleEndian(quint32(size), out.data() + 8);
+        std::memcpy(out.data() + 12, pixels.result().constData(), 4);
+        return out;
+    }
+
+    const bool read;
     QHash<QByteArray, int> index;
     QSet<QByteArray> symbols;
     QList<Asset> data;
@@ -341,6 +448,8 @@ QString displayFilename(QString value) {
 
 struct MediaInfo {
     bool images = false, compact = false;
+    qint64 assetFile = 0;   // size of the image file of a project that reads its images
+    bool readAhead = false; // its animations have their next frame read by another task
     QMap<QString, VideoInfo> videos;
 };
 
@@ -356,6 +465,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     const auto storage = project["imageStorage"];
     if (!storage.isUndefined() && storage != "native" && storage != "rgb565")
         return fail(error, QStringLiteral("图片存储格式 imageStorage 应为 native 或 rgb565。"));
+    const auto access = project["imageAccess"];
+    if (!access.isUndefined() && access != "direct" && access != "read" && access != "readahead")
+        return fail(error, QStringLiteral("图片读取方式 imageAccess 应为 direct、read 或 readahead。"));
     media.compact = firmware::compactImages(project);
     const int width = project["width"].toInt(), height = project["height"].toInt();
     const int keep = project["keepParents"].toInt(1);
@@ -432,8 +544,18 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             .replace("@VIDEO_FORMAT@", version == "8.4.0" ? "little-endian RGB565 + A8" : "BGRA8888");
         video.replace("@COMPACT_VIDEO@", media.compact ? "1" : "0");
     }
+    // Only animations are read ahead. A project without one keeps the plain port.
+    const bool readAhead = sequences && access == "readahead";
+    if (readAhead)
+        api += QByteArray(api.isEmpty() ? "" : "\n") +
+               "/* For the one task that reads animation frames. Reads the frame that is\n"
+               "   waiting through read_asset and returns true. Returns false at once\n"
+               "   when none is waiting, or while the UI is stopped: call it in a loop\n"
+               "   each time asset_pending has run. studio_stop returns STUDIO_BUSY while\n"
+               "   a read is under way. */\n"
+               "bool studio_asset_service(void);\n";
     header.replace("@VIDEO_API@", api);
-    Images images;
+    Images images(access == "read" || access == "readahead");
     bool labels = false;
     CharacterSets sets;
     // Reserve the public macros, studio_page_index() and the object basename
@@ -572,7 +694,10 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     }
     strings.write(files, ids);
     files.insert("firmware/pages/studio_pages.h", ids + "#endif\n");
-    if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, video, error))
+    media.assetFile = images.fileBytes();
+    media.readAhead = readAhead && media.assetFile > 0;
+    if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, media.assetFile > 0,
+                     media.readAhead, video, error))
         return false;
     if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error))
         return false;
@@ -630,7 +755,8 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     lock.setStaleLockTime(0); // A large export may outlast the default stale interval.
     if (!lock.tryLock())
         return fail(error, QStringLiteral("无法锁定导出目录。"));
-    const QString integration = emitIntegration(expanded, !media.videos.isEmpty(), files);
+    const QString integration =
+        emitIntegration(expanded, !media.videos.isEmpty(), media.assetFile > 0, media.readAhead, files);
     emitSourceList(files);
     files.insert(checklist, {});
     QJsonObject previous;
@@ -674,6 +800,44 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                          ? QStringLiteral("透明格式为 BGRA8888。请启用 RGB565 和 ARGB8888 绘制支持。\n")
                          : QStringLiteral("图片使用 BGRA8888 字节顺序。请启用 ARGB8888 绘制支持。\n");
     }
+    if (media.assetFile > 0)
+        notes +=
+            QStringLiteral(
+                "\n## 放在 SD 卡或外部 Flash 的图片\n\n"
+                "本工程按“读入 RAM”导出，图片、动图和视频封面的像素不在 C 代码里，"
+                "全部在 firmware/assets/studio_assets.bin（%1 字节）。片内 Flash "
+                "只需容纳代码、字库和页面数据。\n\n"
+                "1. 把 studio_assets.bin 原样放到 SD 卡，或写入外部 Flash，位置自定。"
+                "每次导出后这个文件标为“更新”时都要重新放一次。\n"
+                "2. 提供 studio_port_t 的 read_asset 回调：把文件内 offset 起的 size 字节读到 buffer，"
+                "成功返回 true。%3接入模板里已有可直接使用的实现。\n"
+                "3. 像素从 LVGL 堆分配。请按编辑器“设备 RAM”页的 LVGL 堆峰值设置 LVGL "
+                "的堆容量，并留出余量。\n\n"
+                "- 创建页面时读入该页所有图片，页面释放时一并归还。保留的父页继续占用它的图片。\n"
+                "%2"
+                "- 视频播放时，不大于封面的帧直接写入封面所在的缓冲区，不再另占一帧。"
+                "停止播放、隐藏或离开页面时重新读取封面，读取失败则保留最后一帧，下次再读。\n"
+                "- studio_start 会核对文件开头 16 字节。未提供 read_asset、读不到文件，"
+                "或存储里不是本次导出的文件时返回 STUDIO_INVALID。"
+                "创建页面时读取失败返回 STUDIO_BUILD_FAILED，原页面保持不变。\n")
+                .arg(media.assetFile)
+                .arg(media.readAhead
+                         ? QStringLiteral(
+                               "- 动图后台预读：每个动图在 RAM "
+                               "里保留两帧，一帧显示，另一帧由读帧任务提前读好，"
+                               "到换帧时间 UI 任务只交换指针，不等待存储。需要提供 lock、unlock 和 "
+                               "asset_pending，并由一个独立任务调用 studio_asset_service，"
+                               "read_asset 会被两个任务调用，需自行互斥。读取慢于帧间隔时自动跳帧，"
+                               "读取失败时保留上一帧并重新请求。未提供 asset_pending 时退回由 UI "
+                               "任务逐帧读取，每个动图只占一帧。\n"
+                               "- 读帧任务正在读取时 studio_stop 返回 STUDIO_BUSY，稍后再调用一次。\n")
+                         : QStringLiteral(
+                               "- 动图只在 RAM 里保留一帧，每到换帧时读取下一帧。读取慢于帧间隔时自动跳帧，"
+                               "读取失败时保留上一帧。读取在 UI 任务里进行，存储越慢，"
+                               "动图期间界面响应越慢。页面属性的“图片读取”选“读入 RAM，动图后台预读”"
+                               "可改由独立任务提前读帧。\n"))
+                .arg(media.readAhead ? QStringLiteral("它由 UI 任务同步调用，启用读帧任务后也由该任务调用。")
+                                     : QStringLiteral("它只在 UI 任务里被同步调用。"));
     notes += integration;
     notes += QStringLiteral("\n初始化 LVGL 后调用 studio_start，在 UI 循环中调用 studio_process。"
                             "按 studio_ui.h 配置平台回调，使用 studio_post 投递数据与页面请求。"

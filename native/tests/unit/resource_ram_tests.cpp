@@ -66,6 +66,72 @@ private slots:
         }
     }
 
+    void imagesReadIntoRam() {
+        for (bool v8 : {true, false}) {
+            const auto picture = QJsonObject{{"type", "image"}, {"w", 40}, {"h", 60}};
+            auto sequence = picture;
+            sequence["frames"] = QJsonArray{"second", "third"};
+            auto doc = scene({page("A", {picture, sequence, push("B")}), page("B", {video(20)})});
+            doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
+            doc["imageStorage"] = "rgb565";
+            const auto direct = estimateRam(doc, {});
+            doc["imageAccess"] = "read";
+            const auto read = estimateRam(doc, {});
+            QVERIFY(read.readImages && !direct.readImages);
+            auto extra = [&](const RamReport &r, int p, int w) {
+                return r.pages[p].widgets[w].bytes - direct.pages[p].widgets[w].bytes;
+            };
+            // Without the Flash report an image is opaque where RGB565 is allowed.
+            QCOMPARE(extra(read, 0, 0), 40 * 60 * 2);
+            QCOMPARE(extra(read, 0, 1), 40 * 60 * 2); // one frame, not three
+            QCOMPARE(extra(read, 1, 0), 20 * 20 * 2); // the poster
+            // An RGB565 frame is stored where the poster was read to.
+            QCOMPARE(direct.pages[1].video, 20 * 20 * 2);
+            QCOMPARE(read.pages[1].video, 0);
+            QCOMPARE(read.pages[1].input, direct.pages[1].input);
+            QCOMPARE(estimateRam(doc, {"A", "B"}).device.input, direct.pages[1].input);
+            // A frame with alpha does not fit an RGB565 poster.
+            RamSettings alpha;
+            alpha.video = RamSettings::Video::NativeAlpha;
+            QCOMPARE(estimateRam(doc, {}, alpha).pages[1].video, 20 * 20 * (v8 ? 3 : 4));
+            QCOMPARE(read.current - direct.current, 2 * 40 * 60 * 2);
+            // The pixels belong to their page: a kept parent keeps them, and
+            // a push holds both pages at once.
+            QCOMPARE(estimateRam(doc, {"A", "B"}).parents - estimateRam(scene({}), {}).parents,
+                     read.pages[0].objects);
+            // At the peak B plays over the kept A. The poster is in RAM
+            // now, and the frame copy of the same size is gone.
+            QCOMPARE(read.peak - direct.peak, 2 * 40 * 60 * 2 + 20 * 20 * 2 - 20 * 20 * 2);
+            QCOMPARE(read.devicePeak.heap - direct.devicePeak.heap, read.peak - direct.peak);
+            // Reading ahead keeps a second frame of the animation only.
+            doc["imageAccess"] = "readahead";
+            const auto ahead = estimateRam(doc, {});
+            QVERIFY(ahead.readImages);
+            QCOMPARE(extra(ahead, 0, 0), 40 * 60 * 2);
+            QCOMPARE(extra(ahead, 0, 1), 2 * 40 * 60 * 2);
+            QCOMPARE(ahead.pages[1].objects, read.pages[1].objects);
+            QCOMPARE(ahead.peak - read.peak, 40 * 60 * 2);
+            doc["imageAccess"] = "read";
+            doc["imageStorage"] = "native";
+            QCOMPARE(estimateRam(doc, {}).pages[0].widgets[0].bytes - direct.pages[0].widgets[0].bytes,
+                     40 * 60 * (v8 ? 3 : 4));
+            // The Flash report knows the packed size of every frame.
+            FlashReport flash;
+            flash.pages.resize(2);
+            flash.pages[0].widgets.resize(3);
+            flash.pages[1].widgets.resize(1);
+            flash.pages[0].widgets[0].media = 7000;
+            flash.pages[0].widgets[1].media = 3 * 9000;
+            flash.pages[1].widgets[0].media = 1100;
+            const auto exact = estimateRam(doc, {}, {}, true, &flash);
+            QCOMPARE(extra(exact, 0, 0), 7000);
+            QCOMPARE(extra(exact, 0, 1), 9000);
+            QCOMPARE(extra(exact, 1, 0), 1100);
+            doc["imageAccess"] = "direct";
+            QCOMPARE(estimateRam(doc, {}, {}, true, &flash).peak, direct.peak);
+        }
+    }
+
     void retainedStackAndPeak() {
         // A -> B -> C -> D. While C is being built, A and B still exist,
         // only B has a decoded frame. D is smaller and cannot cause a higher peak.

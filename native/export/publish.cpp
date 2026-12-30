@@ -51,7 +51,8 @@ bool validNames(const QStringList &names) {
     QSet<QString> distinct;
     for (const auto &name : names) {
         if (name == checklist || name == "firmware/studio_ui.h" || name == "firmware/ui_sources.txt" ||
-            name == "firmware/ui_sources.cmake" || name == "firmware/assets/studio_assets.h")
+            name == "firmware/ui_sources.cmake" || name == "firmware/assets/studio_assets.h" ||
+            name == "firmware/assets/studio_assets.c" || name == "firmware/assets/studio_assets.bin")
             continue;
         if (!source.match(name).hasMatch() || distinct.contains(name.toLower()))
             return false;

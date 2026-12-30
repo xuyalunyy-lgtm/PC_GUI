@@ -91,6 +91,10 @@ void studio_page_sequences(frame_t *entry, bool resume)
             seq->epoch = now - seq->epoch;
             lv_timer_reset(seq->timer);
             lv_timer_resume(seq->timer);
+#ifdef STUDIO_FRAME_READAHEAD
+            /* A request that found the reader busy is made again at once. */
+            if (seq->spare) lv_timer_ready(seq->timer);
+#endif
         }
     }
 }

@@ -145,12 +145,20 @@ class SimulatorTests : public QObject {
 private slots:
     void interaction_data() {
         QTest::addColumn<QString>("version");
-        QTest::newRow("8.4") << QString("8.4.0");
-        QTest::newRow("9.5") << QString("9.5.0");
+        QTest::addColumn<bool>("read");
+        QTest::newRow("8.4") << QString("8.4.0") << false;
+        QTest::newRow("9.5") << QString("9.5.0") << false;
+        // The example has no image. An album also runs as a project whose
+        // images are read through the port, as on a board with external flash.
+        if (!qEnvironmentVariable("STUDIO_ALBUM").isEmpty()) {
+            QTest::newRow("8.4 read") << QString("8.4.0") << true;
+            QTest::newRow("9.5 read") << QString("9.5.0") << true;
+        }
     }
 
     void interaction() {
         QFETCH(QString, version);
+        QFETCH(bool, read);
         Document doc;
         QString error;
         const auto album = qEnvironmentVariable("STUDIO_ALBUM");
@@ -163,10 +171,13 @@ private slots:
             QVERIFY2(doc.open(album, &error), qPrintable(error));
             if (doc.version() != version)
                 QVERIFY(doc.changeProject({{"lvgl", version}}));
+            if (read)
+                QVERIFY(doc.changeProject({{"imageAccess", "read"}}));
             indexAlbum(doc);
             if (QTest::currentTestFailed())
                 return;
-            output = QCoreApplication::applicationDirPath() + "/evidence/simulator-" + version;
+            output = QCoreApplication::applicationDirPath() + "/evidence/simulator-" + version +
+                     (read ? "-read" : "");
             QVERIFY(QDir().mkpath(output));
         }
         const auto original = doc.project();

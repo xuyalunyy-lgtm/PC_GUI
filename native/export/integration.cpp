@@ -26,6 +26,169 @@ QByteArray name(const QString &id) {
     return literal(id.toUtf8());
 }
 
+const char *const assetReader = R"(
+/* ---- Image file ----------------------------------------------------------
+ * Every image of this project is in assets/studio_assets.bin. Copy that file
+ * to the SD card, or to other storage, after each export that lists it as
+ * changed. Then choose how it is read:
+ *   0  your own driver: fill in the three functions marked TODO
+ *   1  C library files: fopen, fseek, fread
+ *   2  FatFs: f_open, f_lseek, f_read
+ */
+#define STUDIO_APP_ASSET_ACCESS 0
+/* Path of the file, for 1 and 2. */
+#define STUDIO_APP_ASSET_PATH "studio_assets.bin"
+/* Longest single read in bytes, 0 for no limit. An image is one read of up
+   to width * height * 4 bytes. A limit keeps each call of a slow driver short. */
+#define STUDIO_APP_ASSET_CHUNK 0
+@TASK_SWITCH@
+#if STUDIO_APP_ASSET_ACCESS == 1
+#include <stdio.h>
+static FILE *asset_file;
+
+static bool board_asset_open(void)
+{
+    asset_file = fopen(STUDIO_APP_ASSET_PATH, "rb");
+    return asset_file != NULL;
+}
+
+static bool board_asset_read(uint32_t offset, void *buffer, uint32_t size)
+{
+    return fseek(asset_file, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, asset_file) == size;
+}
+
+static void board_asset_close(void) { fclose(asset_file); }
+
+#elif STUDIO_APP_ASSET_ACCESS == 2
+#include "ff.h"
+static FIL asset_file;
+
+static bool board_asset_open(void) { return f_open(&asset_file, STUDIO_APP_ASSET_PATH, FA_READ) == FR_OK; }
+
+static bool board_asset_read(uint32_t offset, void *buffer, uint32_t size)
+{
+    UINT done = 0;
+    return f_lseek(&asset_file, offset) == FR_OK &&
+           f_read(&asset_file, buffer, size, &done) == FR_OK && done == size;
+}
+
+static void board_asset_close(void) { f_close(&asset_file); }
+
+#else
+#error "Fill in the three functions below, then remove this line."
+
+/* Make the file readable: mount the card if that is still to do and open the
+   file, or find the region of a raw flash. Called again after a failed read. */
+static bool board_asset_open(void)
+{
+    /* TODO */
+    return false;
+}
+
+/* Copy the size bytes that start offset bytes into the file. */
+static bool board_asset_read(uint32_t offset, void *buffer, uint32_t size)
+{
+    /* TODO */
+    (void)offset;
+    (void)buffer;
+    (void)size;
+    return false;
+}
+
+/* Release what board_asset_open() took. */
+static void board_asset_close(void)
+{
+    /* TODO */
+}
+#endif
+
+@TASK@/* Every image and every animation frame is read through this function.
+ * The file is opened at the first read and stays open. After a failed read
+ * it is closed and opened once more, which covers a card that was taken out
+ * and put back. */
+static bool asset_ready;
+
+static void app_close_assets(void)
+{
+    if (asset_ready) board_asset_close();
+    asset_ready = false;
+}
+
+static bool app_read_asset(void *context, uint32_t offset, void *buffer, uint32_t size)
+{
+    (void)context;
+    bool complete = false;
+@LOCK@    for (int attempt = 0; attempt < 2 && !complete; ++attempt) {
+        if (!asset_ready) asset_ready = board_asset_open();
+        uint32_t done = 0;
+        while (asset_ready && done < size) {
+            uint32_t part = size - done;
+#if STUDIO_APP_ASSET_CHUNK > 0
+            if (part > STUDIO_APP_ASSET_CHUNK) part = STUDIO_APP_ASSET_CHUNK;
+#endif
+            if (!board_asset_read(offset + done, (uint8_t *)buffer + done, part)) break;
+            done += part;
+        }
+        complete = asset_ready && done == size;
+        if (!complete) app_close_assets();
+    }
+@UNLOCK@    return complete;
+}
+)";
+
+// Only for a project whose animations may be read ahead.
+const char *const frameTaskSwitch =
+    R"(/* 1: a task of its own reads the next frame of every animation, and the UI
+   task never waits for the storage while one plays. Needs
+   STUDIO_APP_USE_TASKS and the three functions marked TODO further down.
+   0: the UI task reads each frame when it is due. */
+#define STUDIO_APP_ASSET_TASK 0
+)";
+
+const char *const frameTask = R"(/* ---- Animation frames ----------------------------------------------------
+ * The frame task of your application:
+ *
+ *     for (;;) {
+ *         (wait until app_asset_pending() has run)
+ *         studio_app_read_frames();
+ *     }
+ */
+#if STUDIO_APP_ASSET_TASK
+#if !STUDIO_APP_USE_TASKS
+#error "STUDIO_APP_ASSET_TASK needs STUDIO_APP_USE_TASKS."
+#endif
+#error "Fill in the three frame task functions below, then remove this line."
+
+/* The UI task and the frame task both read the file, one at a time. Use a
+   mutex of its own: it is held for a whole read. */
+static void board_asset_lock(void)
+{
+    /* TODO */
+}
+
+static void board_asset_unlock(void)
+{
+    /* TODO */
+}
+
+/* UI task: a frame is waiting. Wake the frame task and return at once. */
+static void app_asset_pending(void *context)
+{
+    (void)context;
+    /* TODO */
+}
+#else
+static void board_asset_lock(void) {}
+static void board_asset_unlock(void) {}
+#endif
+
+void studio_app_read_frames(void)
+{
+    while (studio_asset_service()) {}
+}
+
+)";
+
 const char *const videoPump = R"(
 /* ---- Video ---------------------------------------------------------------
  * The UI shows the poster until frames arrive. Implement the three board_
@@ -55,7 +218,8 @@ static studio_status_t app_pump_video(void)
 )";
 } // namespace
 
-QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QByteArray> &files) {
+QString emitIntegration(const QJsonObject &project, bool video, bool readImages, bool readAhead,
+                        QMap<QString, QByteArray> &files) {
     QStringList pages;
     QList<Confirm> confirms;
     bool temperature = false, alarm = false, door = false;
@@ -87,23 +251,30 @@ QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QB
             (list.isEmpty() ? QByteArray() : QByteArray(", ")) + name(page).replace("*/", "*\\057");
         list += list.size() - list.lastIndexOf('\n') + next.size() > 72 ? "\n   " + next.mid(1) : next;
     }
-    QByteArray header = "/* Integration starter for this project.\n"
-                        " *\n"
-                        " * Every export writes this file again, so it always lists the current pages,\n"
-                        " * data inputs and buttons. Leave the generated directory as it is: copy\n"
-                        " * studio_app_template.h and studio_app_template.c into your own source\n"
-                        " * directory, enable the copy of the .c file and edit the copies. */\n"
-                        "#ifndef STUDIO_APP_H\n#define STUDIO_APP_H\n\n#include \"studio_ui.h\"\n\n"
-                        "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
-                        "/* UI task. Call once LVGL is initialised and the display is registered. */\n"
-                        "studio_status_t studio_app_start(lv_obj_t *host);\n"
-                        "/* UI task. Call on every iteration, before lv_timer_handler(). */\n"
-                        "studio_status_t studio_app_process(void);\n"
-                        "/* UI task. First stop the tasks that call the functions below. */\n"
-                        "studio_status_t studio_app_stop(void);\n\n"
-                        "/* The functions below may be called by any task after start and before\n"
-                        "   stop, never by an interrupt. A request is queued and takes effect in the\n"
-                        "   next studio_app_process(). STUDIO_QUEUE_FULL asks the caller to retry. */\n";
+    QByteArray header =
+        "/* Integration starter for this project.\n"
+        " *\n"
+        " * Every export writes this file again, so it always lists the current pages,\n"
+        " * data inputs and buttons. Leave the generated directory as it is: copy\n"
+        " * studio_app_template.h and studio_app_template.c into your own source\n"
+        " * directory, enable the copy of the .c file and edit the copies. */\n"
+        "#ifndef STUDIO_APP_H\n#define STUDIO_APP_H\n\n#include \"studio_ui.h\"\n\n"
+        "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
+        "/* UI task. Call once LVGL is initialised and the display is registered. */\n"
+        "studio_status_t studio_app_start(lv_obj_t *host);\n"
+        "/* UI task. Call on every iteration, before lv_timer_handler(). */\n"
+        "studio_status_t studio_app_process(void);\n"
+        "/* UI task. First stop the tasks that call the functions below. */\n"
+        "studio_status_t studio_app_stop(void);\n" +
+        QByteArray(readAhead ? "/* Frame task, if STUDIO_APP_ASSET_TASK is 1. Reads the animation frames\n"
+                               "   that are waiting, then returns. studio_app_stop() returns STUDIO_BUSY\n"
+                               "   while it is in the middle of a read: call stop again a moment later. */\n"
+                               "void studio_app_read_frames(void);\n"
+                             : "") +
+        "\n"
+        "/* The functions below may be called by any task after start and before\n"
+        "   stop, never by an interrupt. A request is queued and takes effect in the\n"
+        "   next studio_app_process(). STUDIO_QUEUE_FULL asks the caller to retry. */\n";
     if (!inputs.isEmpty())
         header += "\n/* Data shown by this project. */\n" + inputs;
     header += "\n/* Pages of this project:\n   " + list +
@@ -163,6 +334,12 @@ QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QB
                       hint(c.page) + ". */\n        return true;\n    }\n";
         source += "    return false;\n}\n";
     }
+    if (readImages)
+        source += QByteArray(assetReader)
+                      .replace("@TASK_SWITCH@", readAhead ? frameTaskSwitch : "")
+                      .replace("@TASK@", readAhead ? frameTask : "")
+                      .replace("@LOCK@", readAhead ? "    board_asset_lock();\n" : "")
+                      .replace("@UNLOCK@", readAhead ? "    board_asset_unlock();\n" : "");
     if (video)
         source += videoPump;
     source +=
@@ -175,6 +352,10 @@ QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QB
         "#endif\n";
     if (!confirms.isEmpty())
         source += "    .on_confirm = app_on_confirm,\n";
+    if (readImages)
+        source += "    .read_asset = app_read_asset,\n";
+    if (readAhead)
+        source += "#if STUDIO_APP_ASSET_TASK\n    .asset_pending = app_asset_pending,\n#endif\n";
     source += "};\n\n"
               "studio_status_t studio_app_start(lv_obj_t *host) { return studio_start(host, &app_port); }\n\n"
               "studio_status_t studio_app_process(void)\n{\n";
@@ -182,8 +363,12 @@ QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QB
                       "    const studio_status_t video = app_pump_video();\n"
                       "    return status != STUDIO_OK ? status : video;\n"
                     : "    return studio_process();\n";
-    source += "}\n\n"
-              "studio_status_t studio_app_stop(void) { return studio_stop(); }\n";
+    source += "}\n\n";
+    source += readImages ? "studio_status_t studio_app_stop(void)\n{\n"
+                           "    const studio_status_t status = studio_stop();\n"
+                           "    if (status == STUDIO_OK) app_close_assets();\n"
+                           "    return status;\n}\n"
+                         : "studio_status_t studio_app_stop(void) { return studio_stop(); }\n";
     if (!inputs.isEmpty())
         source += "\n/* ---- Data shown by this project ------------------------------------------ */\n";
     if (temperature)
@@ -235,6 +420,16 @@ QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QB
     if (!confirms.isEmpty())
         notes += QStringLiteral("- 按钮事件：本工程有 %1 个“确认”按钮，在 app_on_confirm 中各有一处 TODO。\n")
                      .arg(confirms.size());
+    if (readImages)
+        notes += QStringLiteral(
+            "- 图片读取：模板已写好读取中间层（首次读取时打开文件、可选分段读取、失败后重新打开再试一次）。"
+            "把 STUDIO_APP_ASSET_ACCESS 设为 1 用 C 标准库文件接口，设为 2 用 FatFs，"
+            "保持 0 时补全 board_asset_open、board_asset_read、board_asset_close 三个函数。\n");
+    if (readAhead)
+        notes += QStringLiteral(
+            "- 动图后台预读：把 STUDIO_APP_ASSET_TASK 和 STUDIO_APP_USE_TASKS 设为 1，补全 "
+            "board_asset_lock、board_asset_unlock、app_asset_pending，"
+            "再建一个任务在被唤醒后调用 studio_app_read_frames。保持 0 时仍由 UI 任务逐帧读取。\n");
     if (video)
         notes += QStringLiteral("- 视频：模板已包含取帧循环，需要实现三个 board_ 函数。\n");
     notes += QStringLiteral(

@@ -126,6 +126,7 @@ private:
     QProgressBar *videoProgress;
     void updateMonitor();
     QComboBox *signal, *action, *draftSignal, *draftAction, *draftTarget, *manualAlarm, *manualDoor;
+    QComboBox *imageAccess;
     QSpinBox *zoom, *depth, *manualTemp, *interval;
     QWidget *properties;
     QLineEdit *search;

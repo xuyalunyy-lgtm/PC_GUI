@@ -93,6 +93,9 @@ static QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded,
     if (!number(doc["width"], 1, 2048) || !number(doc["height"], 1, 2048) ||
         !number(doc["keepParents"], 0, 16))
         return "屏幕尺寸或父页保留深度无效。";
+    if (doc.contains("imageAccess") && doc["imageAccess"] != "direct" && doc["imageAccess"] != "read" &&
+        doc["imageAccess"] != "readahead")
+        return "图片读取方式 imageAccess 应为 direct、read 或 readahead。";
     const QJsonArray pages = doc["pages"].toArray();
     if (doc.contains("simulation")) {
         auto config = doc["simulation"].toObject();

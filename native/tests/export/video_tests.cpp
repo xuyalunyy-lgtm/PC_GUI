@@ -69,6 +69,14 @@ int main(int argc, char **argv) {
         project["imageStorage"] = "unsupported";
         check(!studio::exportFirmware(project, dir, &error), "Invalid storage setting accepted");
         project["imageStorage"] = "rgb565";
+        // The same project for a board that reads its images from storage.
+        project["imageAccess"] = "read";
+        const auto loaded = QDir(app.arguments()[1] + "-read").filePath(version);
+        check(studio::exportFirmware(project, loaded, &error), error);
+        check(fixtureBytes(loaded).contains("return (const uint8_t *)(video + 1);") &&
+                  QFile::exists(loaded + "/firmware/assets/studio_assets.bin"),
+              "Video poster is not read from the asset file");
+        project.remove("imageAccess");
         check(studio::exportFirmware(project, dir, &error), error);
         const auto c = fixtureBytes(dir), h = read("firmware/studio_ui.h");
         const auto notes = read("更新清单.md");

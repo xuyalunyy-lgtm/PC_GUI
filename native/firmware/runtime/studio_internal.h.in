@@ -57,6 +57,24 @@ void studio_release_page(frame_t *entry);
 #ifdef STUDIO_USE_SEQUENCE
 void studio_page_sequences(frame_t *entry, bool resume);
 #endif
+#ifdef STUDIO_IMAGE_READ
+/* Copies part of assets/studio_assets.bin through the port. */
+bool studio_read_asset(uint32_t offset, void *buffer, uint32_t size);
+#endif
+#ifdef STUDIO_FRAME_READAHEAD
+/* The next frame of an animation, read by another task while the UI runs.
+   All four are for the UI thread. The state byte belongs to the animation
+   and is written by the reader, so it is only looked at through the lock. */
+enum { STUDIO_AHEAD_NONE, STUDIO_AHEAD_ASKED, STUDIO_AHEAD_READY, STUDIO_AHEAD_FAILED };
+/* False when the port has no asset_pending: frames are then read in place. */
+bool studio_ahead_enabled(void);
+/* Asks for size bytes at offset. False while another frame is being read. */
+bool studio_ahead_post(uint8_t *state, uint32_t offset, void *buffer, uint32_t size);
+uint8_t studio_ahead_state(const uint8_t *state);
+/* The animation that owns state is going away. True: free its block now.
+   False: the reader is writing to it, and the runtime frees it afterwards. */
+bool studio_ahead_release(uint8_t *state, void *block);
+#endif
 studio_status_t studio_navigate(studio_operation_t op, uint16_t index);
 studio_status_t studio_enqueue(message_t message);
 studio_status_t studio_dispatch(message_t message);

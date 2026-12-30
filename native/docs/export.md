@@ -12,7 +12,7 @@
 | `pages/` | 每页单独一份 `studio_page_*.c`，另有页号和注册表。普通小写 ID 可从文件名直接识别，中文、长 ID 等用稳定摘要映射，原始 ID 仍供 `studio_page_index` 查询。UTF-8 超过 4095 字节的文本会写入 `studio_text.c`，跨页相同内容共用一份只读数据。首次出现该文件时，手动管理源文件的工程需将它加入编译 |
 | `components/` | 共享控件构造和页面创建函数。组件实例的坐标与属性在导出时展开 |
 | `bindings/`、`events/` | 样本分发、可见性、动态文字和按钮回调。无按钮时不生成按钮回调文件 |
-| `assets/images/`、`assets/animations/` | 按像素内容去重，同一素材的所有帧共用连续数据，文件名与内容相关 |
+| `assets/images/`、`assets/animations/` | 按像素内容去重，同一素材的所有帧共用连续数据，文件名与内容相关。选择“读入 RAM”的工程改为交付 `assets/studio_assets.bin`，见[不能直接寻址的外部 Flash](#sd-卡和不能直接寻址的外部-flash) |
 | `assets/fonts/` | 每个字号一份字形文件，集中查找和分发，不含完整 TTF/OTF |
 | `port/` | 平台回调声明及只读资源段配置，业务、任务和同步实现留在导出目录之外 |
 
@@ -65,7 +65,54 @@ target_compile_features(app PRIVATE c_std_11)
 
 不足 4 KiB 的图片按 4 字节对齐，字节数组保留原始顺序。较大图片使用小端 `uint64_t` 常量数组，单个资源末尾最多补 7 字节，帧之间不补位。帧大小与步长按有效字节计算。该格式面向小端固件，避免了字符串末尾零字节告警。使用内存映射的外部 Flash 时，可在构建中指定 `STUDIO_ASSET_STORAGE` 作为编译器的节属性，配合链接脚本放置只读像素和字形。固件需要保证地址可直接读取并满足对齐要求。文件系统流式加载、MP4 数据与解码器由平台处理。
 
-开发版的独立模拟器另用 `exportSimulatorFirmware`，在专用临时目录的 `output/firmware` 中生成代码。有图片时，按相同的格式和去重顺序写入 `studio_pixels.bin`，各张图片起点按 4 字节对齐。MinGW x64 在工作目录中通过 `.incbin` 将这份文件编入模拟器的只读段。正式交付和逐页核对仍使用 `exportFirmware` 生成的独立 C 数组，复制到固件时无需二进制资源文件。
+开发版的独立模拟器另用 `exportSimulatorFirmware`，在专用临时目录的 `output/firmware` 中生成代码。有图片时，按相同的格式和去重顺序写入 `studio_pixels.bin`，各张图片起点按 4 字节对齐。MinGW x64 在工作目录中通过 `.incbin` 将这份文件编入模拟器的只读段。正式交付和逐页核对仍使用 `exportFirmware` 生成的独立 C 数组，复制到固件时无需二进制资源文件。选择“读入 RAM”的工程除外，见下一节。
+
+### SD 卡和不能直接寻址的外部 Flash
+
+片内 Flash 只有几兆到十几兆、图片放在 SD 卡或 SPI NOR 等不能按地址直接读取的存储上时，在页面属性的“图片读取”里选“读入 RAM（SD 卡 / 外部 Flash）”，工程顶层记为 `"imageAccess": "read"`。选“读入 RAM，动图后台预读”时记为 `"readahead"`，在前者的基础上由独立任务提前读好动图的下一帧，见下文“动图后台预读”。缺省或 `"direct"` 时沿用常量数组。没有图片的工程不受这个选项影响。
+
+这种工程不生成 `assets/images/` 和 `assets/animations/` 下的像素数组，改为交付三个文件。
+
+| 文件 | 内容 |
+|---|---|
+| `assets/studio_assets.bin` | 全部图片、动图和视频封面的像素，格式和去重方式与常量数组相同。开头 16 字节依次是 `LVSTUDIO`、小端的文件长度和 4 字节像素摘要，其后每份素材按 4 字节对齐 |
+| `assets/studio_assets.h` | 文件长度 `STUDIO_ASSET_BYTES`、文件头 `STUDIO_ASSET_HEADER` 和各素材的偏移声明 |
+| `assets/studio_assets.c` | 各素材在文件里的偏移，已列入 `ui_sources.txt` |
+
+这样片内 Flash 只需容纳生成的代码、字库和页面数据，编辑器的资源面板会把“Flash”和“图片文件”分开统计。
+
+接入时把 `studio_assets.bin` 原样放到 SD 卡或写入外部存储，并在 `studio_port_t` 里提供 `read_asset(context, offset, buffer, size)`。这个回调只出现在选择“读入 RAM”的工程里，由 UI 任务同步调用，把文件内 `offset` 起的 `size` 字节读到 `buffer`，成功返回 `true`。
+
+- `studio_start` 先读文件头并与 `STUDIO_ASSET_HEADER` 比较。没有提供回调、读取失败或存储里是另一次导出的文件时返回 `STUDIO_INVALID`。重新导出后清单把 `studio_assets.bin` 标为“更新”时，需要重新写入存储。
+- 创建页面时，每个图片控件从 LVGL 堆申请一块内存，读入整张静图、视频封面或动图的第一帧，控件删除时归还。保留的父页继续占用它的像素，切页时新旧两页同时存在。同一素材被多个控件使用时各读一份。
+- 动图在 RAM 里只有一帧。定时器到换帧时间时把下一帧读进同一块内存，读取耗时超过帧间隔会按经过的时间跳帧。读取失败时画面保留原来的一帧，下一次定时再读。
+- 创建页面时读取或申请内存失败，导航返回 `STUDIO_BUILD_FAILED`，原页面保持不变。
+
+接入模板 `port/studio_app_template.c` 已经写好这个回调的中间层：首次读取时打开文件并保持打开，可用 `STUDIO_APP_ASSET_CHUNK` 限制单次读取长度，读取失败后关闭并重新打开再试一次，`studio_app_stop` 时关闭。开发者只需要选择读取方式 `STUDIO_APP_ASSET_ACCESS`。
+
+| 取值 | 读取方式 | 需要做的事 |
+|---|---|---|
+| `0` | 自己的驱动 | 补全 `board_asset_open`、`board_asset_read`、`board_asset_close` 三个函数 |
+| `1` | C 标准库文件接口 | 设置文件路径 `STUDIO_APP_ASSET_PATH` |
+| `2` | FatFs | 设置文件路径，工程里需已挂载文件系统 |
+
+读取在 UI 任务里同步进行。一张静图读一次，动图每帧读一次，单次长度是一帧的字节数。存储越慢，带动图的页面响应越慢，可以缩小动图尺寸、减少帧数，或改用下面的后台预读。
+
+#### 动图后台预读
+
+`"imageAccess": "readahead"` 且工程里有动图时，生成的代码定义 `STUDIO_FRAME_READAHEAD`，`studio_port_t` 多一个可选回调 `asset_pending`，`studio_ui.h` 多一个函数 `studio_asset_service`。没有动图的工程与 `"read"` 完全相同。
+
+- 每个动图从 LVGL 堆申请两帧：一帧在屏幕上，另一帧交给读帧任务提前读好。到换帧时间 UI 任务只交换两个指针，不读存储。每个动图比 `"read"` 多占一帧 RAM，“设备 RAM”页按两帧估算。
+- UI 任务需要下一帧时调用 `asset_pending`，这个回调应唤醒读帧任务后立即返回。读帧任务被唤醒后循环调用 `studio_asset_service()`，直到它返回 `false`。每次调用最多读一帧，读取期间不持有 `lock`。
+- 同一时刻只有一帧在读。多个动图轮流使用读帧任务，没轮到的每 10 毫秒再问一次，可用 `STUDIO_AHEAD_POLL_MS` 调整。
+- `read_asset` 会被 UI 任务（创建页面、恢复视频封面）和读帧任务调用，两者要用一把独立的互斥量串行。不要用 `lock`，它只保护请求队列，持有时间必须很短。
+- 读取慢于帧间隔时，迟到的帧一到就显示，随后按经过的时间跳帧。读取失败时保留屏幕上的一帧并重新请求。
+- 页面在读取途中被释放时，这块内存留给读帧任务写完，由 UI 任务在下一次 `studio_process` 归还。读帧任务正在读取时 `studio_stop` 返回 `STUDIO_BUSY`，稍后再调用一次即可。
+- 需要提供 `lock`、`unlock`。提供了 `asset_pending` 却没有 `lock` 时 `studio_start` 返回 `STUDIO_INVALID`。不提供 `asset_pending` 时退回 UI 任务逐帧读取，每个动图只申请一帧。
+
+接入模板里对应的开关是 `STUDIO_APP_ASSET_TASK`，设为 1 并同时打开 `STUDIO_APP_USE_TASKS` 后，补全 `board_asset_lock`、`board_asset_unlock`、`app_asset_pending` 三个函数，再建一个任务，在被唤醒后调用 `studio_app_read_frames()`。独立模拟器和逐页核对没有读帧任务，走的是逐帧读取的路径。
+
+编辑器“设备 RAM”页会把读入的像素计入 LVGL 堆，请按其中的堆峰值配置 `LV_MEM_SIZE` 或自定义分配器并留出余量。独立模拟器和逐页核对运行的是同一份读取代码：模拟器把这份文件编入自身，逐页核对从导出目录读取。
 
 ### 视频封面与板端播放
 
@@ -78,6 +125,7 @@ target_compile_features(app PRIVATE c_std_11)
 - 若解码器直接提供不透明的小端 RGB565，可用 `studio_video_frame_rgb565(token, pixels, width * height * 2)`。两行之间无填充。该入口只接收每像素 2 字节的图像。`studio_video_get` 的 `frame_bytes` 始终描述原有的 `studio_video_frame` 输入格式。
 - 启用优化后，原接口收到全不透明画面且控件透明度为 255 时，也会直接写入每像素 2 字节的保存缓冲。带透明度时按原格式保存。两个接口都同步复制，函数返回后可归还解码器缓冲。相同格式重用原缓冲，切换格式时调用 LVGL 的内存重分配接口，这一过程的临时内存开销取决于分配器。内存不足会返回 `STUDIO_BUILD_FAILED`。长度错误返回 `STUDIO_INVALID`。旧 token 的延迟帧会返回 `STUDIO_STALE`，应丢弃。
 - 以 640 × 360 的不透明视频为例，UI 保留的单帧像素为 460,800 字节。8.4 采用带透明度格式时为 691,200 字节，9.5 为 921,600 字节。此处不含板端解码器、输入队列、显示缓冲或其他 LVGL 分配。
+- 图片读入 RAM 的工程里，封面本来就在 RAM 中并且可以重新读取。不大于封面的帧直接写入封面所在的缓冲区，播放时不再另外申请内存。比封面大的帧（RGB565 封面上播放带透明度的帧）仍按上一条另外申请。恢复封面时重新读一次图片文件，读取失败则保留最后一帧，下一次恢复时再读。
 - 隐藏、离开页面、停止 UI 或显式传入 `NULL, 0` 都会释放帧缓冲。重新进入时先显示封面，重新查询 token 后再开始播放。单次播放结束后若需要停留在封面，板端应等待下一次播放请求再启动解码。
 
 导出时，`更新清单.md` 会给出可直接接入 UI 任务的 `pump_video()` 示例。平台负责实现 `board_select`、`board_take_frame` 和 `board_release`，把请求按值送往解码任务，并在收到解码结果后传回原 token。不要从解码线程调用 LVGL。

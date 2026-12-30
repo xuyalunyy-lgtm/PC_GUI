@@ -440,6 +440,16 @@ void Window::setupPageInspector() {
     depth->setObjectName("keepParents");
     form->addRow("保留父页层数", depth);
     depth->setToolTip("切页后保留在内存里的父页面层数，0 表示不保留");
+    imageAccess = choices({{"直接寻址 Flash", "direct"},
+                           {"读入 RAM（SD 卡 / 外部 Flash）", "read"},
+                           {"读入 RAM，动图后台预读", "readahead"}});
+    imageAccess->setObjectName("imageAccess");
+    form->addRow("图片读取", imageAccess);
+    imageAccess->setToolTip(
+        "图片放在 SD 卡或不能直接寻址的外部 Flash 时选“读入 RAM”：导出一个图片文件和读取回调，"
+        "片内 Flash 只放代码和字库。页面创建时把图片读入 RAM，动图逐帧读取，设备 RAM 估算随之变化。\n"
+        "“动图后台预读”由另一个任务提前读好下一帧，播放动图时界面不等存储，每个动图多占一帧 RAM，"
+        "需要 RTOS");
     auto apply = [this] {
         if (updating || !doc.selection().isEmpty())
             return;
@@ -459,6 +469,12 @@ void Window::setupPageInspector() {
     connect(pageInitial, &QCheckBox::clicked, this, apply);
     connect(depth, &QSpinBox::valueChanged, this, [this](int n) {
         if (!updating && !doc.changeProject({{"keepParents", n}}))
+            refreshPageInspector();
+    });
+    connect(imageAccess, &QComboBox::activated, this, [this] {
+        const auto value = imageAccess->currentData().toString();
+        if (value != doc.project()["imageAccess"].toString("direct") &&
+            !doc.changeProject({{"imageAccess", value}}))
             refreshPageInspector();
     });
     auto hint = new QLabel("点选画布上的控件可编辑属性，按住 Ctrl 可多选。");
@@ -484,5 +500,6 @@ void Window::refreshPageInspector() {
     pageWidth->setValue(doc.size().width());
     pageHeight->setValue(doc.size().height());
     depth->setValue(doc.project()["keepParents"].toInt());
+    choose(imageAccess, doc.project()["imageAccess"].toString("direct"));
 }
 } // namespace studio

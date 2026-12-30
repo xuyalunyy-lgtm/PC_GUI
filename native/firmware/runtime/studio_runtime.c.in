@@ -1,6 +1,159 @@
 #include "core/studio_internal.h"
+#ifdef STUDIO_IMAGE_READ
+#include <string.h>
+#include "assets/studio_assets.h"
+#endif
 
 studio_context_t studio_ctx;
+
+#ifdef STUDIO_IMAGE_READ
+bool studio_read_asset(uint32_t offset, void *buffer, uint32_t size)
+{
+    if (offset > STUDIO_ASSET_BYTES || size > STUDIO_ASSET_BYTES - offset) return false;
+    return studio_ctx.port.read_asset(studio_ctx.port.context, offset, buffer, size);
+}
+
+/* Pixels of another export would be drawn without any error. */
+static bool asset_file_matches(void)
+{
+    static const uint8_t expected[] = STUDIO_ASSET_HEADER;
+    uint8_t stored[sizeof expected];
+    return studio_read_asset(0, stored, sizeof stored) && !memcmp(stored, expected, sizeof stored);
+}
+#endif
+
+#ifdef STUDIO_FRAME_READAHEAD
+/* One frame is read at a time. The reader task takes the request under the
+   lock, reads without it, and reports under the lock again. An animation
+   that is deleted during its read leaves its block to the UI thread, which
+   frees it when the read is over: the LVGL heap belongs to the UI thread. */
+enum { AHEAD_FREE, AHEAD_ASKED, AHEAD_READING, AHEAD_ABANDONED, AHEAD_DONE };
+static struct {
+    /* The reader task's own copy. It is not cleared by studio_stop, which may
+       run while that task is about to look for work. */
+    studio_port_t port;
+    uint8_t *result; /* state byte of the animation that asked */
+    void *buffer, *block;
+    uint32_t offset, size;
+    uint8_t state;
+    bool open; /* between start and stop */
+} ahead;
+static bool abandoned; /* UI thread: a block waits for the end of its read */
+
+static void ahead_lock(void) { studio_ctx.port.lock(studio_ctx.port.context); }
+static void ahead_unlock(void) { studio_ctx.port.unlock(studio_ctx.port.context); }
+
+bool studio_ahead_enabled(void) { return studio_ctx.port.asset_pending != NULL; }
+
+static void ahead_collect(void)
+{
+    if (!abandoned) return;
+    ahead_lock();
+    void *block = ahead.state == AHEAD_DONE ? ahead.block : NULL;
+    if (block) ahead.state = AHEAD_FREE;
+    ahead_unlock();
+    if (!block) return;
+    abandoned = false;
+#if LVGL_VERSION_MAJOR == 8
+    lv_mem_free(block);
+#else
+    lv_free(block);
+#endif
+}
+
+bool studio_ahead_post(uint8_t *state, uint32_t offset, void *buffer, uint32_t size)
+{
+    if (offset > STUDIO_ASSET_BYTES || size > STUDIO_ASSET_BYTES - offset) return false;
+    ahead_collect();
+    ahead_lock();
+    const bool taken = ahead.state == AHEAD_FREE;
+    if (taken) {
+        ahead.result = state;
+        ahead.buffer = buffer;
+        ahead.offset = offset;
+        ahead.size = size;
+        ahead.state = AHEAD_ASKED;
+        *state = STUDIO_AHEAD_ASKED;
+    }
+    ahead_unlock();
+    if (taken) studio_ctx.port.asset_pending(studio_ctx.port.context);
+    return taken;
+}
+
+uint8_t studio_ahead_state(const uint8_t *state)
+{
+    ahead_lock();
+    const uint8_t value = *state;
+    ahead_unlock();
+    return value;
+}
+
+bool studio_ahead_release(uint8_t *state, void *block)
+{
+    bool reading = false;
+    ahead_lock();
+    if (ahead.result == state) {
+        if (ahead.state == AHEAD_ASKED) ahead.state = AHEAD_FREE;
+        else if (ahead.state == AHEAD_READING) {
+            ahead.state = AHEAD_ABANDONED;
+            ahead.block = block;
+            reading = true;
+        }
+    }
+    ahead_unlock();
+    if (reading) abandoned = true;
+    return !reading;
+}
+
+bool studio_asset_service(void)
+{
+    const studio_port_t port = ahead.port;
+    if (!port.lock) return false; /* never started with a reader task */
+    port.lock(port.context);
+    const bool waiting = ahead.open && ahead.state == AHEAD_ASKED;
+    void *const buffer = ahead.buffer;
+    const uint32_t offset = ahead.offset, size = ahead.size;
+    if (waiting) ahead.state = AHEAD_READING;
+    port.unlock(port.context);
+    if (!waiting) return false;
+    const bool ok = port.read_asset(port.context, offset, buffer, size);
+    port.lock(port.context);
+    if (ahead.state == AHEAD_READING) {
+        *ahead.result = ok ? STUDIO_AHEAD_READY : STUDIO_AHEAD_FAILED;
+        ahead.state = AHEAD_FREE;
+    } else {
+        ahead.state = AHEAD_DONE; /* the animation was deleted meanwhile */
+    }
+    port.unlock(port.context);
+    return true;
+}
+
+static void ahead_open(void)
+{
+    if (!studio_ahead_enabled()) return;
+    /* A restart with the same port writes nothing the reader task may read. */
+    if (memcmp(&ahead.port, &studio_ctx.port, sizeof ahead.port)) ahead.port = studio_ctx.port;
+    ahead_collect();
+    ahead_lock();
+    ahead.open = true;
+    ahead_unlock();
+}
+
+/* Withdraws a request that the reader task has not taken yet, so no read
+   starts from now on. With wait set it refuses, and returns false, while
+   that task is inside read_asset. */
+static bool ahead_close(bool wait)
+{
+    if (!studio_ahead_enabled()) return true;
+    ahead_collect();
+    ahead_lock();
+    if (ahead.state == AHEAD_ASKED) ahead.state = AHEAD_FREE;
+    const bool idle = ahead.state == AHEAD_FREE;
+    if (idle || !wait) ahead.open = false;
+    ahead_unlock();
+    return idle;
+}
+#endif
 
 studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
 {
@@ -8,11 +161,32 @@ studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
     if (!host || (port && ((!!port->lock != !!port->unlock) ||
         (!!port->lock != !!port->is_ui_thread)))) return STUDIO_INVALID;
     if (port && port->is_ui_thread && !port->is_ui_thread(port->context)) return STUDIO_WRONG_THREAD;
+#ifdef STUDIO_IMAGE_READ
+    if (!port || !port->read_asset) return STUDIO_INVALID;
+#endif
+#ifdef STUDIO_FRAME_READAHEAD
+    /* The reader task and the UI thread share the request through the lock. */
+    if (port->asset_pending && !port->lock) return STUDIO_INVALID;
+#endif
     if (port) studio_ctx.port = *port;
+#ifdef STUDIO_IMAGE_READ
+    if (!asset_file_matches()) {
+        studio_ctx = (studio_context_t){0};
+        return STUDIO_INVALID;
+    }
+#endif
+#ifdef STUDIO_FRAME_READAHEAD
+    ahead_open();
+#endif
     studio_ctx.host = host;
     studio_ctx.busy = true;
     lv_obj_t *root = studio_build_page(INITIAL_PAGE);
     if (!root) {
+#ifdef STUDIO_FRAME_READAHEAD
+        /* A frame of the page that failed may still be on its way. The
+           block is freed by the next start. */
+        ahead_close(false);
+#endif
         studio_ctx = (studio_context_t){0};
         return STUDIO_BUILD_FAILED;
     }
@@ -29,6 +203,9 @@ studio_status_t studio_process(void)
     if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
     if (studio_ctx.busy) return STUDIO_BUSY;
     studio_ctx.busy = true;
+#ifdef STUDIO_FRAME_READAHEAD
+    ahead_collect();
+#endif
     studio_status_t result = studio_ctx.input_error;
     studio_ctx.input_error = STUDIO_OK;
     /* Bound each UI iteration even when producers run continuously. */
@@ -54,6 +231,9 @@ studio_status_t studio_stop(void)
     if (!studio_ctx.host) return STUDIO_INVALID;
     if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
     if (studio_ctx.busy) return STUDIO_BUSY;
+#ifdef STUDIO_FRAME_READAHEAD
+    if (!ahead_close(true)) return STUDIO_BUSY;
+#endif
     studio_ctx.busy = true;
     while (studio_ctx.depth) studio_release_page(&studio_ctx.stack[--studio_ctx.depth]);
     studio_ctx = (studio_context_t){0};

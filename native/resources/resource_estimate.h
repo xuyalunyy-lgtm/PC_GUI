@@ -86,9 +86,13 @@ struct RamReport {
     qint64 lvglStatic = 0; // part of resident, outside the allocator
     DeviceUse device, devicePeak;
     QString devicePeakPath;
+    bool readImages = false; // pixels are copied from storage into the LVGL heap
     qint64 heapPeak() const { return peak - staticBytes - lvglStatic; }
     qint64 poolMissing() const { return settings.pool ? qMax<qint64>(0, heapPeak() - settings.pool) : 0; }
 };
+// A project that reads its images keeps their pixels in RAM. The Flash report
+// of the same scene supplies the exact formats. Without it, opaque images
+// are assumed wherever the project allows RGB565.
 RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const RamSettings &settings = {},
-                      bool videoVisible = true);
+                      bool videoVisible = true, const FlashReport *flash = nullptr);
 } // namespace studio

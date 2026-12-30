@@ -1,6 +1,7 @@
 /* Desktop verification entry point. Link the generated C directly to the
    matching LVGL library. No editor code, font files or live preview process. */
 #include "studio_ui.h"
+#include "core/studio_features.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,6 +13,18 @@
 
 #if LV_COLOR_DEPTH != 16 || LVGL_VERSION_PATCH != 0
 #error "Verification requires the same RGB565 LVGL build as the preview"
+#endif
+
+#ifdef STUDIO_IMAGE_READ
+/* The check runs next to output/ and reads the delivered file, as a board
+   reads its flash. */
+static bool read_asset(void *context, uint32_t offset, void *buffer, uint32_t size) {
+    static FILE *file;
+    (void)context;
+    if (!file)
+        file = fopen("output/firmware/assets/studio_assets.bin", "rb");
+    return file && fseek(file, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, file) == size;
+}
 #endif
 
 #if defined(_WIN32) && defined(UNICODE)
@@ -124,8 +137,14 @@ static int render(int argc, arg_t **argv, int page) {
     lv_obj_remove_style_all(host);
     lv_obj_clear_flag(host, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(host, LV_SCROLLBAR_MODE_OFF);
+#ifdef STUDIO_IMAGE_READ
+    const studio_port_t port = {.read_asset = read_asset};
+    if (studio_start(host, &port) != STUDIO_OK)
+        return 3;
+#else
     if (studio_start(host, NULL) != STUDIO_OK)
         return 3;
+#endif
     if (!inject(argc, argv, page))
         return 4;
     lv_refr_now(display);

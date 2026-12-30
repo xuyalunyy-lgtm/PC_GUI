@@ -23,7 +23,7 @@ struct ResourceMonitor::Worker {
         out.flash = cached;
         if (!cached.error.isEmpty())
             return;
-        out.ram = estimateRam(scene, out.stack, settings, videoVisible);
+        out.ram = estimateRam(scene, out.stack, settings, videoVisible, &cached);
         const auto pages = scene.value("pages").toArray();
         if (pages.size() != out.ram.pages.size() || pages.size() != cached.pages.size()) {
             out.flash.error = "资源统计缺少页面";

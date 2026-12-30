@@ -27,13 +27,51 @@ if(EXISTS "${starter}")
   if(enabled STREQUAL text)
     message(FATAL_ERROR "The integration starter has no switch: ${starter}")
   endif()
-  set(copy "${RUNNER}.starter")
-  file(REMOVE_RECURSE "${copy}")
-  file(WRITE "${copy}/studio_app_template.c" "${enabled}")
-  file(COPY "${LAYOUT}/port/studio_app_template.h" DESTINATION "${copy}")
-  execute_process(
-    COMMAND "${CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
-      "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}"
-      -c "${copy}/studio_app_template.c" -o "${copy}/studio_app_template.o"
-    COMMAND_ERROR_IS_FATAL ANY)
+  file(REMOVE_RECURSE "${RUNNER}.starter")
+  function(compile_starter tag source)
+    set(copy "${RUNNER}.starter/${tag}")
+    file(WRITE "${copy}/studio_app_template.c" "${source}")
+    file(COPY "${LAYOUT}/port/studio_app_template.h" DESTINATION "${copy}")
+    execute_process(
+      COMMAND "${CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+        "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" "-I${CMAKE_CURRENT_LIST_DIR}/stubs"
+        -c "${copy}/studio_app_template.c" -o "${copy}/studio_app_template.o"
+      COMMAND_ERROR_IS_FATAL ANY)
+  endfunction()
+  set(access "#define STUDIO_APP_ASSET_ACCESS 0\n")
+  string(FIND "${enabled}" "${access}" reads)
+  if(reads EQUAL -1)
+    compile_starter(plain "${enabled}")
+  else()
+    # A project that reads its images: the reader the user fills in, once
+    # whole and once in parts, and the two finished readers.
+    set(todo "#error \"Fill in the three functions below, then remove this line.\"\n")
+    string(REPLACE "${todo}" "" own "${enabled}")
+    if(own STREQUAL enabled)
+      message(FATAL_ERROR "The image reader does not ask to be filled in: ${starter}")
+    endif()
+    compile_starter(own "${own}")
+    string(REPLACE "#define STUDIO_APP_ASSET_CHUNK 0\n" "#define STUDIO_APP_ASSET_CHUNK 4096\n" parts "${own}")
+    compile_starter(parts "${parts}")
+    string(REPLACE "${access}" "#define STUDIO_APP_ASSET_ACCESS 1\n" stdio "${enabled}")
+    compile_starter(stdio "${stdio}")
+    string(REPLACE "${access}" "#define STUDIO_APP_ASSET_ACCESS 2\n" fatfs "${enabled}")
+    compile_starter(fatfs "${fatfs}")
+    set(task "#define STUDIO_APP_ASSET_TASK 0\n")
+    string(FIND "${enabled}" "${task}" ahead)
+    if(NOT ahead EQUAL -1)
+      # Animation frames read by a task of the application.
+      string(REPLACE "${task}" "#define STUDIO_APP_ASSET_TASK 1\n" tasks "${own}")
+      string(REPLACE "#define STUDIO_APP_USE_TASKS 0\n" "#define STUDIO_APP_USE_TASKS 1\n" tasks "${tasks}")
+      foreach(todo IN ITEMS "#error \"Fill in the four functions below, then remove this line.\"\n"
+              "#error \"Fill in the three frame task functions below, then remove this line.\"\n")
+        string(REPLACE "${todo}" "" filled "${tasks}")
+        if(filled STREQUAL tasks)
+          message(FATAL_ERROR "The frame task does not ask to be filled in: ${starter}")
+        endif()
+        set(tasks "${filled}")
+      endforeach()
+      compile_starter(tasks "${tasks}")
+    endif()
+  endif()
 endif()

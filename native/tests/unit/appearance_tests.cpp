@@ -128,6 +128,17 @@ private slots:
         QCOMPARE(width->value(), doc.size().width());
         keep->setValue(3);
         QCOMPARE(doc.project()["keepParents"].toInt(), 3);
+        auto access = pane->findChild<QComboBox *>("imageAccess");
+        QVERIFY(access);
+        QCOMPARE(access->currentData().toString(), QString("direct"));
+        emit access->activated(access->currentIndex()); // choosing the current value is no edit
+        QVERIFY(!doc.project().contains("imageAccess"));
+        access->setCurrentIndex(access->findData("read"));
+        emit access->activated(access->currentIndex());
+        QCOMPARE(doc.project()["imageAccess"].toString(), QString("read"));
+        access->setCurrentIndex(access->findData("readahead"));
+        emit access->activated(access->currentIndex());
+        QCOMPARE(doc.project()["imageAccess"].toString(), QString("readahead"));
         width->setValue(420);
         QCOMPARE(doc.size().width(), 420);
         color->setText("#bfcfee");
@@ -136,6 +147,7 @@ private slots:
         capture(window, "page");
         doc.undo.setIndex(0);
         QCOMPARE(doc.project(), initial);
+        QCOMPARE(access->currentData().toString(), QString("direct"));
         auto settingsAction = window.findChild<QAction *>("projectSettings");
         auto analysis = window.findChild<ResourcePanel *>();
         QVERIFY(settingsAction && analysis);

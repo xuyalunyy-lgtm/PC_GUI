@@ -84,6 +84,23 @@ if(BUILD_TESTING)
             add_firmware_check(studio_video${tag} "${videos}" video_sources video_check.c)
             add_firmware_check(studio_video_native${tag} "${videos}-native" video_sources video_check.c
                                -DTEST_STUDIO_NATIVE=1)
+            # These projects read their images. The checks open the delivered
+            # assets/studio_assets.bin relative to the firmware directory.
+            add_firmware_check(studio_sequence_read${tag} "${sequences}-read" sequence_sources read_check.c)
+            add_firmware_check(studio_video_read${tag} "${videos}-read" video_sources video_check.c
+                               -DTEST_STUDIO_READ=1)
+            set_tests_properties(studio_sequence_read${tag} PROPERTIES
+                WORKING_DIRECTORY "${sequences}-read/${version}/firmware")
+            # The same project with frames read ahead: once with a reader
+            # task, and once without, where it must behave like the plain one.
+            add_firmware_check(studio_sequence_ahead${tag} "${sequences}-ahead" sequence_sources
+                               ahead_check.c)
+            add_firmware_check(studio_sequence_ahead_plain${tag} "${sequences}-ahead" sequence_sources
+                               read_check.c)
+            set_tests_properties(studio_sequence_ahead${tag} studio_sequence_ahead_plain${tag} PROPERTIES
+                WORKING_DIRECTORY "${sequences}-ahead/${version}/firmware")
+            set_tests_properties(studio_video_read${tag} PROPERTIES
+                WORKING_DIRECTORY "${videos}-read/${version}/firmware")
         endforeach()
     endif()
 endif()

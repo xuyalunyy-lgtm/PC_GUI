@@ -19,6 +19,26 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 }
 #endif
 
+#ifdef TEST_STUDIO_READ
+#include <stdio.h>
+/* Runs in the firmware directory of a fixture that reads its images. */
+static unsigned reads, failing;
+static bool read_asset(void *context, uint32_t offset, void *buffer, uint32_t size) {
+    static FILE *file;
+    (void)context;
+    ++reads;
+    if (failing && failing--)
+        return false;
+    if (!file)
+        file = fopen("assets/studio_assets.bin", "rb");
+    return file && !fseek(file, (long)offset, SEEK_SET) && fread(buffer, 1, size, file) == size;
+}
+static const studio_port_t reader = {.read_asset = read_asset};
+#define PLAIN_PORT &reader
+#else
+#define PLAIN_PORT NULL
+#endif
+
 static bool owner = true;
 static void noop(void *context) {
     (void)context;
@@ -80,7 +100,13 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
 #endif
     assert(image->data_size == storage);
     show_blue(target);
+#ifdef TEST_STUDIO_READ
+    /* A frame that fits is stored where the poster was read to. */
+    const unsigned before = reads;
+    assert(image->data == poster && image->data_size == storage);
+#else
     assert(image->data != poster && image->data_size == storage);
+#endif
 #if defined(TEST_STUDIO_NATIVE) && LVGL_VERSION_MAJOR == 9
     assert(image->data[0] == 254 && image->data[1] == 2 && image->data[2] == 3);
 #endif
@@ -93,6 +119,9 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
     assert(studio_video_frame(target.token, transparent, sizeof transparent) == STUDIO_OK);
     assert(image->data_size == sizeof transparent);
     assert(image->data[sizeof transparent - 1] == 127);
+#ifndef TEST_STUDIO_NATIVE
+    assert(image->data != poster); /* larger than the RGB565 poster */
+#endif
     expect_color(0xffff);
     studio_video_t reported;
     assert(studio_video_get(&reported) == STUDIO_OK && reported.token == target.token &&
@@ -108,6 +137,9 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
     memset(green, 0, sizeof green);
     expect_color(0x07e0);
     assert(image->data_size == 64);
+#ifdef TEST_STUDIO_READ
+    assert(image->data == poster);
+#endif
     assert(studio_video_get(&reported) == STUDIO_OK && reported.token == target.token &&
            reported.frame_bytes == sizeof transparent);
     assert(studio_video_frame(target.token, transparent, sizeof transparent) == STUDIO_OK);
@@ -116,6 +148,19 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
     assert(studio_video_frame_rgb565(target.token, NULL, 0) == STUDIO_STALE);
     assert(image->data == poster && image->data_size == storage);
     expect_color(0xf800);
+#ifdef TEST_STUDIO_READ
+    assert(reads == before + 1); /* the poster came back from the file */
+    assert(studio_video_get(&reported) == STUDIO_OK);
+    show_blue(reported);
+    failing = 1;
+    assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_OK);
+    assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_STALE);
+    expect_color(0x001f); /* the frame stays until the poster can be read */
+    assert(studio_video_get(&reported) == STUDIO_OK);
+    assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_OK);
+    assert(reads == before + 3 && image->data == poster && image->data_size == storage);
+    expect_color(0xf800);
+#endif
 }
 
 int main(void) {
@@ -138,7 +183,14 @@ int main(void) {
     lv_display_set_flush_cb(display, flush);
     lv_obj_t *host = lv_display_get_screen_active(display);
 #endif
-    const studio_port_t hooks = {NULL, noop, noop, is_owner, NULL, NULL, NULL};
+    const studio_port_t hooks = {
+        .lock = noop,
+        .unlock = noop,
+        .is_ui_thread = is_owner,
+#ifdef TEST_STUDIO_READ
+        .read_asset = read_asset,
+#endif
+    };
     assert(studio_start(host, &hooks) == STUDIO_OK);
     studio_video_t a = current("clip1", 0xf800), other;
     assert(studio_video_get(NULL) == STUDIO_INVALID);
@@ -196,7 +248,7 @@ int main(void) {
     assert(sibling && !lv_obj_has_flag(sibling, LV_OBJ_FLAG_HIDDEN));
     assert(studio_stop() == STUDIO_OK);
     assert(studio_video_get(&other) == STUDIO_INVALID);
-    assert(studio_start(host, NULL) == STUDIO_OK);
+    assert(studio_start(host, PLAIN_PORT) == STUDIO_OK);
     assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
     show_blue(current("clip1", 0xf800));
     assert(studio_stop() == STUDIO_OK);

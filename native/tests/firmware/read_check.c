@@ -1,0 +1,219 @@
+#include "studio_ui.h"
+#include "assets/studio_assets.h"
+
+#undef NDEBUG
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+/* Runs against the sequence fixture exported for a board that reads its
+ * images from storage. The working directory is the fixture's firmware. */
+static uint16_t pixels[STUDIO_WIDTH * STUDIO_HEIGHT];
+#if LVGL_VERSION_MAJOR == 8
+typedef lv_img_dsc_t image_t;
+#define image_source lv_img_get_src
+#define BYTES_PER_PIXEL 3
+static void flush(lv_disp_drv_t *driver, const lv_area_t *area, lv_color_t *data) {
+    (void)area;
+    (void)data;
+    lv_disp_flush_ready(driver);
+}
+#else
+typedef lv_image_dsc_t image_t;
+#define image_source lv_image_get_src
+#define BYTES_PER_PIXEL 4
+static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
+    (void)area;
+    (void)data;
+    lv_display_flush_ready(display);
+}
+#endif
+
+static FILE *file;
+static int context;
+static unsigned reads, bytes_read;
+static unsigned fail_from = ~0u; /* index of the first read that fails */
+static bool foreign;             /* the flash holds the file of another export */
+
+static bool read_asset(void *user, uint32_t offset, void *buffer, uint32_t size) {
+    assert(user == &context && size && offset <= STUDIO_ASSET_BYTES && size <= STUDIO_ASSET_BYTES - offset);
+    if (reads++ >= fail_from)
+        return false;
+    if (fseek(file, (long)offset, SEEK_SET) || fread(buffer, 1, size, file) != size)
+        return false;
+    if (foreign && offset == 0)
+        ((uint8_t *)buffer)[12] ^= 1;
+    bytes_read += size;
+    return true;
+}
+
+static void check_pixel(const uint8_t *p, uint8_t r, uint8_t g, uint8_t b, uint8_t alpha) {
+#if LVGL_VERSION_MAJOR == 8
+    const uint16_t rgb565 = ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3);
+    assert(p[0] == (rgb565 & 255) && p[1] == (rgb565 >> 8) && p[2] == alpha);
+#else
+    assert(p[0] == b && p[1] == g && p[2] == r && p[3] == alpha);
+#endif
+}
+
+static const uint16_t colors[] = {0xf800, 0x07e0, 0x001f};
+enum { FRAME = 41 * 17 * 2, STILL = 32 * 48 * BYTES_PER_PIXEL };
+
+/* Every pixel of the one frame that a sequence holds in RAM. */
+static void check_frame(const image_t *image, unsigned frame) {
+    assert(image->data_size == FRAME);
+    for (unsigned i = 0; i < FRAME; i += 2)
+        assert((image->data[i] | (image->data[i + 1] << 8)) == colors[frame]);
+}
+
+int main(void) {
+    file = fopen("assets/studio_assets.bin", "rb");
+    assert(file && !fseek(file, 0, SEEK_END) && ftell(file) == (long)STUDIO_ASSET_BYTES);
+    lv_init();
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_draw_buf_t buffer;
+    lv_disp_drv_t driver;
+    lv_disp_draw_buf_init(&buffer, pixels, NULL, STUDIO_WIDTH * STUDIO_HEIGHT);
+    lv_disp_drv_init(&driver);
+    driver.hor_res = STUDIO_WIDTH;
+    driver.ver_res = STUDIO_HEIGHT;
+    driver.full_refresh = true;
+    driver.draw_buf = &buffer;
+    driver.flush_cb = flush;
+    lv_disp_t *display = lv_disp_drv_register(&driver);
+    lv_obj_t *host = lv_disp_get_scr_act(display);
+#else
+    lv_display_t *display = lv_display_create(STUDIO_WIDTH, STUDIO_HEIGHT);
+    lv_display_set_buffers(display, pixels, NULL, sizeof pixels, LV_DISPLAY_RENDER_MODE_FULL);
+    lv_display_set_flush_cb(display, flush);
+    lv_obj_t *host = lv_display_get_screen_active(display);
+#endif
+    const studio_port_t port = {.context = &context, .read_asset = read_asset};
+    const studio_port_t unreadable = {.context = &context};
+
+    /* The callback is required, and the file must be the one of this export. */
+    assert(studio_start(host, NULL) == STUDIO_INVALID);
+    assert(studio_start(host, &unreadable) == STUDIO_INVALID && reads == 0);
+    fail_from = 0;
+    assert(studio_start(host, &port) == STUDIO_INVALID && reads == 1);
+    fail_from = ~0u;
+    foreign = true;
+    assert(studio_start(host, &port) == STUDIO_INVALID && reads == 2);
+    foreign = false;
+    assert(studio_current_page() == STUDIO_PAGE_INVALID && lv_obj_get_child(host, 0) == NULL);
+
+    /* A read that fails while the page is built leaves nothing behind. The
+       header is read 0, the three images are reads 1 to 3. */
+    for (unsigned failing = 1; failing <= 3; ++failing) {
+        reads = 0;
+        fail_from = failing;
+        assert(studio_start(host, &port) == STUDIO_BUILD_FAILED && reads == failing + 1);
+        assert(studio_current_page() == STUDIO_PAGE_INVALID && lv_obj_get_child(host, 0) == NULL);
+    }
+    fail_from = ~0u;
+
+    reads = bytes_read = 0;
+    assert(studio_start(host, &port) == STUDIO_OK);
+    /* One frame of each sequence and the still image, never all frames. */
+    assert(reads == 4 && bytes_read == 16 + 2 * FRAME + STILL);
+    lv_obj_t *page = lv_obj_get_child(host, 0);
+    const image_t *fast = image_source(lv_obj_get_child(page, 0));
+    const image_t *slow = image_source(lv_obj_get_child(page, 1));
+    const image_t *still = image_source(lv_obj_get_child(page, 2));
+    const uint8_t *const fast_buffer = fast->data, *const slow_buffer = slow->data;
+    assert(fast_buffer != slow_buffer && still->data_size == STILL);
+#if LVGL_VERSION_MAJOR == 8
+    assert(fast->header.cf == LV_IMG_CF_TRUE_COLOR && still->header.cf == LV_IMG_CF_TRUE_COLOR_ALPHA);
+#else
+    assert(fast->header.cf == LV_COLOR_FORMAT_RGB565 && fast->header.stride == 82);
+    assert(still->header.cf == LV_COLOR_FORMAT_ARGB8888 && still->header.stride == 128);
+#endif
+    for (unsigned i = 0; i < 32 * 48; ++i)
+        check_pixel(still->data + i * BYTES_PER_PIXEL, i * 4, i * 4 + 1, i * 4 + 2, i * 4 + 3);
+
+    /* A frame is read when it is due, into the buffer of its own object. */
+    const unsigned samples[] = {0, 79, 80, 160, 240, 480, 650};
+    unsigned elapsed = 0, expected = reads;
+    unsigned a = 0, b = 0;
+    for (unsigned i = 0; i < sizeof samples / sizeof *samples; ++i) {
+        lv_tick_inc(samples[i] - elapsed);
+        elapsed = samples[i];
+        lv_timer_handler();
+        lv_refr_now(display);
+        const unsigned next_a = elapsed / 80 % 3, next_b = elapsed / 160 % 3;
+        expected += (next_a != a) + (next_b != b);
+        a = next_a;
+        b = next_b;
+        assert(reads == expected && fast->data == fast_buffer && slow->data == slow_buffer);
+        check_frame(fast, a);
+        check_frame(slow, b);
+        assert(pixels[0] == colors[a] && pixels[41] == colors[b]);
+    }
+
+    /* t=650: fast shows frame 2, slow frame 1. A failed read keeps the frame
+       on screen, and the next tick reads the frame that is due by then. */
+    fail_from = reads;
+    lv_tick_inc(70); /* t=720: fast is due for frame 0 */
+    lv_timer_handler();
+    lv_refr_now(display);
+    assert(reads == expected + 1 && pixels[0] == colors[2] && pixels[41] == colors[1]);
+    fail_from = ~0u;
+    lv_tick_inc(80); /* t=800: fast frame 1, slow frame 2 */
+    lv_timer_handler();
+    lv_refr_now(display);
+    assert(reads == expected + 3 && pixels[0] == colors[1] && pixels[41] == colors[2]);
+    check_frame(fast, 1);
+    check_frame(slow, 2);
+    expected = reads;
+
+    /* A hidden parent keeps its frames and reads nothing. Both sequences
+       were 0 ms into their frames and continue from there. */
+    assert(studio_post(STUDIO_PUSH, studio_page_index("child")) == STUDIO_OK);
+    assert(studio_process() == STUDIO_OK);
+    lv_tick_inc(320);
+    lv_timer_handler();
+    assert(reads == expected);
+    assert(studio_post(STUDIO_BACK, 0) == STUDIO_OK);
+    assert(studio_process() == STUDIO_OK);
+    assert(page == lv_obj_get_child(host, 0) && reads == expected);
+    lv_tick_inc(79);
+    lv_timer_handler();
+    assert(reads == expected);
+    lv_tick_inc(1);
+    lv_timer_handler();
+    lv_refr_now(display);
+    assert(reads == expected + 1 && pixels[0] == colors[2] && pixels[41] == colors[2]);
+
+    /* A page that cannot be read is not shown, and the current one stays. */
+    assert(studio_post(STUDIO_PUSH, studio_page_index("child")) == STUDIO_OK);
+    assert(studio_process() == STUDIO_OK);
+    assert(studio_post(STUDIO_PUSH, studio_page_index("child")) == STUDIO_OK);
+    assert(studio_process() == STUDIO_OK); /* evicts the home page */
+    fail_from = reads + 1;
+    assert(studio_post(STUDIO_ROOT, 0) == STUDIO_OK);
+    assert(studio_process() == STUDIO_BUILD_FAILED);
+    assert(studio_current_page() == studio_page_index("child") && studio_stack_size() == 3);
+    fail_from = ~0u;
+    assert(studio_post(STUDIO_ROOT, 0) == STUDIO_OK);
+    assert(studio_process() == STUDIO_OK && studio_stack_size() == 1);
+    lv_refr_now(display);
+    assert(pixels[0] == colors[0] && pixels[41] == colors[0]);
+
+    assert(studio_stop() == STUDIO_OK);
+    lv_tick_inc(500);
+    lv_timer_handler();
+    reads = 0;
+    assert(studio_start(host, &port) == STUDIO_OK && reads == 4);
+    lv_refr_now(display);
+    assert(pixels[0] == colors[0] && pixels[41] == colors[0]);
+    assert(studio_stop() == STUDIO_OK);
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_remove(display);
+    if (driver.draw_ctx)
+        lv_mem_free(driver.draw_ctx);
+#else
+    lv_display_delete(display);
+#endif
+    fclose(file);
+    return 0;
+}

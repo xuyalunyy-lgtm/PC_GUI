@@ -76,6 +76,14 @@ void saveSettings(const RamSettings &s) {
     prefs.setValue("stacksKiB", s.stacks / 1024);
     prefs.setValue("reserveKiB", s.reserve / 1024);
 }
+// A project that reads its images delivers their pixels as a file for an SD
+// card or an external flash. Only the rest is part of the firmware image.
+qint64 imageFile(const ResourceResult &r) {
+    return r.ram.readImages ? r.flash.images + r.flash.animations : 0;
+}
+qint64 firmwareFlash(const ResourceResult &r) {
+    return r.flash.total() - imageFile(r);
+}
 QString shortage(const RamReport &r) {
     return r.poolMissing() ? "LVGL 池少 " + sizeText(r.poolMissing()) + "，预算已按所需容量补足。"
                            : QString();
@@ -396,7 +404,7 @@ void ResourcePanel::markPending() {
         currentOnly->setChecked(false);
     }
     summary->setText(edit ? "资源分析  ·  正在估算…"
-                          : "资源分析    Flash ≈ " + sizeText(monitor.result().flash.total()) + "    RAM …");
+                          : "资源分析    Flash ≈ " + sizeText(firmwareFlash(monitor.result())) + "    RAM …");
     summary->setToolTip("正在更新资源预估");
     edition->setText("LVGL " + doc.version() + "    正在估算…");
     if (edit)
@@ -432,7 +440,7 @@ void ResourcePanel::refresh() {
         const bool same = serial == result.serial;
         baselineFlash = same ? previousFlash : 0;
         baselinePeak = same && previousSettings == ram.settings ? previousPeak : 0;
-        previousFlash = flash.total();
+        previousFlash = firmwareFlash(result);
         previousPeak = ram.peak;
     } else if (!(previousSettings == ram.settings)) {
         baselinePeak = 0;
@@ -441,8 +449,10 @@ void ResourcePanel::refresh() {
     previousSettings = ram.settings;
     serial = result.serial;
     revision = result.revision;
-    const auto total = sizeText(flash.total()), active = sizeText(ram.total()), peak = sizeText(ram.peak);
-    summary->setText("资源分析   Flash ≈ " + total + "   设备 RAM ≈ " + sizeText(ram.device.total()));
+    const qint64 firmware = firmwareFlash(result), file = imageFile(result);
+    const auto total = sizeText(firmware), active = sizeText(ram.total()), peak = sizeText(ram.peak);
+    summary->setText("资源分析   Flash ≈ " + total + (file ? "   图片文件 ≈ " + sizeText(file) : QString()) +
+                     "   设备 RAM ≈ " + sizeText(ram.device.total()));
     summary->setToolTip("UI 当前 " + active + "，峰值 " + peak + "。\n设备峰值约 " +
                         sizeText(ram.devicePeak.total()) + "，仅含已设项目。" + shortage(ram) +
                         "\n点击展开明细，或按 Ctrl+Shift+R。");
@@ -454,8 +464,10 @@ void ResourcePanel::refresh() {
                 .toHtmlEscaped()
                 .replace("\n", "<br>"));
     };
-    amount(flashValue, flash.total(), delta(flash.total(), baselineFlash),
-           "图片、动图、字体、代码与常量，跨页去重");
+    amount(flashValue, firmware, delta(firmware, baselineFlash),
+           file ? "字体、代码与常量。图片和动图另有 " + sizeText(file) +
+                      "，在 studio_assets.bin 里，放在 SD 卡或外部 Flash"
+                : QString("图片、动图、字体、代码与常量，跨页去重"));
     amount(ramValue, ram.total(), {}, "当前页、保留父页、常驻开销与一帧视频");
     amount(peakValue, ram.peak, delta(ram.peak, baselinePeak), ram.peakPath);
     amount(deviceValue, ram.device.total(), {}, "含 UI、显示缓冲、独立输入和已设预留。未设置项另计。");
@@ -557,14 +569,21 @@ void ResourcePanel::updateDetails() {
         return "<td width='48%' valign='top'><b>" + title + "</b><table width='100%' cellspacing='3'>" +
                rows + "</table></td>";
     };
-    const QString flash = pair("静图与视频封面", f.images) + pair("动图全部帧", f.animations) +
-                          pair("字体字形", f.fonts) + pair("控件与页面常量", f.metadata) +
-                          pair("生成代码", f.code);
+    const QString pictures = pair("静图与视频封面", f.images) + pair("动图全部帧", f.animations);
+    const QString program =
+        pair("字体字形", f.fonts) + pair("控件与页面常量", f.metadata) + pair("生成代码", f.code);
+    // The file of a project that reads its images is listed apart from the
+    // firmware image that has to fit the chip.
+    const QString flash =
+        r.readImages
+            ? program + "<tr><td colspan='2'><br><b>图片文件（SD 卡或外部 Flash）</b></td></tr>" + pictures
+            : pictures + program;
     const QString ram = pair("生成模块静态区", r.staticBytes) + pair("LVGL 常驻", r.resident) +
                         pair("当前页对象", r.current) + pair("保留父页对象", r.parents) +
                         pair("视频帧缓冲", r.video);
-    QString html = "<table width='100%' cellspacing='4'><tr>" + col("工程 Flash", flash) +
-                   "<td width='4%'></td>" + col("UI 当前 RAM", ram) + "</tr></table>";
+    QString html = "<table width='100%' cellspacing='4'><tr>" +
+                   col(r.readImages ? "片内 Flash" : "工程 Flash", flash) + "<td width='4%'></td>" +
+                   col("UI 当前 RAM", ram) + "</tr></table>";
     html += "<p><b>UI 峰值 " + sizeText(r.peak) + "</b>　" + r.peakPath.toHtmlEscaped() + "</p>";
     if (compiledRevision == revision && measuredFlash >= 0 && measuredRam >= 0)
         html += "<p><b>主机编译实测</b>　Flash " + exact(measuredFlash) + "　静态 RAM " + exact(measuredRam) +
@@ -613,6 +632,11 @@ void ResourcePanel::updateDevice() {
                 .arg(height)
                 .arg(s.depth)
                 .arg(mode, videoModes(result.version).at(int(s.video)));
+    if (r.readImages)
+        html += QString("<p>图片读入 RAM：像素在 SD 卡或外部 Flash，创建页面时读入 LVGL 堆，%1。"
+                        "视频帧不大于封面时写入封面的缓冲区。可在页面属性的“图片读取”里更改。</p>")
+                    .arg(project["imageAccess"] == "readahead" ? "动图保留两帧，下一帧由读帧任务后台预读"
+                                                               : "动图只保留一帧");
     html += "<p>LVGL 堆峰值 " + sizeText(r.heapPeak()) + "。" +
             (s.pool ? "固定池 " + sizeText(s.pool) + " 已包含用量，额外只计剩余预留。"
                     : QString("未指定固定池，按实际场景所需的堆容量估算。")) +

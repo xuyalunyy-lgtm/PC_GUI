@@ -3,10 +3,15 @@
 #include "components/widget_image.h"
 
 /* Video is an optional overlay on a generated still image. The board owns
-   the decoder. A visible control needs at most one copy of a decoded frame. */
+   the decoder. A visible control needs at most one copy of a decoded frame.
+   With STUDIO_IMAGE_READ the poster is in RAM too, and can be read again:
+   a frame that fits takes its place, so playback needs no second buffer. */
 typedef struct video_image {
     studio_image_t image; /* first member, also used by LVGL's delete callback */
-    uint8_t *frame;
+    uint8_t *frame; /* shown whenever it is set */
+#ifdef STUDIO_IMAGE_READ
+    bool overwritten; /* a frame is where the poster was read to */
+#endif
     uint32_t token;
     lv_obj_t *object;
     const widget_t *widget;
@@ -67,15 +72,69 @@ static void show_video(video_image_t *video, const uint8_t *data, bool compact)
 #endif
 }
 
+#ifdef STUDIO_IMAGE_READ
+static uint32_t poster_bytes(const video_image_t *video)
+{
+    const widget_t *w = video->widget;
+    return (uint32_t)w->width * (uint32_t)w->height * (w->flags & IMAGE_RGB565 ? 2u : STUDIO_IMAGE_BYTES);
+}
+#endif
+
+static const uint8_t *poster(const video_image_t *video)
+{
+#ifdef STUDIO_IMAGE_READ
+    return (const uint8_t *)(video + 1); /* read into the same block at creation */
+#else
+    return video->widget->data;
+#endif
+}
+
 static void restore_poster(video_image_t *video)
 {
     video->token = next_video_token();
-    if (video->frame) {
+#ifdef STUDIO_IMAGE_READ
+    if (video->overwritten) {
         studio_uncache_image(&video->image);
-        show_video(video, video->widget->data, video->widget->flags & IMAGE_RGB565);
-        STUDIO_IMAGE_FREE(video->frame);
+        /* After a failed read the control keeps what it shows, and the next
+           call reads again. The buffer may then hold a part of the poster. */
+        if (!studio_read_asset(*(const uint32_t *)video->widget->data, video + 1, poster_bytes(video))) {
+            lv_obj_invalidate(video->object);
+            return;
+        }
+        video->overwritten = false;
+    } else
+#endif
+    if (!video->frame) return;
+    studio_uncache_image(&video->image);
+    show_video(video, poster(video), video->widget->flags & IMAGE_RGB565);
+    if (video->frame) STUDIO_IMAGE_FREE(video->frame);
+    video->frame = NULL;
+}
+
+/* Where a frame of this size is stored, NULL without memory. A frame that is
+   on screen stays valid in that case. */
+static uint8_t *frame_buffer(video_image_t *video, uint32_t stored)
+{
+#ifdef STUDIO_IMAGE_READ
+    if (stored <= poster_bytes(video)) {
+        if (video->frame) STUDIO_IMAGE_FREE(video->frame);
         video->frame = NULL;
+        video->overwritten = true;
+        return (uint8_t *)(video + 1);
     }
+#endif
+    if (!video->frame || video->image.data_size != stored) {
+        uint8_t *next;
+        if (!video->frame) next = STUDIO_IMAGE_ALLOC(stored);
+#if LVGL_VERSION_MAJOR == 8
+        else next = lv_mem_realloc(video->frame, stored);
+#else
+        else next = lv_realloc(video->frame, stored);
+#endif
+        if (!next) return NULL;
+        video->frame = next;
+    }
+    return video->frame;
 }
 
 static video_image_t *page_video(void)
@@ -149,26 +208,17 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
 #endif
         const uint32_t stored = compact ? count * 2u : bytes;
         studio_uncache_image(&video->image);
-        if (!video->frame || video->image.data_size != stored) {
-            uint8_t *next;
-            if (!video->frame) next = STUDIO_IMAGE_ALLOC(stored);
-#if LVGL_VERSION_MAJOR == 8
-            else next = lv_mem_realloc(video->frame, stored);
-#else
-            else next = lv_realloc(video->frame, stored);
-#endif
-            if (!next) {
-                studio_ctx.busy = false;
-                return STUDIO_BUILD_FAILED;
-            }
-            video->frame = next;
+        uint8_t *dest = frame_buffer(video, stored);
+        if (!dest) {
+            studio_ctx.busy = false;
+            return STUDIO_BUILD_FAILED;
         }
 #if @COMPACT_VIDEO@
-        if (compact && !rgb565) copy_opaque_frame(video->frame, pixels, count);
+        if (compact && !rgb565) copy_opaque_frame(dest, pixels, count);
         else
 #endif
-            memcpy(video->frame, pixels, stored);
-        show_video(video, video->frame, compact);
+            memcpy(dest, pixels, stored);
+        show_video(video, dest, compact);
     }
     studio_ctx.busy = false;
     return STUDIO_OK;

@@ -2,6 +2,7 @@
    its matching LVGL library. stdin and stdout carry exactly one command and
    one frame at a time, with no unsolicited frame on startup. */
 #include "studio_ui.h"
+#include "core/studio_features.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,16 @@
 
 #if LV_COLOR_DEPTH != 16 || LVGL_VERSION_PATCH != 0
 #error "Simulator requires the same RGB565 LVGL build as the preview"
+#endif
+
+#ifdef STUDIO_IMAGE_READ
+/* The asset file is linked into this program. A board reads it from flash. */
+extern const uint8_t studio_sim_pixels[];
+static bool read_asset(void *context, uint32_t offset, void *buffer, uint32_t size) {
+    (void)context;
+    memcpy(buffer, studio_sim_pixels + offset, size);
+    return true;
+}
 #endif
 
 #if LVGL_VERSION_MAJOR == 8
@@ -120,7 +131,12 @@ static bool start(void) {
     lv_obj_remove_style_all(host);
     lv_obj_clear_flag(host, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_scrollbar_mode(host, LV_SCROLLBAR_MODE_OFF);
-    const studio_port_t port = {.on_confirm = confirm};
+    const studio_port_t port = {
+        .on_confirm = confirm,
+#ifdef STUDIO_IMAGE_READ
+        .read_asset = read_asset,
+#endif
+    };
     if (studio_start(host, &port) != STUDIO_OK)
         return false;
     initial_page = studio_current_page();

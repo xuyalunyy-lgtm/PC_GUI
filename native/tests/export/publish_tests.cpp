@@ -345,6 +345,32 @@ int main(int argc, char **argv) {
         assert(!deliver(out, fewer) && read(outside) == "user");
     }
     write(out.filePath(record), withManifest(fewer).value(record));
+    // A project that reads its images delivers one binary file and its
+    // offsets. No other name is accepted next to them.
+    {
+        const QDir reading(tmp.filePath("读取"));
+        assert(reading.mkpath("."));
+        Files assets{{header, "API"},
+                     {"更新清单.md", "v1"},
+                     {"firmware/ui_sources.txt", "list"},
+                     {"firmware/ui_sources.cmake", "sources"},
+                     {"firmware/assets/studio_assets.h", "offsets"},
+                     {"firmware/assets/studio_assets.c", "table"},
+                     {"firmware/assets/studio_assets.bin", QByteArray("\0pixels\r\n", 9)}};
+        assert(deliver(reading, assets));
+        assert(read(reading.filePath("firmware/assets/studio_assets.bin")) == QByteArray("\0pixels\r\n", 9));
+        assert(read(reading.filePath("firmware/ui_sources.txt")) == "assets/studio_assets.c\n");
+        for (const auto *name : {"firmware/assets/studio_other.bin", "firmware/assets/images/studio_a.bin",
+                                 "firmware/studio_assets.bin"}) {
+            auto wrong = assets;
+            wrong.insert(name, "pixels");
+            assert(!deliver(reading, wrong));
+        }
+        assets.remove("firmware/assets/studio_assets.c");
+        assets.remove("firmware/assets/studio_assets.bin");
+        assert(deliver(reading, assets));
+        assert(!QFile::exists(reading.filePath("firmware/assets/studio_assets.bin")));
+    }
     std::error_code ec;
     const auto alias = out.filePath("firmware/assets/fonts");
     const auto unrelated = tmp.filePath("unrelated");
