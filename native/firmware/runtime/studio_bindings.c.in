@@ -9,8 +9,10 @@
 void studio_show(lv_obj_t *obj, const widget_t *w, bool visible)
 {
 #ifdef STUDIO_HAS_VIDEO
-    if (!visible && (w->flags & IMAGE_ASSET) && w->intent_id)
-        studio_hide_video(obj);
+    if ((w->flags & IMAGE_ASSET) && w->intent_id) {
+        if (!visible) studio_hide_video(obj);
+        else if (lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) studio_reshow_video(obj);
+    }
 #endif
 #if defined(STUDIO_USE_DROPDOWN) && STUDIO_USE_DROPDOWN
     if (!visible && w->kind == STUDIO_WIDGET_DROPDOWN && lv_dropdown_is_open(obj))

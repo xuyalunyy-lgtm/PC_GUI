@@ -153,20 +153,41 @@ private slots:
         QVERIFY(ahead.peak >= read.peak); // also covers synchronous fallback
         doc["imageAccess"] = "read";
         doc["pages"] = QJsonArray{page("A", {video(20), push("B")}), page("B", {small})};
+        // A push reads the poster of A back before it builds B, so that
+        // buffer is gone again when B takes its memory. Afterwards the
+        // animation of B changes frames while A is kept below.
         const auto transition = estimateRam(doc, {});
-        QCOMPARE(transition.peak, transition.total() + transition.pages[1].objects + 20 * 20 * 2);
-        QVERIFY(transition.peakPath.contains("恢复视频封面"));
+        QCOMPARE(transition.peak, transition.total() + transition.pages[1].objects + 13 * 10 * 2);
+        QVERIFY(transition.peakPath.contains("动图换帧"));
+        QVERIFY(transition.total() + 20 * 20 * 2 < transition.peak);
         // An alpha frame is held outside the RGB565 poster. The poster's
-        // unused inline area can take the read without another allocation.
+        // unused inline area can take the read without another allocation,
+        // and the frame is given back before B is built.
         RamSettings alpha;
         alpha.video = RamSettings::Video::NativeAlpha;
         const auto separate = estimateRam(doc, {}, alpha);
-        QCOMPARE(separate.peak, separate.total() + separate.pages[1].objects);
+        QCOMPARE(separate.video, 20 * 20 * 4);
+        QCOMPARE(separate.peak, separate.total());
+        // Reading in place takes no temporary buffer anywhere.
+        doc["imageSwap"] = "inplace";
+        const auto bare = estimateRam(doc, {});
+        QCOMPARE(bare.peak, bare.total() + bare.pages[1].objects);
+        QVERIFY(!bare.peakPath.contains("临时缓冲") && bare.note.contains("原地读取"));
+        doc["pages"] = QJsonArray{page("A", {small, large, video(15)})};
+        const auto still = estimateRam(doc, {});
+        QCOMPARE(still.peak, still.total());
+        QCOMPARE(still.total(), read.total());
+        QVERIFY(still.pages[0].widgets[0].detail.contains("原地读取"));
+        doc["imageAccess"] = "direct"; // nothing is read, so the choice changes nothing
+        const auto mapped = estimateRam(doc, {});
+        doc.remove("imageSwap");
+        QCOMPARE(mapped.peak, estimateRam(doc, {}).peak);
     }
 
     void retainedStackAndPeak() {
-        // A -> B -> C -> D. While C is being built, A and B still exist,
-        // only B has a decoded frame. D is smaller and cannot cause a higher peak.
+        // A -> B -> C -> D. B plays the largest video while A is kept below.
+        // Its frame is given back before C is built, so building C needs
+        // less than playing on B does. D is smaller still.
         const auto doc = scene({page("A", {video(2), push("B")}), page("B", {video(90), push("C")}),
                                 page("C", {video(20), push("D")}), page("D")});
         const auto r = estimateRam(doc, {"A", "B", "C"});
@@ -174,15 +195,15 @@ private slots:
         QCOMPARE(r.current, r.pages[2].objects);
         QCOMPARE(r.video, 800);
         QCOMPARE(r.total(), r.staticBytes + r.resident + r.parents + r.current + r.video);
-        QCOMPARE(r.peak,
-                 r.staticBytes + r.resident + r.pages[0].objects + r.pages[1].total() + r.pages[2].objects);
-        QVERIFY(r.peakPath.contains("页面A → 页面B → 页面C"));
+        QCOMPARE(r.peak, r.staticBytes + r.resident + r.pages[0].objects + r.pages[1].total());
+        QVERIFY(r.peakPath.contains("页面A → 页面B") && r.peakPath.contains("停留"));
+        QVERIFY(r.pages[1].video > r.pages[2].objects);
         // A previously discarded parent must not be resurrected on Back.
         auto back = estimateRam(doc, {"B"});
         QCOMPARE(back.parents, 0);
         QCOMPARE(back.peak, r.peak);
         auto inFlight = estimateRam(doc, {"A", "B"});
-        QCOMPARE(inFlight.peak, inFlight.total() + inFlight.pages[2].objects);
+        QCOMPARE(inFlight.peak, inFlight.total());
         QCOMPARE(inFlight.peak, r.peak);
     }
 
@@ -222,9 +243,10 @@ private slots:
         doc["pages"] = QJsonArray{page("A", {clip, button}), page("B")};
         const auto bound = estimateRam(doc, {"A"});
         QCOMPARE(bound.video, 20000);
-        QCOMPARE(bound.peak, bound.total() + bound.pages[1].objects);
+        // Playing needs more than the push to B, which gives the frame back first.
+        QCOMPARE(bound.peak, bound.total());
         const auto paused = estimateRam(doc, {"B", "A"});
-        QCOMPARE(paused.peak, paused.total() + paused.pages[1].objects);
+        QCOMPARE(paused.peak, paused.total());
         const auto empty = estimateRam(scene({}), {});
         QCOMPARE(empty.total(), empty.peak);
     }

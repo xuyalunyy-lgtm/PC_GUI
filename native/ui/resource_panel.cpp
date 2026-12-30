@@ -634,10 +634,12 @@ void ResourcePanel::updateDevice() {
                 .arg(mode, videoModes(result.version).at(int(s.video)));
     if (r.readImages)
         html += QString("<p>图片从 SD 卡或外部 Flash 读入 LVGL 堆，%1。"
-                        "视频帧不大于封面时复用封面缓冲，恢复封面时临时再读一帧。"
-                        "可在页面属性的“图片读取”里更改。</p>")
+                        "视频帧不大于封面时复用封面缓冲，%2。"
+                        "可在页面属性的“图片读取”和“换帧方式”里更改。</p>")
                     .arg(project["imageAccess"] == "readahead" ? "动图按两帧估算，含后台预读的下一帧"
-                                                               : "动图常驻一帧，峰值另计换帧临时缓冲");
+                         : project["imageSwap"] == "inplace"   ? "动图常驻一帧，换帧时原地读取"
+                                                               : "动图常驻一帧，峰值另计换帧临时缓冲",
+                         project["imageSwap"] == "inplace" ? "恢复封面时原地读回" : "恢复封面时临时再读一帧");
     html += "<p>LVGL 堆峰值 " + sizeText(r.heapPeak()) + "。" +
             (s.pool ? "固定池 " + sizeText(s.pool) + " 已包含用量，额外只计剩余预留。"
                     : QString("未指定固定池，按实际场景所需的堆容量估算。")) +

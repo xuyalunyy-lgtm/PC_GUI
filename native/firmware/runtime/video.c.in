@@ -11,6 +11,7 @@ typedef struct video_image {
     uint8_t *frame; /* shown whenever it is set */
 #ifdef STUDIO_IMAGE_READ
     bool overwritten; /* a frame is where the poster was read to */
+    bool unrestored; /* left or hidden while the poster could not be read back */
 #endif
     uint32_t token;
     lv_obj_t *object;
@@ -115,6 +116,9 @@ static bool end_presentation(video_image_t *video, bool hiding)
 {
     const bool restored = restore_poster(video);
     if (restored || hiding) video->token = next_video_token();
+#ifdef STUDIO_IMAGE_READ
+    video->unrestored = !restored && hiding;
+#endif
     return restored;
 }
 
@@ -258,6 +262,22 @@ void studio_hide_video(lv_obj_t *obj)
             break;
         }
     }
+}
+
+/* A video comes back into view: its control is shown again, or with NULL
+   the page on top has returned from below. If its poster could not be read
+   back when it went away, the last frame is still there. Read once more. */
+void studio_reshow_video(lv_obj_t *obj)
+{
+#ifdef STUDIO_IMAGE_READ
+    for (video_image_t *v = live_videos; v; v = v->next) {
+        if (obj ? v->object != obj : lv_obj_get_parent(v->object) != studio_top()->root) continue;
+        if (v->unrestored && restore_poster(v)) v->unrestored = false;
+        break;
+    }
+#else
+    (void)obj;
+#endif
 }
 
 lv_obj_t *studio_video_object(const widget_t *widget)

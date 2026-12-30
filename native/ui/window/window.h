@@ -127,7 +127,7 @@ private:
     void updateMonitor();
     QComboBox *signal = nullptr, *action, *draftSignal = nullptr, *draftAction, *draftTarget, *manualAlarm,
               *manualDoor;
-    QComboBox *imageAccess;
+    QComboBox *imageAccess, *imageSwap;
     // Data points of the project: the choices of every binding, the values
     // of the simulated device, and the dialog that defines them.
     QComboBox *textSource = nullptr, *valueSource = nullptr;

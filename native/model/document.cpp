@@ -96,6 +96,8 @@ static QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded,
     if (doc.contains("imageAccess") && doc["imageAccess"] != "direct" && doc["imageAccess"] != "read" &&
         doc["imageAccess"] != "readahead")
         return "图片读取方式 imageAccess 应为 direct、read 或 readahead。";
+    if (doc.contains("imageSwap") && doc["imageSwap"] != "staged" && doc["imageSwap"] != "inplace")
+        return "换帧方式 imageSwap 应为 staged 或 inplace。";
     const QJsonArray pages = doc["pages"].toArray();
     if (doc.contains("simulation")) {
         auto config = doc["simulation"].toObject();

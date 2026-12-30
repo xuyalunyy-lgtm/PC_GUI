@@ -156,6 +156,7 @@ const lv_font_t *studio_project_font(uint16_t pixels);
 lv_obj_t *studio_create_video(lv_obj_t *root, const widget_t *widget);
 void studio_hide_video(lv_obj_t *obj);
 void studio_suspend_video(void);
+void studio_reshow_video(lv_obj_t *obj);
 lv_obj_t *studio_video_object(const widget_t *widget);
 #endif
 

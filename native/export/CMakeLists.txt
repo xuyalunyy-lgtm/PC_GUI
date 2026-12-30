@@ -120,6 +120,16 @@ if(BUILD_TESTING)
                 WORKING_DIRECTORY "${sequences}-ahead/${version}/firmware")
             set_tests_properties(studio_video_read${tag} PROPERTIES
                 WORKING_DIRECTORY "${videos}-read/${version}/firmware")
+            # RAM first: the same two projects with frames and posters read
+            # over the pixels on screen instead of through a staging buffer.
+            add_firmware_check(studio_sequence_inplace${tag} "${sequences}-read" sequence_sources read_check.c
+                               -DSTUDIO_IMAGE_INPLACE=1)
+            add_firmware_check(studio_video_inplace${tag} "${videos}-read" video_sources video_check.c
+                               -DTEST_STUDIO_READ=1 -DSTUDIO_IMAGE_INPLACE=1)
+            set_tests_properties(studio_sequence_inplace${tag} PROPERTIES
+                WORKING_DIRECTORY "${sequences}-read/${version}/firmware")
+            set_tests_properties(studio_video_inplace${tag} PROPERTIES
+                WORKING_DIRECTORY "${videos}-read/${version}/firmware")
         endforeach()
     endif()
 endif()

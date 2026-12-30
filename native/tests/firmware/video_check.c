@@ -22,13 +22,15 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 #ifdef TEST_STUDIO_READ
 #include <stdio.h>
 /* Runs in the firmware directory of a fixture that reads its images. */
-static unsigned reads, failing;
+static unsigned reads, failing, passing; /* the next reads: first these pass, then those fail */
 static bool partial_failure;
 static bool read_asset(void *context, uint32_t offset, void *buffer, uint32_t size) {
     static FILE *file;
     (void)context;
     ++reads;
-    if (failing && failing--) {
+    if (passing)
+        --passing;
+    else if (failing && failing--) {
         if (partial_failure) {
             assert(file && !fseek(file, (long)offset, SEEK_SET));
             assert(fread(buffer, 1, size / 2, file) == size / 2);
@@ -178,9 +180,15 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
         assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_BUILD_FAILED);
         studio_video_t unchanged;
         assert(studio_video_get(&unchanged) == STUDIO_OK && unchanged.token == reported.token);
+#ifdef STUDIO_IMAGE_INPLACE
+        /* Read in place, half a poster is already over the frame. */
+        assert(part ? memcmp(image->data, saved, 32) && !memcmp(image->data + 32, saved + 32, 32)
+                    : !memcmp(image->data, saved, sizeof saved));
+#else
         assert(!memcmp(image->data, saved, sizeof saved));
         lv_obj_invalidate(object);
         expect_color(0x001f);
+#endif
     }
     assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_OK);
     assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_STALE);
@@ -235,13 +243,62 @@ int main(void) {
     a = current("clip1", 0xf800);
     show_blue(a);
 #ifdef TEST_STUDIO_READ
-    /* Hiding ends this presentation even if the poster cannot be read. */
+    /* Hiding ends this presentation even if the poster cannot be read. It
+       is read again when the control is shown again. While that fails too,
+       the last frame stays, or with STUDIO_IMAGE_INPLACE what was read of
+       the poster over it. */
     partial_failure = true;
+    failing = 2;
+    unsigned mark = reads;
+    apply(STUDIO_DOOR, 0);
+    apply(STUDIO_DOOR, 1);
+    assert(reads == mark + 2 && studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+#ifdef STUDIO_IMAGE_INPLACE
+    a = current("clip1", 0xf800);
+    assert(screen[3 * STUDIO_WIDTH + 9] == 0x001f);
+#else
+    a = current("clip1", 0x001f);
+#endif
+    /* Shown again without having been hidden: nothing to read. */
+    apply(STUDIO_DOOR, 1);
+    assert(reads == mark + 2);
     failing = 1;
     apply(STUDIO_DOOR, 0);
     apply(STUDIO_DOOR, 1);
+    assert(reads == mark + 4 && !failing);
+    a = current("clip1", 0xf800);
+    assert(screen[3 * STUDIO_WIDTH + 9] == 0xf800);
+    show_blue(a);
+
+    /* A push reads the poster back before it builds the next page, so the
+       two never need their memory at the same time. If the build fails,
+       this page stays, with its video at the poster and a new token. */
+    partial_failure = false;
+    mark = reads;
+    passing = 1;
+    failing = 1;
+    assert(studio_post(STUDIO_PUSH, studio_page_index("detail")) == STUDIO_OK);
+    assert(studio_process() == STUDIO_BUILD_FAILED && reads == mark + 2);
+    assert(studio_current_page() == studio_page_index("home") && studio_stack_size() == 1);
     assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
-    a = current("clip1", 0x001f);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    /* The poster cannot be read when the page is left: it is read when the
+       page comes back, before anyone sees the last frame again. */
+    failing = 1;
+    apply(STUDIO_PUSH, studio_page_index("detail"));
+    mark = reads;
+    apply(STUDIO_BACK, 0);
+    assert(reads == mark + 1 && studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0xf800);
+    show_blue(a);
+    /* Read back at the push, nothing is read on the way back. */
+    apply(STUDIO_PUSH, studio_page_index("detail"));
+    mark = reads;
+    apply(STUDIO_BACK, 0);
+    assert(reads == mark);
+    a = current("clip1", 0xf800);
+    show_blue(a);
 #endif
     apply(STUDIO_DOOR, 0);
     assert(studio_video_get(&other) == STUDIO_INVALID && !other.id && !other.token);

@@ -35,9 +35,11 @@ static unsigned reads, bytes_read;
 static unsigned fail_from = ~0u; /* index of the first read that fails */
 static bool partial_failure;
 static bool foreign; /* the flash holds the file of another export */
+static const void *last_buffer;
 
 static bool read_asset(void *user, uint32_t offset, void *buffer, uint32_t size) {
     assert(user == &context && size && offset <= STUDIO_ASSET_BYTES && size <= STUDIO_ASSET_BYTES - offset);
+    last_buffer = buffer;
     if (reads++ >= fail_from) {
         if (partial_failure) {
             assert(!fseek(file, (long)offset, SEEK_SET));
@@ -156,6 +158,15 @@ int main(void) {
         assert(pixels[0] == colors[a] && pixels[41] == colors[b]);
     }
 
+    /* The frame that is due is read into a buffer of its own and copied when
+       it is whole, or with STUDIO_IMAGE_INPLACE straight over the pixels on
+       screen. At t=650 the last read was for the fast sequence. */
+#ifdef STUDIO_IMAGE_INPLACE
+    assert(last_buffer == fast_buffer);
+#else
+    assert(last_buffer != fast_buffer && last_buffer != slow_buffer);
+#endif
+
     /* t=650: fast shows frame 2, slow frame 1. A failed read keeps the frame
        on screen, and the next tick reads the frame that is due by then. */
     fail_from = reads;
@@ -220,6 +231,27 @@ int main(void) {
     lv_tick_inc(80);
     lv_timer_handler();
     assert(reads == 5);
+#ifdef STUDIO_IMAGE_INPLACE
+    /* Read in place, the frame is torn: frame 1 above, frame 0 below. No
+       frame is whole until a read succeeds, so 160 ms later, when frame 0
+       is due again, it is read although it was the frame shown before. */
+    assert(fast->data_size == FRAME);
+    for (unsigned i = 0; i < FRAME / 2 - 1; i += 2)
+        assert((fast->data[i] | (fast->data[i + 1] << 8)) == colors[1]);
+    for (unsigned i = FRAME / 2 + 1; i < FRAME; i += 2)
+        assert((fast->data[i] | (fast->data[i + 1] << 8)) == colors[0]);
+    fail_from = ~0u;
+    lv_tick_inc(160);
+    lv_timer_handler();
+    assert(reads == 7); /* this one and the slow sequence */
+    check_frame(fast, 0);
+    lv_obj_invalidate(host);
+    lv_refr_now(display);
+    assert(pixels[0] == colors[0] && pixels[16 * STUDIO_WIDTH + 40] == colors[0]);
+    lv_tick_inc(80);
+    lv_timer_handler();
+    check_frame(fast, 1);
+#else
     check_frame(fast, 0);
     lv_obj_invalidate(host);
     lv_refr_now(display);
@@ -228,6 +260,7 @@ int main(void) {
     lv_tick_inc(80);
     lv_timer_handler();
     check_frame(fast, 2);
+#endif
     assert(studio_stop() == STUDIO_OK);
 #if LVGL_VERSION_MAJOR == 8
     lv_disp_remove(display);

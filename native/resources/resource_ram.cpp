@@ -18,6 +18,7 @@ struct Profile {
     RamSettings::Video input;
     bool ahead = false; // animations keep a second frame for the reader task
     QList<DataPoint> points = {};
+    bool inPlace = false; // frames are read over the pixels on screen
     int bytes(int lv8, int lv9) const { return v8 ? lv8 : lv9; }
 
     qint64 lvglStatic(const QSet<QString> &types) const {
@@ -62,10 +63,13 @@ struct Profile {
                 // A frame that fits is stored where the poster was read to.
                 // The only cost a null buffer leaves is the decoder's input.
                 if (loaded && pixels * storedBpp <= loaded)
-                    return {bytes(256, 316) + loaded, 0,
-                            QString("播放时复用封面缓冲，恢复封面时临时再读一帧，另计输入每像素 %1 字节")
-                                .arg(inputBpp),
-                            pixels * inputBpp};
+                    return {
+                        bytes(256, 316) + loaded, 0,
+                        QString(inPlace
+                                    ? "播放时复用封面缓冲，恢复封面时原地读回，另计输入每像素 %1 字节"
+                                    : "播放时复用封面缓冲，恢复封面时临时再读一帧，另计输入每像素 %1 字节")
+                            .arg(inputBpp),
+                        pixels * inputBpp};
                 const QString poster = loaded ? "封面读入 RAM，帧比封面大，" : QString();
                 return {
                     bytes(256, 316) + loaded, pixels * storedBpp,
@@ -81,8 +85,9 @@ struct Profile {
                     return {bytes(292, 356) + loaded + ((loaded + 3) & ~qint64(3)), 0,
                             "RAM 中保留两帧：正在显示的一帧和后台预读的下一帧"};
                 return {bytes(292, 356) + loaded, 0,
-                        loaded ? "常驻一帧，换帧时临时再读一帧，读完才更新画面"
-                               : "序列帧共用描述符和定时器，像素从 Flash 读取"};
+                        !loaded   ? "序列帧共用描述符和定时器，像素从 Flash 读取"
+                        : inPlace ? "常驻一帧，换帧时原地读取，不另占内存"
+                                  : "常驻一帧，换帧时临时再读一帧，读完才更新画面"};
             }
             return {bytes(236, 296) + loaded, 0, loaded ? "整张读入 RAM，随页面释放" : "仅图像对象和描述符"};
         }
@@ -250,7 +255,8 @@ QList<bool> afterRoot(const QList<Route> &routes, int root, int keep) {
     return seen;
 }
 
-// A push builds the destination before releasing old objects or frames.
+// A push builds the destination before releasing old objects. Only the frame
+// of a video that is playing is given back first, with its poster restored.
 // Price each live state separately: a page with a smaller UI heap may have
 // a larger decoder input. Never add the maxima of independent columns.
 void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QList<int> &live, int root) {
@@ -264,12 +270,11 @@ void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QLis
     enum class Move { Stay, Push, Back, Root };
     auto consider = [&](qint64 cost, int source, int target, Move move, auto &&getPath) {
         // Synchronous reads are serialized on the UI thread. A push restores
-        // the old video's poster *after* constructing the destination, but
+        // the old video's poster before it constructs the destination, and
         // animation timers cannot run during construction or navigation.
+        // So a staging buffer only ever adds to a page that is at rest.
         const auto &route = routes[source];
-        const auto staging = move == Move::Stay   ? qMax(route.animationScratch, route.posterScratch)
-                             : move == Move::Push ? route.posterScratch
-                                                  : 0;
+        const auto staging = move == Move::Stay ? qMax(route.animationScratch, route.posterScratch) : 0;
         const auto ui = fixed + cost + staging;
         const auto device = deviceUse(r, ui, pages[source].input, r.device.display);
         if (ui <= r.peak && device.total() <= r.devicePeak.total())
@@ -316,7 +321,8 @@ void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QLis
     };
     consider(liveCost, active, -1, Move::Stay, livePath);
     for (int target : routes[active].targets)
-        consider(liveCost + pages[target].objects, active, target, Move::Push, livePath);
+        consider(liveCost - pages[active].video + pages[target].objects, active, target, Move::Push,
+                 livePath);
 
     // Maximise object bytes for each retained suffix and final page. Only
     // the visible page owns an input frame. A second pass restricts starts
@@ -350,7 +356,7 @@ void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QLis
                     consider(cost, p, -1, Move::Stay, path);
                 for (int target : routes[p].targets) {
                     if (!rebuild) {
-                        consider(cost + pages[target].objects, p, target, Move::Push, path);
+                        consider(sums[p] + pages[target].objects, p, target, Move::Push, path);
                         if (keep == 0 && routes[target].back)
                             consider(pages[target].total() + pages[p].objects, target, p, Move::Back,
                                      [target] { return QList<int>{target}; });
@@ -381,8 +387,13 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     const auto storage = scene["imageStorage"];
     const bool ahead = scene["imageAccess"] == "readahead";
     const bool read = ahead || scene["imageAccess"] == "read";
-    const Profile profile{v8, storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565",
-                          settings.video, ahead, dataPoints(scene)};
+    const bool inPlace = read && scene["imageSwap"] == "inplace";
+    const Profile profile{v8,
+                          storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565",
+                          settings.video,
+                          ahead,
+                          dataPoints(scene),
+                          inPlace};
     const int keep = qBound(0, scene["keepParents"].toInt(1), 16);
     const auto pages = scene["pages"].toArray();
     QHash<QString, int> indices;
@@ -441,9 +452,10 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
             // A prefetching animation already includes its spare buffer.
             // Falling back to synchronous reads also fits this two-frame
             // budget. A larger video frame leaves the inline poster free.
-            if (loaded && !ahead && !w["frames"].toArray().isEmpty())
+            // Reading in place needs no staging buffer at all.
+            if (loaded && !inPlace && !ahead && !w["frames"].toArray().isEmpty())
                 route.animationScratch = qMax(route.animationScratch, loaded);
-            if (loaded && item.input && !item.video)
+            if (loaded && !inPlace && item.input && !item.video)
                 route.posterScratch = loaded;
             // A page supports at most one video. Keep its input and stored
             // sizes together, including when the poster starts hidden.
@@ -495,14 +507,19 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
                   "峰值考虑按钮跳转、返回和固件直接回首页，未覆盖自定义路由。";
     if (video)
         result.note +=
-            read ? "视频帧不大于封面时复用封面缓冲，峰值含恢复封面所需的临时缓冲，否则按一帧副本估算，"
-                   "设备预算另计一帧独立输入。"
+            read ? inPlace
+                       ? "视频帧不大于封面时复用封面缓冲，恢复封面时原地读回，否则按一帧副本估算，"
+                       : "视频帧不大于封面时复用封面缓冲，峰值含恢复封面所需的临时缓冲，否则按一帧副本估算，"
+                         "设备预算另计一帧独立输入。"
                  : "视频可见时按一帧副本估算，设备预算另计一帧独立输入。";
     if (result.readImages)
         result.note += ahead ? "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、"
                                "动图两帧（含后台预读的下一帧，按已提供读帧任务估算），随页面创建和释放。"
-                             : "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、动图常驻一帧，"
-                               "峰值另计当前页最大的换帧临时缓冲。";
+                       : inPlace
+                           ? "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、动图常驻一帧，"
+                             "换帧时原地读取，不另占内存。"
+                           : "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、动图常驻一帧，"
+                             "峰值另计当前页最大的换帧临时缓冲。";
     result.note += "UI 不含显示缓冲、解码、任务栈、临时绘制与碎片。";
     return result;
 }

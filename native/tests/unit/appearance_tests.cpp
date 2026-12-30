@@ -139,6 +139,22 @@ private slots:
         access->setCurrentIndex(access->findData("readahead"));
         emit access->activated(access->currentIndex());
         QCOMPARE(doc.project()["imageAccess"].toString(), QString("readahead"));
+        // How a frame replaces the one on screen. The default is not stored.
+        auto swap = pane->findChild<QComboBox *>("imageSwap");
+        QVERIFY(swap && swap->isEnabled());
+        QCOMPARE(swap->currentData().toString(), QString("staged"));
+        emit swap->activated(swap->currentIndex());
+        QVERIFY(!doc.project().contains("imageSwap"));
+        swap->setCurrentIndex(swap->findData("inplace"));
+        emit swap->activated(swap->currentIndex());
+        QCOMPARE(doc.project()["imageSwap"].toString(), QString("inplace"));
+        swap->setCurrentIndex(swap->findData("staged"));
+        emit swap->activated(swap->currentIndex());
+        QVERIFY(!doc.project().contains("imageSwap"));
+        swap->setCurrentIndex(swap->findData("inplace"));
+        emit swap->activated(swap->currentIndex());
+        QVERIFY(!doc.changeProject({{"imageSwap", "overwrite"}}));
+        QCOMPARE(doc.project()["imageSwap"].toString(), QString("inplace"));
         width->setValue(420);
         QCOMPARE(doc.size().width(), 420);
         color->setText("#bfcfee");
@@ -148,6 +164,8 @@ private slots:
         doc.undo.setIndex(0);
         QCOMPARE(doc.project(), initial);
         QCOMPARE(access->currentData().toString(), QString("direct"));
+        // Pixels read straight from Flash are never replaced.
+        QVERIFY(!swap->isEnabled() && swap->currentData() == "staged");
         auto settingsAction = window.findChild<QAction *>("projectSettings");
         auto analysis = window.findChild<ResourcePanel *>();
         QVERIFY(settingsAction && analysis);

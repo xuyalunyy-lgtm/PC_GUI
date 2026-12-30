@@ -491,6 +491,15 @@ void Window::setupPageInspector() {
         "片内 Flash 只放代码和字库。页面创建时把图片读入 RAM，动图逐帧读取，设备 RAM 估算随之变化。\n"
         "“动图后台预读”由另一个任务提前读好下一帧，播放动图时界面不等存储，每个动图多占一帧 RAM，"
         "需要 RTOS");
+    imageSwap = choices({{"先读完再替换（不花屏）", "staged"}, {"原地读取（最省 RAM）", "inplace"}});
+    imageSwap->setObjectName("imageSwap");
+    form->addRow("换帧方式", imageSwap);
+    imageSwap->setToolTip(
+        "图片读入 RAM 时，动图换帧和恢复视频封面如何读取。\n"
+        "“先读完再替换”把新画面读到临时缓冲，读完整才显示，读取失败时保留上一幅完整画面，"
+        "换帧瞬间多占一帧 RAM 并多一次拷贝。\n"
+        "“原地读取”直接读进正在显示的缓冲，不多占内存也不拷贝，读取失败时可能短暂出现半帧画面。"
+        "RAM 紧张、存储可靠的板子选这一项");
     auto apply = [this] {
         if (updating || !doc.selection().isEmpty())
             return;
@@ -518,6 +527,14 @@ void Window::setupPageInspector() {
             !doc.changeProject({{"imageAccess", value}}))
             refreshPageInspector();
     });
+    connect(imageSwap, &QComboBox::activated, this, [this] {
+        const auto value = imageSwap->currentData().toString();
+        // The default is not written, so older projects stay as they are.
+        if (value != doc.project()["imageSwap"].toString("staged") &&
+            !doc.changeProject(
+                {{"imageSwap", value == "staged" ? QJsonValue(QJsonValue::Null) : QJsonValue(value)}}))
+            refreshPageInspector();
+    });
     auto hint = new QLabel("点选画布上的控件可编辑属性，按住 Ctrl 可多选。");
     hint->setWordWrap(true);
     hint->setProperty("muted", true);
@@ -542,5 +559,8 @@ void Window::refreshPageInspector() {
     pageHeight->setValue(doc.size().height());
     depth->setValue(doc.project()["keepParents"].toInt());
     choose(imageAccess, doc.project()["imageAccess"].toString("direct"));
+    choose(imageSwap, doc.project()["imageSwap"].toString("staged"));
+    // Pixels that the display reads straight from Flash are never replaced.
+    imageSwap->setEnabled(imageAccess->currentData() != "direct");
 }
 } // namespace studio

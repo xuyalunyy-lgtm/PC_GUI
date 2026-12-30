@@ -28,14 +28,17 @@ studio_status_t studio_navigate(studio_operation_t op, uint16_t index)
     if (pop) index = studio_ctx.stack[destination].page;
     lv_obj_t *root = pop ? studio_ctx.stack[destination].root : NULL;
     bool retained = root != NULL;
+#ifdef STUDIO_HAS_VIDEO
+    /* Retained parents start at their poster when re-entered, and only the
+       visible video ever needs to keep a decoded frame in RAM. Reading the
+       poster back can take a second buffer for a moment, so do it before
+       the destination takes its memory. If the build then fails, this page
+       stays as it is, with its video at the poster and a new token. */
+    if (op == STUDIO_PUSH) studio_suspend_video();
+#endif
     if (!root) root = studio_build_page(index);
     if (!root) return STUDIO_BUILD_FAILED; /* Previous page is still intact. */
     if (op == STUDIO_PUSH) {
-#ifdef STUDIO_HAS_VIDEO
-        /* Retained parents start at their poster when re-entered, and only
-           the visible video ever needs to keep a decoded frame in RAM. */
-        studio_suspend_video();
-#endif
 #if defined(STUDIO_USE_DROPDOWN) && STUDIO_USE_DROPDOWN
         /* The popup lives on the screen, outside the page being hidden. */
         const page_t *page = studio_pages[studio_top()->page];
@@ -64,6 +67,9 @@ studio_status_t studio_navigate(studio_operation_t op, uint16_t index)
         studio_bind_page(root, studio_pages[index], NULL);
 #ifdef STUDIO_USE_SEQUENCE
         studio_page_sequences(studio_top(), true);
+#endif
+#ifdef STUDIO_HAS_VIDEO
+        studio_reshow_video(NULL);
 #endif
         lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     }

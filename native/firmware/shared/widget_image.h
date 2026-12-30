@@ -42,8 +42,18 @@ static inline void studio_uncache_image(studio_image_t *img) {
 #ifdef STUDIO_IMAGE_READ
 /* A driver may write a prefix and still return false. Never expose those
  * bytes to LVGL. An inactive destination can itself serve as the staging
- * buffer. Only an in-place update needs a temporary allocation. */
+ * buffer. Only an in-place update needs a temporary allocation.
+ *
+ * STUDIO_IMAGE_INPLACE gives that guarantee up for RAM: the pixels on screen
+ * are read over where they are, with no second buffer and no copy. After a
+ * failed read the image may hold parts of two frames until a read succeeds. */
 static inline bool studio_replace_pixels(studio_image_t *img, uint8_t *dest, uint32_t offset, uint32_t size) {
+#ifdef STUDIO_IMAGE_INPLACE
+    const bool complete = studio_read_asset(offset, dest, size);
+    if (complete || dest == img->data)
+        studio_uncache_image(img);
+    return complete;
+#else
     uint8_t *staged = dest == img->data ? (uint8_t *)STUDIO_IMAGE_ALLOC(size) : dest;
     if (!staged)
         return false;
@@ -56,6 +66,7 @@ static inline bool studio_replace_pixels(studio_image_t *img, uint8_t *dest, uin
     if (staged != dest)
         STUDIO_IMAGE_FREE(staged);
     return complete;
+#endif
 }
 #endif
 
@@ -285,8 +296,14 @@ static void studio_sequence_tick(lv_timer_t *timer) {
     if (index == seq->shown)
         return;
     const uint32_t bytes = seq->image.data_size;
-    if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->first + index * bytes, bytes))
-        return; /* Keep the whole previous frame. Try again on the next tick. */
+    if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->first + index * bytes, bytes)) {
+#ifdef STUDIO_IMAGE_INPLACE
+        /* The buffer is no whole frame now. Read at the next tick whatever
+         * is due then, also when that is the frame shown before. */
+        seq->shown = UINT16_MAX;
+#endif
+        return; /* Otherwise the whole previous frame stays. Try again on the next tick. */
+    }
     seq->shown = index;
 #else
     const uint8_t *frame = seq->first + (position / seq->interval) * seq->image.data_size;

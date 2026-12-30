@@ -106,7 +106,7 @@ struct DataUse {
 };
 
 bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
-                 bool sequences, bool readImages, bool readAhead, const DataUse &data,
+                 bool sequences, bool readImages, bool readAhead, bool inPlace, const DataUse &data,
                  const QByteArray &video, QString *error) {
     for (const QString path :
          {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c", "core/studio_message.c",
@@ -167,6 +167,8 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         flags += "#define STUDIO_IMAGE_NATIVE 1\n";
         if (readImages)
             flags += "#define STUDIO_IMAGE_READ 1\n";
+        if (readImages && inPlace)
+            flags += "#define STUDIO_IMAGE_INPLACE 1\n";
         if (sequences)
             flags += "#define STUDIO_USE_SEQUENCE 1\n";
         if (readAhead)
@@ -497,6 +499,7 @@ struct MediaInfo {
     bool images = false, compact = false;
     qint64 assetFile = 0;   // size of the image file of a project that reads its images
     bool readAhead = false; // its animations have their next frame read by another task
+    bool inPlace = false;   // frames are read over the pixels on screen, with no staging buffer
     QMap<QString, VideoInfo> videos;
 };
 
@@ -515,6 +518,10 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     const auto access = project["imageAccess"];
     if (!access.isUndefined() && access != "direct" && access != "read" && access != "readahead")
         return fail(error, QStringLiteral("图片读取方式 imageAccess 应为 direct、read 或 readahead。"));
+    const auto swap = project["imageSwap"];
+    if (!swap.isUndefined() && swap != "staged" && swap != "inplace")
+        return fail(error, QStringLiteral("换帧方式 imageSwap 应为 staged 或 inplace。"));
+    const bool inPlace = swap == "inplace";
     media.compact = firmware::compactImages(project);
     const int width = project["width"].toInt(), height = project["height"].toInt();
     const int keep = project["keepParents"].toInt(1);
@@ -849,8 +856,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     files.insert("firmware/pages/studio_pages.h", ids + "#endif\n");
     media.assetFile = images.fileBytes();
     media.readAhead = readAhead && media.assetFile > 0;
+    media.inPlace = inPlace && media.assetFile > 0;
     if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, media.assetFile > 0,
-                     media.readAhead, use, video, error))
+                     media.readAhead, inPlace, use, video, error))
         return false;
     if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error))
         return false;
@@ -969,7 +977,7 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                 "- 创建页面时读入该页所有图片，页面释放时一并归还。保留的父页继续占用它的图片。\n"
                 "%2"
                 "- 视频播放时，不大于封面的帧直接写入封面所在的缓冲区，不再另占一帧。"
-                "恢复被覆盖的封面时可能临时申请一帧，申请或读取失败时保留最后一帧完整画面。\n"
+                "%4\n"
                 "- studio_start 会核对文件开头 16 字节，接入模板每次重开文件也会核对。未提供 "
                 "read_asset、读不到文件，"
                 "或存储里不是本次导出的文件时返回 STUDIO_INVALID。"
@@ -983,17 +991,25 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                                "asset_pending，并由一个独立任务调用 studio_asset_service，"
                                "read_asset 会被两个任务调用，需自行互斥。读取慢于帧间隔时自动跳帧，"
                                "读取失败时保留上一帧并重新请求。未提供 asset_pending 时退回由 UI "
-                               "任务逐帧读取，每个动图常驻一帧，换帧时临时申请一帧。\n"
+                               "任务逐帧读取，每个动图常驻一帧，%5\n"
                                "- 读帧任务正在读取时 studio_stop 返回 STUDIO_BUSY，稍后再调用一次。\n")
                          : QStringLiteral(
-                               "- "
-                               "每个动图常驻一帧，换帧时临时申请一帧，完整读入后再更新画面。读取慢于帧间隔时"
-                               "自动跳帧，"
-                               "申请或读取失败时保留上一帧。读取在 UI 任务里进行，存储越慢，"
+                               "- 每个动图常驻一帧，%5读取慢于帧间隔时自动跳帧。"
+                               "读取在 UI 任务里进行，存储越慢，"
                                "动图期间界面响应越慢。页面属性的“图片读取”选“读入 RAM，动图后台预读”"
                                "可改由独立任务提前读帧。\n"))
                 .arg(media.readAhead ? QStringLiteral("它由 UI 任务同步调用，启用读帧任务后也由该任务调用。")
-                                     : QStringLiteral("它只在 UI 任务里被同步调用。"));
+                                     : QStringLiteral("它只在 UI 任务里被同步调用。"))
+                .arg(media.inPlace
+                         ? QStringLiteral("本工程选了“原地读取”：恢复封面时直接读回原缓冲，不另外申请内存，"
+                                          "读取失败时画面可能残留半帧，下次显示该视频时重读。")
+                         : QStringLiteral("恢复被覆盖的封面时可能临时申请一帧，"
+                                          "申请或读取失败时保留最后一帧完整画面。"))
+                .arg(media.inPlace
+                         ? QStringLiteral("本工程选了“原地读取”：换帧时直接读进正在显示的缓冲，"
+                                          "不另外申请内存，读取失败时画面可能出现半帧，下一次定时重读。")
+                         : QStringLiteral("换帧时临时申请一帧，完整读入后再更新画面，"
+                                          "申请或读取失败时保留上一帧。"));
     notes += integration;
     notes += QStringLiteral("\n初始化 LVGL 后调用 studio_start，在 UI 循环中调用 studio_process。"
                             "按 studio_ui.h 配置平台回调，使用 studio_post 投递数据与页面请求。"

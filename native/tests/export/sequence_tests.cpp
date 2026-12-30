@@ -146,6 +146,31 @@ int main(int argc, char **argv) {
                   QString::fromUtf8(binary(loaded + "/更新清单.md"))
                       .contains("## 放在 SD 卡或外部 Flash 的图片"),
               "Missing read callback or its instructions");
+        // Reading in place is one switch in the same files. It is not set
+        // for pixels that are never read.
+        {
+            QTemporaryDir bare;
+            check(bare.isValid(), bare.errorString());
+            project["imageSwap"] = "overwrite";
+            check(!studio::exportFirmware(project, bare.path(), &error), "Invalid swap setting accepted");
+            project["imageSwap"] = "inplace";
+            check(studio::exportFirmware(project, bare.path(), &error), error);
+            const auto inPlace = fixtureBytes(bare.path());
+            const auto notes = QString::fromUtf8(binary(bare.path() + "/更新清单.md"));
+            check(inPlace.contains("#define STUDIO_IMAGE_INPLACE 1") &&
+                      !reading.contains("#define STUDIO_IMAGE_INPLACE") &&
+                      binary(bare.path() + "/firmware/assets/studio_assets.bin") == assetFile &&
+                      notes.contains("原地读取") &&
+                      !QString::fromUtf8(binary(loaded + "/更新清单.md")).contains("原地读取"),
+                  "Reading in place is not exported as chosen");
+            auto mapped = project;
+            mapped.remove("imageAccess");
+            QTemporaryDir direct;
+            check(direct.isValid() && studio::exportFirmware(mapped, direct.path(), &error), error);
+            check(!fixtureBytes(direct.path()).contains("#define STUDIO_IMAGE_INPLACE"),
+                  "Reading in place set for compiled-in pixels");
+            project.remove("imageSwap");
+        }
         // Reading ahead only adds the reader's entry points. The pixels and
         // every page stay as they are.
         const auto ahead = QDir(app.arguments()[1] + "-ahead").filePath(version);
