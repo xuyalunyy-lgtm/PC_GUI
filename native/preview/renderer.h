@@ -24,12 +24,14 @@ typedef struct {
 
 /* 0 for the basic label/button/box path, -1 for an unknown type. */
 int preview_kind(const char *name);
+/* True for controls whose live values can use the firmware binding setter. */
+bool preview_can_set_value(int kind);
 
 /* A worker owns one display. Fonts must outlive the objects created with them. */
 preview_display *preview_create(int width, int height);
 void preview_destroy(preview_display *view);
 bool preview_render(preview_display *view, unsigned background, const preview_widget *items, int count);
-/* Same scene, same objects. Runtime data may change only labels and visibility. */
+/* Same scene, same objects. Update labels, visibility and bindable values. */
 void preview_update(preview_display *view, const preview_widget *before, const preview_widget *after,
                     int count);
 /* Replace one static image's owned pixels without advancing time or input.

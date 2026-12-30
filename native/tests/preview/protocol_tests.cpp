@@ -354,6 +354,37 @@ void exercise(QProcess &worker, const QString &version, const QString &fontPath)
     const auto typed = pressOne();
     CHECK(typed != empty);
     CHECK(inputPixels(keyboardScene({keyboard, input})) == typed);
+
+    // Updating the simulated level must not reconstruct the textarea or
+    // keyboard. Exercise both the worker's scene comparison and LVGL.
+    auto level = item;
+    level["type"] = "slider";
+    level["id"] = "level";
+    level["text"] = "";
+    level["x"] = 180;
+    level["y"] = 16;
+    level["w"] = 110;
+    level["h"] = 12;
+    level["value"] = 10;
+    const auto original = inputPixels(keyboardScene({keyboard, input, level}));
+    const auto withInput = pressOne();
+    CHECK(withInput != original);
+    level["value"] = 85;
+    const auto changed = inputPixels(keyboardScene({keyboard, input, level}));
+    CHECK(changed != withInput);
+    for (int y = 0; y < 55; ++y)
+        CHECK(changed.mid(y * 320 * 4, 160 * 4) == withInput.mid(y * 320 * 4, 160 * 4));
+    level["value"] = 10;
+    CHECK(inputPixels(keyboardScene({keyboard, input, level})) == withInput);
+
+    // Samples during a drag are coalesced and applied on release.
+    const auto dragging = inputPixels(request("pointer", {{"pressed", true}, {"x", 192}, {"y", 22}}));
+    level["value"] = 30;
+    CHECK(inputPixels(keyboardScene({keyboard, input, level})) == dragging);
+    level["value"] = 85;
+    CHECK(inputPixels(keyboardScene({keyboard, input, level})) == dragging);
+    CHECK(inputPixels(request("pointer", {{"pressed", false}, {"x", 192}, {"y", 22}})) == changed);
+
     keyboard["inputIndex"] = 0; // Same binding in reversed layer order.
     keyboardScene({input, keyboard});
     CHECK(pressOne() == typed);

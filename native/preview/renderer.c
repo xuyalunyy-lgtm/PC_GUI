@@ -29,6 +29,23 @@ int preview_kind(const char *name) {
     return -1;
 }
 
+bool preview_can_set_value(int kind) {
+    switch (kind) {
+    case STUDIO_WIDGET_BAR:
+    case STUDIO_WIDGET_SLIDER:
+    case STUDIO_WIDGET_ARC:
+    case STUDIO_WIDGET_LED:
+    case STUDIO_WIDGET_SWITCH:
+    case STUDIO_WIDGET_CHECKBOX:
+    case STUDIO_WIDGET_SPINBOX:
+    case STUDIO_WIDGET_DROPDOWN:
+    case STUDIO_WIDGET_ROLLER:
+        return true;
+    default:
+        return false;
+    }
+}
+
 #if LV_COLOR_DEPTH != 16 || LVGL_VERSION_PATCH != 0
 #error Unexpected LVGL color depth or patch version
 #endif
@@ -57,6 +74,8 @@ struct preview_display {
     lv_obj_t *screen;
     lv_indev_t *pointer;
     lv_obj_t *held;
+    /* One pointer. Keep only the latest sample while the user drags it. */
+    int pending_kind, pending_value, pending_minimum, pending_maximum;
     int width, height, stride;
     uint8_t *pixels;
     int x, y;
@@ -268,6 +287,7 @@ bool preview_render(preview_display *view, unsigned background, const preview_wi
     lv_indev_reset(view->pointer, NULL);
     view->down = false;
     view->held = NULL;
+    view->pending_kind = 0;
     lv_display_enable_invalidation(view->display, false);
     lv_obj_clean(view->screen);
     lv_obj_set_style_bg_color(view->screen, lv_color_hex(background), 0);
@@ -310,9 +330,21 @@ void preview_update(preview_display *view, const preview_widget *before, const p
 #endif
     for (int i = 0; i < count; ++i) {
         bool new_text = strcmp(before[i].text, after[i].text) != 0;
-        if (!new_text && after[i].visible == before[i].visible)
+        bool new_value = after[i].value != before[i].value;
+        if (!new_text && !new_value && after[i].visible == before[i].visible)
             continue;
         lv_obj_t *obj = lv_obj_get_child(view->screen, i);
+        if (new_value) {
+            const preview_widget *item = &after[i];
+            if (view->held == obj && view->down) {
+                view->pending_kind = item->kind;
+                view->pending_value = item->value;
+                view->pending_minimum = item->minimum;
+                view->pending_maximum = item->maximum;
+            } else {
+                studio_control_set(obj, item->kind, item->value, item->minimum, item->maximum);
+            }
+        }
         if (new_text && after[i].kind == STUDIO_WIDGET_BASIC) {
             set_text(obj, &after[i]);
 #ifndef PREVIEW_LVGL8
@@ -386,8 +418,13 @@ int preview_pointer(preview_display *view, int x, int y, bool pressed) {
 #else
     lv_indev_read(view->pointer);
 #endif
-    if (!pressed)
+    if (!pressed) {
+        if (view->held && view->pending_kind)
+            studio_control_set(view->held, view->pending_kind, view->pending_value, view->pending_minimum,
+                               view->pending_maximum);
+        view->pending_kind = 0;
         view->held = NULL;
+    }
     lv_refr_now(view->display);
     return view->clicked;
 }

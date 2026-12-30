@@ -47,12 +47,13 @@ bool color(const QJsonValue &value, unsigned &result) {
 
 bool sameLayout(const preview_widget &left, const preview_widget &right) {
     return left.kind == right.kind && left.button == right.button && left.input_index == right.input_index &&
-           left.value == right.value && left.minimum == right.minimum && left.maximum == right.maximum &&
-           left.frame_count == right.frame_count && left.frame_ms == right.frame_ms &&
-           (left.kind == 0 || std::strcmp(left.text, right.text) == 0) && left.x == right.x &&
-           left.y == right.y && left.width == right.width && left.height == right.height &&
-           left.background == right.background && left.foreground == right.foreground &&
-           left.radius == right.radius && left.opacity == right.opacity && left.font == right.font;
+           (left.value == right.value || preview_can_set_value(left.kind)) && left.minimum == right.minimum &&
+           left.maximum == right.maximum && left.frame_count == right.frame_count &&
+           left.frame_ms == right.frame_ms && (left.kind == 0 || std::strcmp(left.text, right.text) == 0) &&
+           left.x == right.x && left.y == right.y && left.width == right.width &&
+           left.height == right.height && left.background == right.background &&
+           left.foreground == right.foreground && left.radius == right.radius &&
+           left.opacity == right.opacity && left.font == right.font;
 }
 
 class Worker {
