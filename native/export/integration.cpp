@@ -116,22 +116,43 @@ static void app_close_assets(void)
     asset_ready = false;
 }
 
+static bool app_read_parts(uint32_t offset, void *buffer, uint32_t size)
+{
+    uint32_t done = 0;
+    while (done < size) {
+        uint32_t part = size - done;
+#if STUDIO_APP_ASSET_CHUNK > 0
+        if (part > STUDIO_APP_ASSET_CHUNK) part = STUDIO_APP_ASSET_CHUNK;
+#endif
+        if (!board_asset_read(offset + done, (uint8_t *)buffer + done, part)) return false;
+        done += part;
+    }
+    return true;
+}
+
 static bool app_read_asset(void *context, uint32_t offset, void *buffer, uint32_t size)
 {
     (void)context;
+    static const uint8_t expected[] = STUDIO_ASSET_HEADER;
     bool complete = false;
 @LOCK@    for (int attempt = 0; attempt < 2 && !complete; ++attempt) {
-        if (!asset_ready) asset_ready = board_asset_open();
-        uint32_t done = 0;
-        while (asset_ready && done < size) {
-            uint32_t part = size - done;
-#if STUDIO_APP_ASSET_CHUNK > 0
-            if (part > STUDIO_APP_ASSET_CHUNK) part = STUDIO_APP_ASSET_CHUNK;
-#endif
-            if (!board_asset_read(offset + done, (uint8_t *)buffer + done, part)) break;
-            done += part;
+        if (!asset_ready) {
+            if (!board_asset_open()) continue;
+            asset_ready = true;
+            /* A replacement card may contain a different export. Validate
+               this handle before using any offsets, even after a retry. */
+            uint8_t header[sizeof expected];
+            if (!app_read_parts(0, header, sizeof header) || memcmp(header, expected, sizeof header)) {
+                app_close_assets();
+                continue;
+            }
+            if (offset == 0 && size == sizeof header) {
+                memcpy(buffer, header, sizeof header); /* studio_start */
+                complete = true;
+                break;
+            }
         }
-        complete = asset_ready && done == size;
+        complete = app_read_parts(offset, buffer, size);
         if (!complete) app_close_assets();
     }
 @UNLOCK@    return complete;
@@ -345,7 +366,9 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                         "/* Set this to 1 in your copy. The generated file stays switched off. */\n"
                         "#if 0\n\n"
                         "#include \"studio_app_template.h\"\n";
-    if (!confirms.isEmpty())
+    if (readImages)
+        source += "#include \"assets/studio_assets.h\"\n";
+    if (readImages || !confirms.isEmpty())
         source += "#include <string.h>\n";
     source += "\n"
               "/* ---- Platform ------------------------------------------------------------\n"
@@ -391,11 +414,11 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                   "{\n    (void)context;\n    switch (event->id) {\n";
         for (auto it = sources.cbegin(); it != sources.cend(); ++it) {
             const auto &type = it->type;
-            const char *value = type == "button"                         ? "It carries no value."
-                                : type == "slider" || type == "arc"      ? "event->value is the new value. "
-                                                                           "event->held is true while the\n"
-                                                                           "           control is still being "
-                                                                           "dragged."
+            const char *value = type == "button"                    ? "It carries no value."
+                                : type == "slider" || type == "arc" ? "event->value is the new value. "
+                                                                      "event->held is true while the\n"
+                                                                      "           control is still being "
+                                                                      "dragged."
                                 : type == "switch" || type == "checkbox" ? "event->value is 1 when it is on."
                                 : type == "spinbox"                      ? "event->value is the new value."
                                 : type == "textarea"                     ? "event->text is what was entered. "
@@ -434,9 +457,15 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
         source += "    .read_asset = app_read_asset,\n";
     if (readAhead)
         source += "#if STUDIO_APP_ASSET_TASK\n    .asset_pending = app_asset_pending,\n#endif\n";
-    source += "};\n\n"
-              "studio_status_t studio_app_start(lv_obj_t *host) { return studio_start(host, &app_port); }\n\n"
-              "studio_status_t studio_app_process(void)\n{\n";
+    source += "};\n\n";
+    source += readImages
+                  ? "studio_status_t studio_app_start(lv_obj_t *host)\n{\n"
+                    "    const studio_status_t status = studio_start(host, &app_port);\n"
+                    "    if (status == STUDIO_INVALID || status == STUDIO_BUILD_FAILED) app_close_assets();\n"
+                    "    return status;\n}\n\n"
+                  : "studio_status_t studio_app_start(lv_obj_t *host) { return studio_start(host, "
+                    "&app_port); }\n\n";
+    source += "studio_status_t studio_app_process(void)\n{\n";
     source += video ? "    const studio_status_t status = studio_process();\n"
                       "    const studio_status_t video = app_pump_video();\n"
                       "    return status != STUDIO_OK ? status : video;\n"

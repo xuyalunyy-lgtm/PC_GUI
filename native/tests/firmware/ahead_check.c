@@ -1,5 +1,7 @@
 #include "studio_ui.h"
 #include "assets/studio_assets.h"
+#include "port/studio_app_template.h"
+#include "stubs/ff.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -30,6 +32,43 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 #endif
 
 static FILE *file;
+/* The enabled integration starter is linked against this in-memory card
+   state and the fixture's real asset bytes. No FatFs installation is needed. */
+static enum { CARD_OK, CARD_WRONG_FILE, CARD_REMOVED } card;
+static bool file_open;
+FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode) {
+    assert(!file_open && !strcmp(path, "studio_assets.bin") && mode == FA_READ);
+    fp->fptr = 0;
+    file_open = true;
+    return FR_OK;
+}
+FRESULT f_close(FIL *fp) {
+    (void)fp;
+    assert(file_open);
+    file_open = false;
+    return FR_OK;
+}
+FRESULT f_lseek(FIL *fp, FSIZE_t ofs) {
+    assert(file_open);
+    fp->fptr = ofs;
+    return FR_OK;
+}
+FRESULT f_read(FIL *fp, void *buff, UINT size, UINT *done) {
+    assert(file_open && size > 0 && size <= 7);
+    *done = 0;
+    if (card == CARD_REMOVED) {
+        card = CARD_WRONG_FILE; /* a different card will answer the retry */
+        return FR_DISK_ERR;
+    }
+    assert(card != CARD_WRONG_FILE || fp->fptr + size <= 16);
+    assert(!fseek(file, (long)fp->fptr, SEEK_SET) && fread(buff, 1, size, file) == size);
+    if (card == CARD_WRONG_FILE && !fp->fptr)
+        ((uint8_t *)buff)[0] ^= 1;
+    fp->fptr += size;
+    *done = size;
+    return FR_OK;
+}
+
 static int context;
 static bool locked, ui_busy, serving;
 static unsigned reads, pending, failing, fail_after;
@@ -316,6 +355,25 @@ int main(void) {
     lv_timer_handler();
     assert(reads == 5 && !pending && !serve() && shown(image(0)) == 1);
     assert(studio_stop() == STUDIO_OK);
+
+    /* Wrong file at startup: the card must be released even though the UI
+       never started. Retrying in the same process can then open a good file. */
+    card = CARD_WRONG_FILE;
+    assert(studio_app_start(host) == STUDIO_INVALID && !file_open);
+    card = CARD_OK;
+    assert(studio_app_start(host) == STUDIO_OK && file_open);
+    assert(studio_app_start(host) == STUDIO_BUSY && file_open);
+    /* The next animation read fails. Reopening with another export must
+       reject its header before consuming any of its image data. */
+    card = CARD_REMOVED;
+    lv_tick_inc(FAST);
+    lv_timer_handler();
+    assert(card == CARD_WRONG_FILE && !file_open && shown(image(0)) == 0);
+    card = CARD_OK;
+    lv_tick_inc(FAST);
+    lv_timer_handler();
+    assert(file_open && shown(image(0)) == 2);
+    assert(studio_app_stop() == STUDIO_OK && !file_open);
 #if LVGL_VERSION_MAJOR == 8
     lv_disp_remove(display);
     if (driver.draw_ctx)

@@ -11,13 +11,6 @@ if(CMAKE_HOST_UNIX)
   # GCC on ELF hosts needs libm after the static LVGL archive.
   list(APPEND libraries -lm)
 endif()
-execute_process(
-  COMMAND "${CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
-    "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}"
-    "${CHECK}" "@${RUNNER}.rsp" "${ARCHIVE}" ${libraries} -o "${RUNNER}"
-  WORKING_DIRECTORY "${LAYOUT}"
-  COMMAND_ERROR_IS_FATAL ANY)
-
 # The integration starter ships switched off. Compile the form that a user
 # enables in a copy outside the generated directory.
 set(starter "${LAYOUT}/port/studio_app_template.c")
@@ -56,6 +49,12 @@ if(EXISTS "${starter}")
     string(REPLACE "${access}" "#define STUDIO_APP_ASSET_ACCESS 1\n" stdio "${enabled}")
     compile_starter(stdio "${stdio}")
     string(REPLACE "${access}" "#define STUDIO_APP_ASSET_ACCESS 2\n" fatfs "${enabled}")
+    if(CHECK MATCHES "ahead_check[.]c$")
+      # Exercise the actual template with a mock SD card. A chunk shorter
+      # than the file header verifies that reopening obeys the driver limit.
+      string(REPLACE "#define STUDIO_APP_ASSET_CHUNK 0\n" "#define STUDIO_APP_ASSET_CHUNK 7\n" fatfs "${fatfs}")
+      set(asset_reader_object "${RUNNER}.starter/fatfs/studio_app_template.o")
+    endif()
     compile_starter(fatfs "${fatfs}")
     set(task "#define STUDIO_APP_ASSET_TASK 0\n")
     string(FIND "${enabled}" "${task}" ahead)
@@ -75,3 +74,10 @@ if(EXISTS "${starter}")
     endif()
   endif()
 endif()
+
+execute_process(
+  COMMAND "${CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+    "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}"
+    "${CHECK}" ${asset_reader_object} "@${RUNNER}.rsp" "${ARCHIVE}" ${libraries} -o "${RUNNER}"
+  WORKING_DIRECTORY "${LAYOUT}"
+  COMMAND_ERROR_IS_FATAL ANY)

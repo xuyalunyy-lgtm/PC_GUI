@@ -970,7 +970,8 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                 "%2"
                 "- 视频播放时，不大于封面的帧直接写入封面所在的缓冲区，不再另占一帧。"
                 "恢复被覆盖的封面时可能临时申请一帧，申请或读取失败时保留最后一帧完整画面。\n"
-                "- studio_start 会核对文件开头 16 字节。未提供 read_asset、读不到文件，"
+                "- studio_start 会核对文件开头 16 字节，接入模板每次重开文件也会核对。未提供 "
+                "read_asset、读不到文件，"
                 "或存储里不是本次导出的文件时返回 STUDIO_INVALID。"
                 "创建页面时读取失败返回 STUDIO_BUILD_FAILED，原页面保持不变。\n")
                 .arg(media.assetFile)
