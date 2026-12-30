@@ -1,0 +1,245 @@
+#include "integration.h"
+#include "c_literals.h"
+
+#include <QJsonArray>
+#include <QStringList>
+
+namespace studio {
+namespace {
+struct Confirm {
+    QString page, widget;
+};
+
+// An identifier inside a C comment: no terminator, trigraph or line break.
+QByteArray hint(const QString &id) {
+    QByteArray out;
+    for (const QChar ch : id.left(96)) {
+        const char c = ch.toLatin1();
+        const bool plain = ch.unicode() < 128 && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                                                  (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-');
+        out += plain ? c : '_';
+    }
+    return out;
+}
+
+QByteArray name(const QString &id) {
+    return literal(id.toUtf8());
+}
+
+const char *const videoPump = R"(
+/* ---- Video ---------------------------------------------------------------
+ * The UI shows the poster until frames arrive. Implement the three board_
+ * functions with your decoder. board_select() receives an empty id when
+ * playback stops. board_take_frame() returns NULL when no frame is ready. */
+void board_select(const char *id, uint32_t token, uint16_t width, uint16_t height);
+const uint8_t *board_take_frame(uint32_t *token, uint32_t *size);
+void board_release(const uint8_t *pixels);
+
+static studio_status_t app_pump_video(void)
+{
+    static uint32_t active;
+    studio_video_t video;
+    studio_status_t status = studio_video_get(&video);
+    if (status != STUDIO_OK && status != STUDIO_INVALID) return status;
+    if (active != video.token) {
+        board_select(video.id, video.token, video.width, video.height);
+        active = video.token;
+    }
+    uint32_t token, size;
+    const uint8_t *pixels = board_take_frame(&token, &size);
+    if (!pixels) return STUDIO_OK;
+    status = studio_video_frame(token, pixels, size);
+    board_release(pixels);
+    return status;
+}
+)";
+} // namespace
+
+QString emitIntegration(const QJsonObject &project, bool video, QMap<QString, QByteArray> &files) {
+    QStringList pages;
+    QList<Confirm> confirms;
+    bool temperature = false, alarm = false, door = false;
+    for (const auto entry : project["pages"].toArray()) {
+        const auto page = entry.toObject();
+        pages.append(page["id"].toString());
+        for (const auto item : page["widgets"].toArray()) {
+            const auto w = item.toObject();
+            temperature |= w["textSignal"] == "temperature";
+            alarm |= w["visibleSignal"] == "alarm";
+            door |= w["visibleSignal"] == "door";
+            if (w["action"] == "confirm")
+                confirms.append({pages.last(), w["id"].toString()});
+        }
+    }
+    const bool lvgl8 = project["lvgl"] == "8.4.0";
+
+    QByteArray inputs;
+    if (temperature)
+        inputs += "studio_status_t studio_app_set_temperature(int32_t celsius);\n";
+    if (alarm)
+        inputs += "studio_status_t studio_app_set_alarm(bool active);\n";
+    if (door)
+        inputs += "studio_status_t studio_app_set_door(bool open);\n";
+    QByteArray list;
+    for (const auto &page : pages) {
+        // A page id is free text. Keep a comment terminator out of the comment.
+        const auto next =
+            (list.isEmpty() ? QByteArray() : QByteArray(", ")) + name(page).replace("*/", "*\\057");
+        list += list.size() - list.lastIndexOf('\n') + next.size() > 72 ? "\n   " + next.mid(1) : next;
+    }
+    QByteArray header = "/* Integration starter for this project.\n"
+                        " *\n"
+                        " * Every export writes this file again, so it always lists the current pages,\n"
+                        " * data inputs and buttons. Leave the generated directory as it is: copy\n"
+                        " * studio_app_template.h and studio_app_template.c into your own source\n"
+                        " * directory, enable the copy of the .c file and edit the copies. */\n"
+                        "#ifndef STUDIO_APP_H\n#define STUDIO_APP_H\n\n#include \"studio_ui.h\"\n\n"
+                        "#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n"
+                        "/* UI task. Call once LVGL is initialised and the display is registered. */\n"
+                        "studio_status_t studio_app_start(lv_obj_t *host);\n"
+                        "/* UI task. Call on every iteration, before lv_timer_handler(). */\n"
+                        "studio_status_t studio_app_process(void);\n"
+                        "/* UI task. First stop the tasks that call the functions below. */\n"
+                        "studio_status_t studio_app_stop(void);\n\n"
+                        "/* The functions below may be called by any task after start and before\n"
+                        "   stop, never by an interrupt. A request is queued and takes effect in the\n"
+                        "   next studio_app_process(). STUDIO_QUEUE_FULL asks the caller to retry. */\n";
+    if (!inputs.isEmpty())
+        header += "\n/* Data shown by this project. */\n" + inputs;
+    header += "\n/* Pages of this project:\n   " + list +
+              ". */\n"
+              "studio_status_t studio_app_show_page(const char *page_id);\n"
+              "studio_status_t studio_app_back(void);\n"
+              "studio_status_t studio_app_show_root(void);\n\n"
+              "#ifdef __cplusplus\n}\n#endif\n#endif\n";
+
+    QByteArray source = "/* Integration starter for this project. See studio_app_template.h.\n"
+                        " *\n"
+                        " * A typical UI task:\n"
+                        " *\n"
+                        " *     lv_init();\n"
+                        " *     (register the display, the tick source and the input devices)\n"
+                        " *     studio_app_start(" +
+                        QByteArray(lvgl8 ? "lv_scr_act()" : "lv_screen_active()") +
+                        ");\n"
+                        " *     for (;;) {\n"
+                        " *         studio_app_process();\n"
+                        " *         lv_timer_handler();\n"
+                        " *         (sleep for a few milliseconds)\n"
+                        " *     }\n"
+                        " */\n"
+                        "\n"
+                        "/* Set this to 1 in your copy. The generated file stays switched off. */\n"
+                        "#if 0\n\n"
+                        "#include \"studio_app_template.h\"\n";
+    if (!confirms.isEmpty())
+        source += "#include <string.h>\n";
+    source += "\n"
+              "/* ---- Platform ------------------------------------------------------------\n"
+              " * Keep 0 while one loop calls every studio_app_ function. Set it to 1 when\n"
+              " * other tasks call them, and fill in the four functions with the primitives\n"
+              " * of your RTOS. */\n"
+              "#define STUDIO_APP_USE_TASKS 0\n\n"
+              "#if STUDIO_APP_USE_TASKS\n"
+              "#error \"Fill in the four functions below, then remove this line.\"\n\n"
+              "/* Guards the small request queue. Held for a few instructions only. */\n"
+              "static void app_lock(void *context) { (void)context; }\n"
+              "static void app_unlock(void *context) { (void)context; }\n"
+              "/* True when the caller is the task that runs studio_app_process(). */\n"
+              "static bool app_is_ui_task(void *context) { (void)context; return false; }\n"
+              "/* Optional. Wakes the UI task after a request was queued. */\n"
+              "static void app_wake(void *context) { (void)context; }\n"
+              "#endif\n";
+    if (!confirms.isEmpty()) {
+        source += "\n"
+                  "/* ---- Buttons that ask the application to act -----------------------------\n"
+                  " * Called by the UI task after a click. Hand the request to your application\n"
+                  " * and return at once. Returning false reports STUDIO_EVENT_REJECTED. */\n"
+                  "static bool app_on_confirm(void *context, const char *page_id, const char *widget_id)\n"
+                  "{\n    (void)context;\n";
+        for (const auto &c : confirms)
+            source += "    if (strcmp(page_id, " + name(c.page) + ") == 0 && strcmp(widget_id, " +
+                      name(c.widget) + ") == 0) {\n        /* TODO: button " + hint(c.widget) + " on page " +
+                      hint(c.page) + ". */\n        return true;\n    }\n";
+        source += "    return false;\n}\n";
+    }
+    if (video)
+        source += videoPump;
+    source +=
+        "\n"
+        "/* ---- Start, loop and stop ------------------------------------------------ */\n"
+        "static const studio_port_t app_port = {\n"
+        "    .context = NULL,\n"
+        "#if STUDIO_APP_USE_TASKS\n"
+        "    .lock = app_lock, .unlock = app_unlock, .is_ui_thread = app_is_ui_task, .wake = app_wake,\n"
+        "#endif\n";
+    if (!confirms.isEmpty())
+        source += "    .on_confirm = app_on_confirm,\n";
+    source += "};\n\n"
+              "studio_status_t studio_app_start(lv_obj_t *host) { return studio_start(host, &app_port); }\n\n"
+              "studio_status_t studio_app_process(void)\n{\n";
+    source += video ? "    const studio_status_t status = studio_process();\n"
+                      "    const studio_status_t video = app_pump_video();\n"
+                      "    return status != STUDIO_OK ? status : video;\n"
+                    : "    return studio_process();\n";
+    source += "}\n\n"
+              "studio_status_t studio_app_stop(void) { return studio_stop(); }\n";
+    if (!inputs.isEmpty())
+        source += "\n/* ---- Data shown by this project ------------------------------------------ */\n";
+    if (temperature)
+        source += "studio_status_t studio_app_set_temperature(int32_t celsius)\n{\n"
+                  "    return studio_post(STUDIO_TEMPERATURE, celsius);\n}\n";
+    if (alarm)
+        source += "studio_status_t studio_app_set_alarm(bool active) { return studio_post(STUDIO_ALARM, "
+                  "active); }\n";
+    if (door)
+        source +=
+            "studio_status_t studio_app_set_door(bool open) { return studio_post(STUDIO_DOOR, open); }\n";
+    source += "\n"
+              "/* ---- Pages --------------------------------------------------------------- */\n"
+              "studio_status_t studio_app_show_page(const char *page_id)\n{\n"
+              "    const uint16_t page = studio_page_index(page_id);\n"
+              "    return page == STUDIO_PAGE_INVALID ? STUDIO_INVALID : studio_post(STUDIO_PUSH, page);\n"
+              "}\n\n"
+              "studio_status_t studio_app_back(void) { return studio_post(STUDIO_BACK, 0); }\n"
+              "studio_status_t studio_app_show_root(void) { return studio_post(STUDIO_ROOT, 0); }\n\n"
+              "#else\n"
+              "/* A switched-off file is still a translation unit and needs a declaration. */\n"
+              "typedef int studio_app_template_disabled;\n"
+              "#endif\n";
+    files.insert("firmware/port/studio_app_template.h", header);
+    files.insert("firmware/port/studio_app_template.c", source);
+
+    QString notes = QStringLiteral(
+        "\n## 接入框架\n\n"
+        "firmware/port 下的 studio_app_template.h 和 studio_app_template.c 是按本工程生成的接入模板，"
+        "每次导出都会按最新的页面、数据和按钮重新生成。模板默认关闭，随 ui_sources 一起编译时不产生代码。\n\n"
+        "1. 把这两个文件复制到生成目录之外，加入你自己的工程。\n"
+        "2. 把副本 .c 文件开头的 #if 0 改为 #if 1。\n"
+        "3. 按文件里的 TODO 填写业务代码，之后只修改你的副本。\n\n"
+        "- 启动与循环：LVGL 初始化并注册显示后调用 studio_app_start，"
+        "UI 循环里先调用 studio_app_process，再调用 lv_timer_handler。\n");
+    QStringList setters;
+    if (temperature)
+        setters.append("studio_app_set_temperature");
+    if (alarm)
+        setters.append("studio_app_set_alarm");
+    if (door)
+        setters.append("studio_app_set_door");
+    if (!setters.isEmpty())
+        notes += QStringLiteral("- 数据输入：%1。\n").arg(setters.join(QStringLiteral("、")));
+    notes +=
+        QStringLiteral(
+            "- 页面切换：studio_app_show_page、studio_app_back、studio_app_show_root，本工程共 %1 个页面。\n")
+            .arg(pages.size());
+    if (!confirms.isEmpty())
+        notes += QStringLiteral("- 按钮事件：本工程有 %1 个“确认”按钮，在 app_on_confirm 中各有一处 TODO。\n")
+                     .arg(confirms.size());
+    if (video)
+        notes += QStringLiteral("- 视频：模板已包含取帧循环，需要实现三个 board_ 函数。\n");
+    notes += QStringLiteral(
+        "- 多任务：有其他任务调用上述函数时，把 STUDIO_APP_USE_TASKS 设为 1 并补全四个平台函数。\n"
+        "\n重新导出后清单里这两个文件标为“更新”时，请对照差异同步到你的副本。\n");
+    return notes;
+}
+} // namespace studio

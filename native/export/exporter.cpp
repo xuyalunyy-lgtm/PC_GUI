@@ -1,6 +1,7 @@
 #include "exporter.h"
 #include "c_literals.h"
 #include "font_export.h"
+#include "integration.h"
 #include "publish.h"
 #include "firmware_assets.h"
 #include "scene.h"
@@ -33,28 +34,6 @@ bool fail(QString *error, const QString &reason) {
     if (error)
         *error = reason;
     return false;
-}
-
-QByteArray literal(const QByteArray &utf8) {
-    // Emit UTF-8 independently of the firmware compiler's input encoding.
-    // Fixed-width octal escapes cannot consume digits from the next character.
-    QByteArray result("\"");
-    qsizetype start = result.size();
-    for (unsigned char ch : utf8) {
-        if (result.size() - start >= 96) {
-            result += "\"\n        \"";
-            start = result.size();
-        }
-        if (ch >= 32 && ch <= 126 && ch != '"' && ch != '\\' && ch != '?')
-            result += char(ch);
-        else {
-            result += '\\';
-            result += char('0' + (ch >> 6));
-            result += char('0' + ((ch >> 3) & 7));
-            result += char('0' + (ch & 7));
-        }
-    }
-    return result + '"';
 }
 
 // C11's 4095-byte literal limit applies *after* adjacent literals are joined.
@@ -651,6 +630,8 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     lock.setStaleLockTime(0); // A large export may outlast the default stale interval.
     if (!lock.tryLock())
         return fail(error, QStringLiteral("无法锁定导出目录。"));
+    const QString integration = emitIntegration(expanded, !media.videos.isEmpty(), files);
+    emitSourceList(files);
     files.insert(checklist, {});
     QJsonObject previous;
     if (!delivery::ownedFiles(out, files, previous, error))
@@ -693,6 +674,7 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                          ? QStringLiteral("透明格式为 BGRA8888。请启用 RGB565 和 ARGB8888 绘制支持。\n")
                          : QStringLiteral("图片使用 BGRA8888 字节顺序。请启用 ARGB8888 绘制支持。\n");
     }
+    notes += integration;
     notes += QStringLiteral("\n初始化 LVGL 后调用 studio_start，在 UI 循环中调用 studio_process。"
                             "按 studio_ui.h 配置平台回调，使用 studio_post 投递数据与页面请求。"
                             "文字所需的字形已随代码生成，可选用自定义字库。\n");

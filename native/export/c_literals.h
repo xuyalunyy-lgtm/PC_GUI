@@ -4,6 +4,28 @@
 #include <cstring>
 
 namespace studio {
+inline QByteArray literal(const QByteArray &utf8) {
+    // Emit UTF-8 independently of the firmware compiler's input encoding.
+    // Fixed-width octal escapes cannot consume digits from the next character.
+    QByteArray result("\"");
+    qsizetype start = result.size();
+    for (unsigned char ch : utf8) {
+        if (result.size() - start >= 96) {
+            result += "\"\n        \"";
+            start = result.size();
+        }
+        if (ch >= 32 && ch <= 126 && ch != '"' && ch != '\\' && ch != '?')
+            result += char(ch);
+        else {
+            result += '\\';
+            result += char('0' + (ch >> 6));
+            result += char('0' + ((ch >> 3) & 7));
+            result += char('0' + (ch & 7));
+        }
+    }
+    return result + '"';
+}
+
 constexpr qsizetype initializerSize(qsizetype count) {
     return 5 * count + 5 * ((count + 23) / 24) + 1;
 }

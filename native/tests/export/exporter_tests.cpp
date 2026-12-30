@@ -190,6 +190,17 @@ int main(int argc, char **argv) {
         const auto before = fixtureBytes(out);
         assert(before.contains("studio_page_more") && before.contains("studio_enqueue"));
         assert(!c.contains("lv_obj_") && !c.contains("glyphs_") && c.contains(".action = CONFIRM"));
+        // The integration starter follows this project and ships switched off.
+        const auto starter = readFile(out + "/firmware/port/studio_app_template.c");
+        const auto starterApi = readFile(out + "/firmware/port/studio_app_template.h");
+        assert(starter.contains("\n#if 0\n") &&
+               starter.contains("typedef int studio_app_template_disabled;"));
+        assert(starter.contains("strcmp(page_id, \"detail\") == 0 && strcmp(widget_id, \"ack\") == 0"));
+        assert(starter.contains(version == "8.4.0" ? "lv_scr_act()" : "lv_screen_active()"));
+        assert(starterApi.contains("studio_app_set_temperature") &&
+               starterApi.contains("studio_app_set_alarm") && starterApi.contains("studio_app_set_door") &&
+               starterApi.contains("\"home\", \"detail\", \"more\""));
+        assert(readFile(out + "/更新清单.md").contains("## 接入框架"));
         const auto homePath = out + "/firmware/pages/studio_page_home.c";
         const auto runtime = out + "/firmware/core/studio_runtime.c";
         assert(!readFile(runtime).contains("static const widget_t"));

@@ -9,7 +9,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 configure_file("${STUDIO_FIRMWARE_DIR}/templates.qrc" "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc" @ONLY)
-add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc")
+add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp integration.cpp
+            "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc")
 studio_warnings(studio_export)
 set_target_properties(studio_export PROPERTIES AUTORCC ON)
 target_compile_features(studio_export PUBLIC cxx_std_17)
