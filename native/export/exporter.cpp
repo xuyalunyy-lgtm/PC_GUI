@@ -969,7 +969,7 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                 "- 创建页面时读入该页所有图片，页面释放时一并归还。保留的父页继续占用它的图片。\n"
                 "%2"
                 "- 视频播放时，不大于封面的帧直接写入封面所在的缓冲区，不再另占一帧。"
-                "停止播放、隐藏或离开页面时重新读取封面，读取失败则保留最后一帧，下次再读。\n"
+                "恢复被覆盖的封面时可能临时申请一帧，申请或读取失败时保留最后一帧完整画面。\n"
                 "- studio_start 会核对文件开头 16 字节。未提供 read_asset、读不到文件，"
                 "或存储里不是本次导出的文件时返回 STUDIO_INVALID。"
                 "创建页面时读取失败返回 STUDIO_BUILD_FAILED，原页面保持不变。\n")
@@ -982,11 +982,13 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                                "asset_pending，并由一个独立任务调用 studio_asset_service，"
                                "read_asset 会被两个任务调用，需自行互斥。读取慢于帧间隔时自动跳帧，"
                                "读取失败时保留上一帧并重新请求。未提供 asset_pending 时退回由 UI "
-                               "任务逐帧读取，每个动图只占一帧。\n"
+                               "任务逐帧读取，每个动图常驻一帧，换帧时临时申请一帧。\n"
                                "- 读帧任务正在读取时 studio_stop 返回 STUDIO_BUSY，稍后再调用一次。\n")
                          : QStringLiteral(
-                               "- 动图只在 RAM 里保留一帧，每到换帧时读取下一帧。读取慢于帧间隔时自动跳帧，"
-                               "读取失败时保留上一帧。读取在 UI 任务里进行，存储越慢，"
+                               "- "
+                               "每个动图常驻一帧，换帧时临时申请一帧，完整读入后再更新画面。读取慢于帧间隔时"
+                               "自动跳帧，"
+                               "申请或读取失败时保留上一帧。读取在 UI 任务里进行，存储越慢，"
                                "动图期间界面响应越慢。页面属性的“图片读取”选“读入 RAM，动图后台预读”"
                                "可改由独立任务提前读帧。\n"))
                 .arg(media.readAhead ? QStringLiteral("它由 UI 任务同步调用，启用读帧任务后也由该任务调用。")
@@ -1038,7 +1040,7 @@ studio_status_t pump_video(void)
 }
 ~~~
 
-帧提交同步复制，返回后可归还解码缓冲。STUDIO_STALE 表示已丢弃过期帧。播放结束可用 studio_video_frame(video.token, NULL, 0) 恢复封面，下一次查询会获得新 token。若需停留在封面，请在板端等待下一次播放请求再启动解码。播放期间 UI 最多保留一帧额外像素。
+帧提交同步复制，返回后可归还解码缓冲。STUDIO_STALE 表示已丢弃过期帧。播放结束可用 studio_video_frame(video.token, NULL, 0) 恢复封面。成功后查询可获得新 token，恢复失败返回 STUDIO_BUILD_FAILED，可用原 token 重试。隐藏控件或离开页面后旧 token 始终失效。若需停留在封面，请在板端等待下一次播放请求再启动解码。
 )");
     }
     files[checklist] = notes.toUtf8();

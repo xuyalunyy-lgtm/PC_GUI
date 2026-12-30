@@ -63,7 +63,7 @@ struct Profile {
                 // The only cost a null buffer leaves is the decoder's input.
                 if (loaded && pixels * storedBpp <= loaded)
                     return {bytes(256, 316) + loaded, 0,
-                            QString("封面读入 RAM，播放时帧写入封面的缓冲区，另计输入每像素 %1 字节")
+                            QString("播放时复用封面缓冲，恢复封面时临时再读一帧，另计输入每像素 %1 字节")
                                 .arg(inputBpp),
                             pixels * inputBpp};
                 const QString poster = loaded ? "封面读入 RAM，帧比封面大，" : QString();
@@ -81,7 +81,7 @@ struct Profile {
                     return {bytes(292, 356) + loaded + ((loaded + 3) & ~qint64(3)), 0,
                             "RAM 中保留两帧：正在显示的一帧和后台预读的下一帧"};
                 return {bytes(292, 356) + loaded, 0,
-                        loaded ? "RAM 中保留一帧，换帧时从外部存储读取"
+                        loaded ? "常驻一帧，换帧时临时再读一帧，读完才更新画面"
                                : "序列帧共用描述符和定时器，像素从 Flash 读取"};
             }
             return {bytes(236, 296) + loaded, 0, loaded ? "整张读入 RAM，随页面释放" : "仅图像对象和描述符"};
@@ -208,6 +208,7 @@ struct Route {
     QString name;
     QList<int> targets;
     bool back = false;
+    qint64 animationScratch = 0, posterScratch = 0;
 };
 
 qint64 displayBytes(const QJsonObject &scene, const RamSettings &s) {
@@ -262,7 +263,14 @@ void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QLis
         return;
     enum class Move { Stay, Push, Back, Root };
     auto consider = [&](qint64 cost, int source, int target, Move move, auto &&getPath) {
-        const auto ui = fixed + cost;
+        // Synchronous reads are serialized on the UI thread. A push restores
+        // the old video's poster *after* constructing the destination, but
+        // animation timers cannot run during construction or navigation.
+        const auto &route = routes[source];
+        const auto staging = move == Move::Stay   ? qMax(route.animationScratch, route.posterScratch)
+                             : move == Move::Push ? route.posterScratch
+                                                  : 0;
+        const auto ui = fixed + cost + staging;
         const auto device = deviceUse(r, ui, pages[source].input, r.device.display);
         if (ui <= r.peak && device.total() <= r.devicePeak.total())
             return;
@@ -286,6 +294,10 @@ void estimatePeak(RamReport &r, const QList<Route> &routes, int keep, const QLis
             path += "（假设固件调用 STUDIO_ROOT，重建首页）";
             break;
         }
+        if (staging)
+            path += move == Move::Stay && route.animationScratch > route.posterScratch
+                        ? "，含动图换帧临时缓冲"
+                        : "，含恢复视频封面临时缓冲";
         if (ui > r.peak) {
             r.peak = ui;
             r.peakPath = path;
@@ -426,6 +438,13 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
             }
             auto item = profile.widget(w, type, canShow, loaded);
             page.objects += item.bytes; // hidden objects are built too
+            // A prefetching animation already includes its spare buffer.
+            // Falling back to synchronous reads also fits this two-frame
+            // budget. A larger video frame leaves the inline poster free.
+            if (loaded && !ahead && !w["frames"].toArray().isEmpty())
+                route.animationScratch = qMax(route.animationScratch, loaded);
+            if (loaded && item.input && !item.video)
+                route.posterScratch = loaded;
             // A page supports at most one video. Keep its input and stored
             // sizes together, including when the poster starts hidden.
             if (item.video || item.input) {
@@ -475,14 +494,15 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     result.note = "按 32 位、无主题的 LVGL 内置分配器校准估算，含默认 32 层页面栈和 16 条消息。"
                   "峰值考虑按钮跳转、返回和固件直接回首页，未覆盖自定义路由。";
     if (video)
-        result.note += read ? "视频帧不大于封面时写入封面的缓冲区，否则按一帧副本估算，"
-                              "设备预算另计一帧独立输入。"
-                            : "视频可见时按一帧副本估算，设备预算另计一帧独立输入。";
+        result.note +=
+            read ? "视频帧不大于封面时复用封面缓冲，峰值含恢复封面所需的临时缓冲，否则按一帧副本估算，"
+                   "设备预算另计一帧独立输入。"
+                 : "视频可见时按一帧副本估算，设备预算另计一帧独立输入。";
     if (result.readImages)
         result.note += ahead ? "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、"
                                "动图两帧（含后台预读的下一帧，按已提供读帧任务估算），随页面创建和释放。"
-                             : "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、动图一帧，"
-                               "随页面创建和释放。";
+                             : "图片从 SD 卡或外部 Flash 读入 LVGL 堆，静态图和视频封面整张、动图常驻一帧，"
+                               "峰值另计当前页最大的换帧临时缓冲。";
     result.note += "UI 不含显示缓冲、解码、任务栈、临时绘制与碎片。";
     return result;
 }

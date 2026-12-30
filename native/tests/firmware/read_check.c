@@ -33,12 +33,18 @@ static FILE *file;
 static int context;
 static unsigned reads, bytes_read;
 static unsigned fail_from = ~0u; /* index of the first read that fails */
-static bool foreign;             /* the flash holds the file of another export */
+static bool partial_failure;
+static bool foreign; /* the flash holds the file of another export */
 
 static bool read_asset(void *user, uint32_t offset, void *buffer, uint32_t size) {
     assert(user == &context && size && offset <= STUDIO_ASSET_BYTES && size <= STUDIO_ASSET_BYTES - offset);
-    if (reads++ >= fail_from)
+    if (reads++ >= fail_from) {
+        if (partial_failure) {
+            assert(!fseek(file, (long)offset, SEEK_SET));
+            assert(fread(buffer, 1, size / 2, file) == size / 2);
+        }
         return false;
+    }
     if (fseek(file, (long)offset, SEEK_SET) || fread(buffer, 1, size, file) != size)
         return false;
     if (foreign && offset == 0)
@@ -206,6 +212,22 @@ int main(void) {
     assert(studio_start(host, &port) == STUDIO_OK && reads == 4);
     lv_refr_now(display);
     assert(pixels[0] == colors[0] && pixels[41] == colors[0]);
+    /* A short read can already have overwritten the first half of the
+       supplied buffer. Even an unrelated full redraw must stay intact. */
+    fast = image_source(lv_obj_get_child(lv_obj_get_child(host, 0), 0));
+    fail_from = reads;
+    partial_failure = true;
+    lv_tick_inc(80);
+    lv_timer_handler();
+    assert(reads == 5);
+    check_frame(fast, 0);
+    lv_obj_invalidate(host);
+    lv_refr_now(display);
+    assert(pixels[0] == colors[0] && pixels[16 * STUDIO_WIDTH + 40] == colors[0]);
+    fail_from = ~0u;
+    lv_tick_inc(80);
+    lv_timer_handler();
+    check_frame(fast, 2);
     assert(studio_stop() == STUDIO_OK);
 #if LVGL_VERSION_MAJOR == 8
     lv_disp_remove(display);

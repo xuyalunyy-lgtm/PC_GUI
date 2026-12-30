@@ -23,12 +23,18 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 #include <stdio.h>
 /* Runs in the firmware directory of a fixture that reads its images. */
 static unsigned reads, failing;
+static bool partial_failure;
 static bool read_asset(void *context, uint32_t offset, void *buffer, uint32_t size) {
     static FILE *file;
     (void)context;
     ++reads;
-    if (failing && failing--)
+    if (failing && failing--) {
+        if (partial_failure) {
+            assert(file && !fseek(file, (long)offset, SEEK_SET));
+            assert(fread(buffer, 1, size / 2, file) == size / 2);
+        }
         return false;
+    }
     if (!file)
         file = fopen("assets/studio_assets.bin", "rb");
     return file && !fseek(file, (long)offset, SEEK_SET) && fread(buffer, 1, size, file) == size;
@@ -144,21 +150,41 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
            reported.frame_bytes == sizeof transparent);
     assert(studio_video_frame(target.token, transparent, sizeof transparent) == STUDIO_OK);
     expect_color(0xffff);
+#ifdef TEST_STUDIO_READ
+    /* The larger frame has its own buffer. The unused inline area can
+       receive an incomplete poster without changing this frame. */
+    partial_failure = true;
+    failing = 1;
+    assert(studio_video_frame_rgb565(target.token, NULL, 0) == STUDIO_BUILD_FAILED);
+    assert(studio_video_get(&reported) == STUDIO_OK && reported.token == target.token);
+    assert(image->data_size == sizeof transparent && !memcmp(image->data, transparent, sizeof transparent));
+#endif
     assert(studio_video_frame_rgb565(target.token, NULL, 0) == STUDIO_OK);
     assert(studio_video_frame_rgb565(target.token, NULL, 0) == STUDIO_STALE);
     assert(image->data == poster && image->data_size == storage);
     expect_color(0xf800);
 #ifdef TEST_STUDIO_READ
-    assert(reads == before + 1); /* the poster came back from the file */
+    assert(reads == before + 2); /* the retry loaded the poster */
     assert(studio_video_get(&reported) == STUDIO_OK);
     show_blue(reported);
-    failing = 1;
+    /* A compact frame shares the poster's storage. A failure after zero or
+       half the bytes leaves every pixel and the caller's token intact. */
+    uint8_t saved[64];
+    assert(image->data == poster && image->data_size == sizeof saved);
+    memcpy(saved, image->data, sizeof saved);
+    for (unsigned part = 0; part < 2; ++part) {
+        partial_failure = part != 0;
+        failing = 1;
+        assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_BUILD_FAILED);
+        studio_video_t unchanged;
+        assert(studio_video_get(&unchanged) == STUDIO_OK && unchanged.token == reported.token);
+        assert(!memcmp(image->data, saved, sizeof saved));
+        lv_obj_invalidate(object);
+        expect_color(0x001f);
+    }
     assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_OK);
     assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_STALE);
-    expect_color(0x001f); /* the frame stays until the poster can be read */
-    assert(studio_video_get(&reported) == STUDIO_OK);
-    assert(studio_video_frame(reported.token, NULL, 0) == STUDIO_OK);
-    assert(reads == before + 3 && image->data == poster && image->data_size == storage);
+    assert(reads == before + 5 && image->data == poster && image->data_size == storage);
     expect_color(0xf800);
 #endif
 }
@@ -208,6 +234,15 @@ int main(void) {
     assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
     a = current("clip1", 0xf800);
     show_blue(a);
+#ifdef TEST_STUDIO_READ
+    /* Hiding ends this presentation even if the poster cannot be read. */
+    partial_failure = true;
+    failing = 1;
+    apply(STUDIO_DOOR, 0);
+    apply(STUDIO_DOOR, 1);
+    assert(studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
+    a = current("clip1", 0x001f);
+#endif
     apply(STUDIO_DOOR, 0);
     assert(studio_video_get(&other) == STUDIO_INVALID && !other.id && !other.token);
     apply(STUDIO_DOOR, 1);

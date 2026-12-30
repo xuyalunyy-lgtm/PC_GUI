@@ -39,6 +39,26 @@ static inline void studio_uncache_image(studio_image_t *img) {
 #endif
 }
 
+#ifdef STUDIO_IMAGE_READ
+/* A driver may write a prefix and still return false. Never expose those
+ * bytes to LVGL. An inactive destination can itself serve as the staging
+ * buffer. Only an in-place update needs a temporary allocation. */
+static inline bool studio_replace_pixels(studio_image_t *img, uint8_t *dest, uint32_t offset, uint32_t size) {
+    uint8_t *staged = dest == img->data ? (uint8_t *)STUDIO_IMAGE_ALLOC(size) : dest;
+    if (!staged)
+        return false;
+    const bool complete = studio_read_asset(offset, staged, size);
+    if (complete) {
+        studio_uncache_image(img);
+        if (staged != dest)
+            memcpy(dest, staged, size);
+    }
+    if (staged != dest)
+        STUDIO_IMAGE_FREE(staged);
+    return complete;
+}
+#endif
+
 static void studio_drop_image(lv_event_t *event) {
     studio_image_t *img = (studio_image_t *)lv_event_get_user_data(event);
     studio_uncache_image(img);
@@ -179,7 +199,7 @@ static inline lv_obj_t *studio_create_image(lv_obj_t *parent, int x, int y, int 
 /* The descriptor stays at a stable address for the object's entire lifetime.
  * Only its data pointer changes. Firmware never copies frame bytes to RAM,
  * unless STUDIO_IMAGE_READ is set: then the data pointer is stable too, and
- * each frame is read into that one buffer when its time comes. An animation
+ * a synchronous read stages one frame until it is complete. An animation
  * that reads ahead has two buffers. The reader task fills the spare one
  * while the other is on screen, and the tick only exchanges the pointers. */
 typedef struct {
@@ -264,10 +284,10 @@ static void studio_sequence_tick(lv_timer_t *timer) {
     const uint16_t index = (uint16_t)(position / seq->interval);
     if (index == seq->shown)
         return;
-    studio_uncache_image(&seq->image);
-    /* After a failed read the next tick asks for the frame that is due then. */
-    if (studio_read_asset(seq->first + index * seq->image.data_size, seq + 1, seq->image.data_size))
-        seq->shown = index;
+    const uint32_t bytes = seq->image.data_size;
+    if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->first + index * bytes, bytes))
+        return; /* Keep the whole previous frame. Try again on the next tick. */
+    seq->shown = index;
 #else
     const uint8_t *frame = seq->first + (position / seq->interval) * seq->image.data_size;
     if (frame == seq->image.data)

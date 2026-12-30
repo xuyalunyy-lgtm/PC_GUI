@@ -99,9 +99,10 @@ private slots:
             // a push holds both pages at once.
             QCOMPARE(estimateRam(doc, {"A", "B"}).parents - estimateRam(scene({}), {}).parents,
                      read.pages[0].objects);
-            // At the peak B plays over the kept A. The poster is in RAM
-            // now, and the frame copy of the same size is gone.
-            QCOMPARE(read.peak - direct.peak, 2 * 40 * 60 * 2 + 20 * 20 * 2 - 20 * 20 * 2);
+            // A's in-place animation update stages a whole frame. This
+            // costs more than B's small poster and its own temporary copy.
+            QCOMPARE(read.peak, read.total() + 40 * 60 * 2);
+            QVERIFY(read.peakPath.contains("动图换帧"));
             QCOMPARE(read.devicePeak.heap - direct.devicePeak.heap, read.peak - direct.peak);
             // Reading ahead keeps a second frame of the animation only.
             doc["imageAccess"] = "readahead";
@@ -110,7 +111,9 @@ private slots:
             QCOMPARE(extra(ahead, 0, 0), 40 * 60 * 2);
             QCOMPARE(extra(ahead, 0, 1), 2 * 40 * 60 * 2);
             QCOMPARE(ahead.pages[1].objects, read.pages[1].objects);
-            QCOMPARE(ahead.peak - read.peak, 40 * 60 * 2);
+            // Reading ahead retains that spare even on B. Restoring B's
+            // video also needs a temporary copy of its poster.
+            QCOMPARE(ahead.peak, ahead.total() + ahead.pages[1].objects + 20 * 20 * 2);
             doc["imageAccess"] = "read";
             doc["imageStorage"] = "native";
             QCOMPARE(estimateRam(doc, {}).pages[0].widgets[0].bytes - direct.pages[0].widgets[0].bytes,
@@ -127,9 +130,38 @@ private slots:
             QCOMPARE(extra(exact, 0, 0), 7000);
             QCOMPARE(extra(exact, 0, 1), 9000);
             QCOMPARE(extra(exact, 1, 0), 1100);
+            QCOMPARE(exact.peak, exact.total() + 9000);
             doc["imageAccess"] = "direct";
             QCOMPARE(estimateRam(doc, {}, {}, true, &flash).peak, direct.peak);
         }
+    }
+
+    void temporaryPixelBuffers() {
+        auto small = QJsonObject{{"type", "image"}, {"w", 13}, {"h", 10}, {"frames", QJsonArray{"second"}}};
+        auto large = small;
+        large["w"] = 40;
+        auto doc = scene({page("A", {small, large, video(15)})});
+        doc["imageStorage"] = "rgb565";
+        doc["imageAccess"] = "read";
+        const auto read = estimateRam(doc, {});
+        // Neither the second animation nor the video is read concurrently.
+        QCOMPARE(read.peak, read.total() + 40 * 10 * 2);
+        QCOMPARE(read.devicePeak.heap, read.device.heap + 40 * 10 * 2);
+        doc["imageAccess"] = "readahead";
+        const auto ahead = estimateRam(doc, {});
+        QCOMPARE(ahead.peak, ahead.total() + 15 * 15 * 2);
+        QVERIFY(ahead.peak >= read.peak); // also covers synchronous fallback
+        doc["imageAccess"] = "read";
+        doc["pages"] = QJsonArray{page("A", {video(20), push("B")}), page("B", {small})};
+        const auto transition = estimateRam(doc, {});
+        QCOMPARE(transition.peak, transition.total() + transition.pages[1].objects + 20 * 20 * 2);
+        QVERIFY(transition.peakPath.contains("恢复视频封面"));
+        // An alpha frame is held outside the RGB565 poster. The poster's
+        // unused inline area can take the read without another allocation.
+        RamSettings alpha;
+        alpha.video = RamSettings::Video::NativeAlpha;
+        const auto separate = estimateRam(doc, {}, alpha);
+        QCOMPARE(separate.peak, separate.total() + separate.pages[1].objects);
     }
 
     void retainedStackAndPeak() {

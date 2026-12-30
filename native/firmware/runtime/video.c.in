@@ -89,26 +89,33 @@ static const uint8_t *poster(const video_image_t *video)
 #endif
 }
 
-static void restore_poster(video_image_t *video)
+static bool restore_poster(video_image_t *video)
 {
-    video->token = next_video_token();
 #ifdef STUDIO_IMAGE_READ
     if (video->overwritten) {
-        studio_uncache_image(&video->image);
-        /* After a failed read the control keeps what it shows, and the next
-           call reads again. The buffer may then hold a part of the poster. */
-        if (!studio_read_asset(*(const uint32_t *)video->widget->data, video + 1, poster_bytes(video))) {
-            lv_obj_invalidate(video->object);
-            return;
-        }
+        if (!studio_replace_pixels(&video->image, (uint8_t *)(video + 1),
+                                   *(const uint32_t *)video->widget->data, poster_bytes(video)))
+            return false;
         video->overwritten = false;
     } else
 #endif
-    if (!video->frame) return;
-    studio_uncache_image(&video->image);
+    {
+        if (!video->frame) return true;
+        studio_uncache_image(&video->image);
+    }
     show_video(video, poster(video), video->widget->flags & IMAGE_RGB565);
     if (video->frame) STUDIO_IMAGE_FREE(video->frame);
     video->frame = NULL;
+    return true;
+}
+
+/* An explicit stop can be retried with the same token on I/O failure.
+   Once the page or control is hidden, late frames must always expire. */
+static bool end_presentation(video_image_t *video, bool hiding)
+{
+    const bool restored = restore_poster(video);
+    if (restored || hiding) video->token = next_video_token();
+    return restored;
 }
 
 /* Where a frame of this size is stored, NULL without memory. A frame that is
@@ -200,7 +207,10 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
     if (bytes != (pixels ? expected : 0)) return STUDIO_INVALID;
     studio_ctx.busy = true;
     if (!pixels) {
-        restore_poster(video);
+        if (!end_presentation(video, false)) {
+            studio_ctx.busy = false;
+            return STUDIO_BUILD_FAILED;
+        }
     } else {
         bool compact = rgb565;
 #if @COMPACT_VIDEO@
@@ -237,14 +247,14 @@ studio_status_t studio_video_frame_rgb565(uint32_t token, const uint8_t *pixels,
 void studio_suspend_video(void)
 {
     video_image_t *previous = active_video();
-    if (previous) restore_poster(previous);
+    if (previous) end_presentation(previous, true);
 }
 
 void studio_hide_video(lv_obj_t *obj)
 {
     for (video_image_t *v = live_videos; v; v = v->next) {
         if (v->object == obj) {
-            restore_poster(v);
+            end_presentation(v, true);
             break;
         }
     }

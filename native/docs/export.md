@@ -85,7 +85,7 @@ target_compile_features(app PRIVATE c_std_11)
 
 - `studio_start` 先读文件头并与 `STUDIO_ASSET_HEADER` 比较。没有提供回调、读取失败或存储里是另一次导出的文件时返回 `STUDIO_INVALID`。重新导出后清单把 `studio_assets.bin` 标为“更新”时，需要重新写入存储。
 - 创建页面时，每个图片控件从 LVGL 堆申请一块内存，读入整张静图、视频封面或动图的第一帧，控件删除时归还。保留的父页继续占用它的像素，切页时新旧两页同时存在。同一素材被多个控件使用时各读一份。
-- 动图在 RAM 里只有一帧。定时器到换帧时间时把下一帧读进同一块内存，读取耗时超过帧间隔会按经过的时间跳帧。读取失败时画面保留原来的一帧，下一次定时再读。
+- 同步读取时，每个动图常驻一帧。每次换帧临时申请一帧，全部读取成功后才替换画面。若分配失败、只读到一部分或设备返回错误，保留上一幅完整画面，下次定时再读。多个动图串行换帧，RAM 峰值按当前页最大的单帧临时缓冲估算。
 - 创建页面时读取或申请内存失败，导航返回 `STUDIO_BUILD_FAILED`，原页面保持不变。
 
 接入模板 `port/studio_app_template.c` 已经写好这个回调的中间层：首次读取时打开文件并保持打开，可用 `STUDIO_APP_ASSET_CHUNK` 限制单次读取长度，读取失败后关闭并重新打开再试一次，`studio_app_stop` 时关闭。开发者只需要选择读取方式 `STUDIO_APP_ASSET_ACCESS`。
@@ -108,7 +108,7 @@ target_compile_features(app PRIVATE c_std_11)
 - `read_asset` 会被 UI 任务（创建页面、恢复视频封面）和读帧任务调用，两者要用一把独立的互斥量串行。不要用 `lock`，它只保护请求队列，持有时间必须很短。
 - 读取慢于帧间隔时，迟到的帧一到就显示，随后按经过的时间跳帧。读取失败时保留屏幕上的一帧并重新请求。
 - 页面在读取途中被释放时，这块内存留给读帧任务写完，由 UI 任务在下一次 `studio_process` 归还。读帧任务正在读取时 `studio_stop` 返回 `STUDIO_BUSY`，稍后再调用一次即可。
-- 需要提供 `lock`、`unlock`。提供了 `asset_pending` 却没有 `lock` 时 `studio_start` 返回 `STUDIO_INVALID`。不提供 `asset_pending` 时退回 UI 任务逐帧读取，每个动图只申请一帧。
+- 提供了 `asset_pending` 却没有 `lock`、`unlock` 和 `is_ui_thread` 时 `studio_start` 返回 `STUDIO_INVALID`。不提供 `asset_pending` 时退回同步读取，常驻一帧，换帧时临时申请一帧。
 
 接入模板里对应的开关是 `STUDIO_APP_ASSET_TASK`，设为 1 并同时打开 `STUDIO_APP_USE_TASKS` 后，补全 `board_asset_lock`、`board_asset_unlock`、`app_asset_pending` 三个函数，再建一个任务，在被唤醒后调用 `studio_app_read_frames()`。独立模拟器和逐页核对没有读帧任务，走的是逐帧读取的路径。
 
@@ -125,8 +125,8 @@ target_compile_features(app PRIVATE c_std_11)
 - 若解码器直接提供不透明的小端 RGB565，可用 `studio_video_frame_rgb565(token, pixels, width * height * 2)`。两行之间无填充。该入口只接收每像素 2 字节的图像。`studio_video_get` 的 `frame_bytes` 始终描述原有的 `studio_video_frame` 输入格式。
 - 启用优化后，原接口收到全不透明画面且控件透明度为 255 时，也会直接写入每像素 2 字节的保存缓冲。带透明度时按原格式保存。两个接口都同步复制，函数返回后可归还解码器缓冲。相同格式重用原缓冲，切换格式时调用 LVGL 的内存重分配接口，这一过程的临时内存开销取决于分配器。内存不足会返回 `STUDIO_BUILD_FAILED`。长度错误返回 `STUDIO_INVALID`。旧 token 的延迟帧会返回 `STUDIO_STALE`，应丢弃。
 - 以 640 × 360 的不透明视频为例，UI 保留的单帧像素为 460,800 字节。8.4 采用带透明度格式时为 691,200 字节，9.5 为 921,600 字节。此处不含板端解码器、输入队列、显示缓冲或其他 LVGL 分配。
-- 图片读入 RAM 的工程里，封面本来就在 RAM 中并且可以重新读取。不大于封面的帧直接写入封面所在的缓冲区，播放时不再另外申请内存。比封面大的帧（RGB565 封面上播放带透明度的帧）仍按上一条另外申请。恢复封面时重新读一次图片文件，读取失败则保留最后一帧，下一次恢复时再读。
-- 隐藏、离开页面、停止 UI 或显式传入 `NULL, 0` 都会释放帧缓冲。重新进入时先显示封面，重新查询 token 后再开始播放。单次播放结束后若需要停留在封面，板端应等待下一次播放请求再启动解码。
+- 图片读入 RAM 时，不大于封面的帧复用封面缓冲，更大的帧另行分配。若封面缓冲正用于显示，恢复时先把封面完整读到临时缓冲，随后再替换画面。
+- 显式传入 `NULL, 0` 恢复封面。成功后旧 token 失效。内存不足或读取失败返回 `STUDIO_BUILD_FAILED`，画面保持最后一帧完整内容，可用原 token 重试。隐藏或离开页面时即使封面恢复失败，旧 token 也会失效。重新进入后应重新查询 token。若需停留在封面，板端应等待下一次播放请求再启动解码。
 
 导出时，`更新清单.md` 会给出可直接接入 UI 任务的 `pump_video()` 示例。平台负责实现 `board_select`、`board_take_frame` 和 `board_release`，把请求按值送往解码任务，并在收到解码结果后传回原 token。不要从解码线程调用 LVGL。
 
