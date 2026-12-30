@@ -1019,6 +1019,42 @@ private slots:
         QCOMPARE(doc.undo.count(), commands);
     }
 
+    void validateGroupBindingsBeforeSaving() {
+        Document doc;
+        QString why;
+        auto data = project();
+        data["data"] = QJsonArray{QJsonObject{{"id", "ready"}, {"type", "bool"}}};
+        auto group = makeWidget("panel", "container", {0, 0, 100, 40});
+        group["widgets"] = QJsonArray{};
+        group["visibleSignal"] = "ready";
+        const auto good = withChildren(data, {group});
+        QVERIFY2(doc.load(good, &why), qPrintable(why));
+        QString issue;
+        connect(&doc, &Document::message, this, [&](const QString &message) { issue = message; });
+        QVERIFY(!doc.changeProject({{"data", QJsonValue::Null}}));
+        QVERIFY2(issue.contains("panel") && issue.contains("ready"), qPrintable(issue));
+        QVERIFY(!doc.changeProject({{"data", QJsonArray{QJsonObject{{"id", "ready"}, {"type", "text"}}}}}));
+        QCOMPARE(doc.project(), good);
+        QVERIFY(doc.undo.isClean());
+
+        auto card = instance("card", "template");
+        auto definition = QJsonObject{{"id", "template"}, {"name", "模板"}, {"widgets", QJsonArray{group}}};
+        data["components"] = QJsonArray{definition};
+        card["overrides"] = QJsonObject{{"panel", QJsonObject{{"visibleSignal", "unknown"}}}};
+        QVERIFY(!doc.load(withChildren(data, {card}), &why));
+        QVERIFY2(why.contains("card/panel") && why.contains("unknown"), qPrintable(why));
+        card["overrides"] = QJsonObject{{"panel", QJsonObject{{"visibleSignal", "alarm"}}}};
+        QVERIFY2(doc.load(withChildren(data, {card}), &why), qPrintable(why));
+        // The override must not let the definition lose its data point.
+        QVERIFY(!doc.changeProject({{"data", QJsonValue::Null}}));
+        group.remove("widgets");
+        group["visibleSignal"] = "unknown";
+        definition["root"] = group;
+        data["components"] = QJsonArray{definition};
+        QVERIFY(!doc.load(withChildren(data, {}), &why));
+        QVERIFY2(why.contains("template") && why.contains("unknown"), qPrintable(why));
+    }
+
     // The design preview follows the same rules as the firmware bindings.
     void dataPointsDriveThePreview() {
         auto data = project();

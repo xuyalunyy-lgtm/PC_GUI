@@ -583,6 +583,10 @@ struct Resolver {
             // Validate the definition even when every instance replaces its text.
             if (const auto issue = textError(w.value("text").toString()); !issue.isEmpty())
                 return reject(path, issue);
+            // Check authored bindings before an override or a hidden parent
+            // masks them. Groups also create a layer, even with no children.
+            if (const auto issue = bindingError(w, points); !issue.isEmpty())
+                return reject(path, issue);
             if (overrides.contains(id)) {
                 auto raw = overrides.take(id);
                 if (!raw.isObject())
@@ -604,6 +608,8 @@ struct Resolver {
                     }
                     w[it.key()] = it.value();
                 }
+                if (const auto issue = bindingError(w, points); !issue.isEmpty())
+                    return reject(path, issue);
             }
             if (w.contains("locked") && !w.value("locked").isBool())
                 return reject(path, "图层锁定状态无效");
@@ -653,9 +659,7 @@ struct Resolver {
                         v = v.trimmed();
                     w["text"] = values.join(',');
                 }
-                auto err = controlError(w);
-                if (err.isEmpty())
-                    err = bindingError(w, points);
+                const auto err = controlError(w);
                 if (!err.isEmpty())
                     return reject(path, err);
                 if (type == "image") {
@@ -767,6 +771,11 @@ QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImag
             return fail("无效或重复的组件定义 " + id);
         if (def.contains("root") && (!def["root"].isObject() || !validGeometry(def["root"].toObject())))
             return fail(id + " 组件根节点的几何参数无效");
+        if (def.contains("root")) {
+            const auto issue = bindingError(def["root"].toObject(), resolver.points);
+            if (!issue.isEmpty())
+                return fail(id + " 组件根节点：" + issue);
+        }
         resolver.definitions.insert(id, def);
     }
     const int width = project["width"].toInt(), height = project["height"].toInt();
