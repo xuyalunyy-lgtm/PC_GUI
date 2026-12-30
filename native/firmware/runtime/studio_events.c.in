@@ -54,6 +54,11 @@ void studio_control_event(lv_event_t *event)
     /* A value written by a binding is not something the user did. */
     if (studio_ctx.applying) return;
     lv_obj_t *obj = lv_event_get_target(event);
+#ifdef STUDIO_HAS_VALUE_BINDING
+    /* on_event may synchronously reject the edit by writing the old value.
+       Set DATA_TOUCHED before that write can be mistaken for a duplicate. */
+    if (!released && (w->flags & BOUND_VALUE)) studio_bind_touched(obj, w);
+#endif
 #ifdef STUDIO_CONTROL_EVENTS
     if (w->event && live(obj)) {
         const char *text = NULL;
@@ -79,10 +84,7 @@ void studio_control_event(lv_event_t *event)
     }
 #endif
 #ifdef STUDIO_HAS_VALUE_BINDING
-    if (w->flags & BOUND_VALUE) {
-        if (released) studio_bind_released(obj, w);
-        else studio_bind_touched(obj, w);
-    }
+    if (released && (w->flags & BOUND_VALUE)) studio_bind_released(obj, w);
 #endif
 }
 #endif

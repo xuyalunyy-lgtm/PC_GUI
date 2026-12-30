@@ -47,6 +47,7 @@ enum {
 };
 
 static bool locked;
+static bool reject_edit;
 static unsigned wakeups, events;
 static studio_event_t last;
 static char entered[16];
@@ -85,6 +86,12 @@ static void on_event(void *context, const studio_event_t *event) {
     assert(studio_process() == STUDIO_BUSY && studio_stop() == STUDIO_BUSY);
     if (event->id == STUDIO_EVENT_PING)
         assert(studio_data_set(STUDIO_DATA_SPEED, 77) == STUDIO_OK);
+    if (reject_edit && !event->held) {
+        if (event->id == STUDIO_EVENT_VOLUME)
+            assert(studio_data_set(STUDIO_DATA_LEVEL, 40) == STUDIO_OK);
+        if (event->id == STUDIO_EVENT_POWER)
+            assert(studio_data_set(STUDIO_DATA_POWER, 1) == STUDIO_OK);
+    }
 }
 
 static lv_obj_t *page;
@@ -332,6 +339,31 @@ int main(void) {
     assert(!strcmp(text_of(READING), "v 12.3 km/h") && !strcmp(text_of(NAME), "later"));
     assert(lv_bar_get_value(at(GAUGE)) == 15 && lv_bar_get_value(at(VOLUME)) == 15 && checked(TOGGLE));
     assert(events == 13);
+
+    /* Reject inside on_event itself, including the first edit after the
+       device has supplied a value. A duplicate sample must restore it. */
+    assert(studio_data_set(STUDIO_DATA_LEVEL, 40) == STUDIO_OK);
+    assert(studio_data_set(STUDIO_DATA_POWER, 1) == STUDIO_OK);
+    process();
+    reject_edit = true;
+    events = 0;
+    lv_bar_set_value(at(VOLUME), 55, LV_ANIM_OFF);
+    send(at(VOLUME), LV_EVENT_VALUE_CHANGED);
+    clear_state(at(TOGGLE), LV_STATE_CHECKED);
+    send(at(TOGGLE), LV_EVENT_VALUE_CHANGED);
+    process();
+    assert(events == 2 && checked(TOGGLE) && checked(CHECK));
+    assert(lv_bar_get_value(at(VOLUME)) == 40 && lv_bar_get_value(at(GAUGE)) == 40);
+    lv_obj_add_state(at(VOLUME), LV_STATE_PRESSED);
+    lv_bar_set_value(at(VOLUME), 60, LV_ANIM_OFF);
+    send(at(VOLUME), LV_EVENT_VALUE_CHANGED);
+    process();
+    assert(events == 3 && last.held && lv_bar_get_value(at(VOLUME)) == 60);
+    clear_state(at(VOLUME), LV_STATE_PRESSED);
+    send(at(VOLUME), LV_EVENT_RELEASED);
+    process();
+    assert(events == 4 && !last.held && last.value == 60 && lv_bar_get_value(at(VOLUME)) == 40);
+    reject_edit = false;
 
     /* Stop forgets the values. The next start shows the design again. */
     assert(studio_stop() == STUDIO_OK);
