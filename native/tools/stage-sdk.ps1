@@ -18,6 +18,7 @@ function Copy-SdkFile([string]$Source, [string]$Relative) {
 & "$PSScriptRoot/stage-compiler.ps1" -Source "$deps/Tools/mingw1310_64" -Destination "$sdk/mingw"
 Copy-SdkFile "$native/firmware/lv_conf.h" 'studio/lv_conf.h'
 Copy-SdkFile "$native/firmware/hosts/list_scroll.h" 'studio/list_scroll.h'
+Copy-SdkFile "$native/firmware/hosts/sample_rows.h" 'studio/sample_rows.h'
 Copy-SdkFile "$native/firmware/hosts/simulator_main.c" 'studio/simulator_main.c'
 Copy-SdkFile "$native/firmware/hosts/verify_main.c" 'studio/verify_main.c'
 $archives = [ordered]@{

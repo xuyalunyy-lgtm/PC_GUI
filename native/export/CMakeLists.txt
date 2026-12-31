@@ -95,6 +95,9 @@ if(BUILD_TESTING)
             # Data points, bindings and events of every kind.
             add_firmware_check(studio_data${tag} "${datas}" data_sources data_check.c)
             add_firmware_check(studio_states${tag} "${datas}-states" data_sources state_check.c)
+            add_firmware_check(studio_rows${tag} "${datas}-rows" data_sources rows_check.c)
+            add_firmware_check(studio_simulated_rows${tag} "${datas}-rows" data_sources simulated_rows_check.c)
+            add_firmware_check(studio_simulated_states${tag} "${datas}-states" data_sources simulated_states_check.c)
             # The log and the counters: the same project exported with the
             # option, and the storage of the projects that read their images
             # with the compiler option alone.
@@ -126,6 +129,20 @@ if(BUILD_TESTING)
                         ${defines} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
                         "-I${single}" -fsyntax-only "${single}/components/studio_widgets.c")
                 set_tests_properties(studio_${kind}_only${tag} PROPERTIES FIXTURES_REQUIRED data_sources)
+            endforeach()
+            foreach(kind IN ITEMS text_map color_map enabled frame_map rows)
+                set(single "${datas}/${version}-${kind}/firmware")
+                foreach(mode IN ITEMS only trimmed)
+                    set(trim)
+                    if(mode STREQUAL "trimmed")
+                        set(trim -DSTUDIO_LV_CONF_TRIM=1)
+                    endif()
+                    add_test(NAME studio_${kind}_${mode}${tag}
+                        COMMAND "${STUDIO_TEST_CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror
+                            ${defines} ${trim} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
+                            "-I${single}" -fsyntax-only "${single}/studio_ui_all.c")
+                    set_tests_properties(studio_${kind}_${mode}${tag} PROPERTIES FIXTURES_REQUIRED data_sources)
+                endforeach()
             endforeach()
             # The data dictionary: lookups by name and by code, values that
             # arrive as text, and both bridge examples at run time. Then the

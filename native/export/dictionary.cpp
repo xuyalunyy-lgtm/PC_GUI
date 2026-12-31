@@ -399,6 +399,7 @@ QByteArray dataRows(const QList<DataPoint> &points) {
                                    : QByteArray::number(point.minimum);
         rows += "    {" + literal(point.id.toLatin1()) + ", " + QByteArray::number(point.code) + ", " +
                 (text                   ? "STUDIO_TYPE_TEXT"
+                 : point.type == "rows" ? "STUDIO_TYPE_ROWS"
                  : point.type == "bool" ? "STUDIO_TYPE_BOOL"
                                         : "STUDIO_TYPE_INT") +
                 ", " + low + ", " + QByteArray::number(text ? point.length : point.maximum) + "},\n";
@@ -447,6 +448,7 @@ QString emitFiles(const QJsonObject &project, QMap<QString, QByteArray> &files) 
         QJsonObject row{{"name", point.id}, {"index", index}, {"type", point.type}, {"title", point.name}};
         header += "/* " + point.id.toLatin1() + ": " +
                   (text   ? "text"
+                   : point.type == "rows" ? "row count"
                    : flag ? "0 or 1"
                           : "whole number") +
                   (point.code ? "" : ". No code: by name only") + " */\n";
@@ -464,6 +466,10 @@ QString emitFiles(const QJsonObject &project, QMap<QString, QByteArray> &files) 
             if (!flag)
                 header += "#define STUDIO_MIN_" + id + " " + constant(point.minimum) +
                           "\n#define STUDIO_MAX_" + id + " " + constant(point.maximum) + "\n";
+            if (point.type == "rows") {
+                row["bytes"] = point.length;
+                header += "#define STUDIO_ROW_BYTES_" + id + " " + QByteArray::number(point.length) + "\n";
+            }
             row["minimum"] = point.minimum;
             row["maximum"] = point.maximum;
         }
@@ -472,11 +478,12 @@ QString emitFiles(const QJsonObject &project, QMap<QString, QByteArray> &files) 
                            point.code ? QString::number(point.code) : QString(),
                            QString::number(index),
                            text   ? QStringLiteral("文本")
+                           : point.type == "rows" ? QStringLiteral("按需列表")
                            : flag ? QStringLiteral("开关")
                                   : QStringLiteral("整数"),
                            text ? QString() : QString::number(point.minimum),
                            text ? QString() : QString::number(point.maximum),
-                           text ? QString::number(point.length) : QString(),
+                           text || point.type == "rows" ? QString::number(point.length) : QString(),
                            cell(point.name)}
                    .join(',') +
                '\n';

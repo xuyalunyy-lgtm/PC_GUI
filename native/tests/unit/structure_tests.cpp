@@ -277,6 +277,48 @@ private slots:
         QVERIFY(!doc.setAnchor("invalid", "start"));
     }
 
+    void demandRows() {
+        Document doc;
+        auto list = makeWidget("tracks", "list", {0, 0, 160, 106}, "One\nTwo");
+        list["textSignal"] = "songs";
+        list["fontSize"] = 16;
+        auto p = project();
+        auto source = QJsonObject{{"id", "songs"}, {"type", "rows"}, {"length", 16}, {"max", 911}};
+        p["data"] = QJsonArray{source};
+        QCOMPARE(doc.load(withChildren(p, {list})), release == "9.5.0");
+        source["max"] = 910;
+        source["length"] = 2;
+        p["data"] = QJsonArray{source};
+        QVERIFY(!doc.load(withChildren(p, {list})));
+        source["length"] = 16;
+        p["data"] = QJsonArray{source};
+        list["visibleSignal"] = "songs";
+        QVERIFY(!doc.load(withChildren(p, {list})));
+        list.remove("visibleSignal");
+        auto label = makeWidget("caption", "label", {0, 0, 100, 24}, "Test");
+        label["textSignal"] = "songs";
+        QVERIFY(!doc.load(withChildren(p, {label})));
+        QVERIFY(doc.load(withChildren(p, {list})));
+        QVERIFY(doc.select("tracks"));
+        const auto bound = doc.project();
+        QVERIFY(doc.changeWidget({{"textSignal", ""}}));
+        const auto unbound = doc.project();
+        QVERIFY(bound != unbound);
+        doc.undo.undo();
+        QCOMPARE(doc.project(), bound);
+        doc.undo.redo();
+        QCOMPARE(doc.project(), unbound);
+        doc.undo.undo();
+        doc.run();
+        QVERIFY(!doc.renderList().first().toObject().contains("rowCount"));
+        Sample v;
+        for (int count : {0, 1, 3, 4, 910}) {
+            v.custom["songs"] = count;
+            doc.setSample(v);
+            QCOMPARE(doc.renderList().first().toObject()["rowCount"].toInt(-1), count);
+        }
+    }
+
     void stateBindings() {
         Document doc;
         auto label = makeWidget("title", "label", {0, 0, 180, 30}, "Idle");
@@ -296,6 +338,24 @@ private slots:
         button["action"] = "confirm";
         button["enabledSignal"] = "door";
         QVERIFY(doc.load(withChildren(project(), {label, image, button})));
+        for (const auto &id : {"title", "picture", "submit"}) {
+            QVERIFY(doc.select(id));
+            const auto bound = doc.project();
+            QJsonObject clear;
+            for (const auto &key : {"textMap", "colorMap", "colorSignal", "frameSignal", "enabledSignal"})
+                if (doc.selectedWidget().contains(key))
+                    clear[key] = QJsonValue::Null;
+            if (clear.contains("textMap"))
+                clear["textSignal"] = "";
+            QVERIFY(doc.changeWidget(clear));
+            const auto unbound = doc.project();
+            QVERIFY(bound != unbound);
+            doc.undo.undo();
+            QCOMPARE(doc.project(), bound);
+            doc.undo.redo();
+            QCOMPARE(doc.project(), unbound);
+            doc.undo.undo();
+        }
         doc.run();
         Sample v;
         v.door = true;

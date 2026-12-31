@@ -589,6 +589,25 @@ int main(int argc, char **argv) {
     const QString font = STUDIO_TEST_FONT;
     for (const QString &version : {QString("8.4.0"), QString("9.5.0")}) {
         const auto dir = QDir(app.arguments()[1]).filePath(version);
+        auto demand = QJsonDocument::fromJson(R"({
+          "format":1,"width":320,"height":240,"initialPage":"home","keepParents":1,
+          "dictionary":true,"diagnostics":true,
+          "data":[{"id":"songs","type":"rows","length":31,"max":910,"chars":"歌曲"}],
+          "pages":[{"id":"home","widgets":[
+           {"id":"tracks","type":"list","w":140,"h":106,"text":"One\nTwo\nThree\nFour",
+            "fontSize":16,"textSignal":"songs","event":"pick"},
+           {"id":"reference","type":"list","x":160,"w":140,"h":106,"fontSize":16,
+            "text":"One\nTwo\nThree\nFour"}
+          ]}]})").object();
+        demand["lvgl"] = version;
+        if (version == "9.5.0") {
+            auto source = demand["data"].toArray().first().toObject();
+            source["max"] = 10000;
+            demand["data"] = QJsonArray{source};
+        }
+        QString rowError;
+        const auto rowDir = app.arguments()[1] + "-rows/" + version;
+        check(studio::exportFirmware(demand, rowDir, &rowError, font), rowError);
         auto states = QJsonDocument::fromJson(R"({
           "format":1,"width":320,"height":240,"initialPage":"home","keepParents":1,
           "data":[{"id":"mode","type":"int","min":-5,"max":100}],
@@ -698,6 +717,27 @@ int main(int argc, char **argv) {
             QJsonObject widget{{"id", "only"}, {"type", kind}, {"w", 140}, {"h", 80}, {"text", "A\nB"}};
             if (kind == "list")
                 widget["event"] = "picked";
+            single["pages"] = QJsonArray{QJsonObject{{"id", "home"}, {"widgets", QJsonArray{widget}}}};
+            check(studio::exportFirmware(single, dir + "-" + kind, &error, font), error);
+        }
+
+        // A single binding must also work without any of the other optional features.
+        for (const QString &kind : {QString("text_map"), QString("color_map"), QString("enabled"),
+                                    QString("frame_map"), QString("rows")}) {
+            const bool rows = kind == "rows";
+            auto single = rows ? demand : states;
+            single.remove("dictionary");
+            single.remove("diagnostics");
+            const auto widgets = single["pages"].toArray().first().toObject()["widgets"].toArray();
+            auto widget = widgets.at(kind == "frame_map" ? 3 : rows ? 0 : kind == "enabled" ? 2 : 1).toObject();
+            widget.remove("event");
+            widget.remove("valueSignal");
+            if (kind == "color_map") {
+                widget.remove("textMap");
+                widget.remove("textSignal");
+                widget["colorSignal"] = "mode";
+                widget["colorMap"] = widgets.first().toObject()["colorMap"];
+            }
             single["pages"] = QJsonArray{QJsonObject{{"id", "home"}, {"widgets", QJsonArray{widget}}}};
             check(studio::exportFirmware(single, dir + "-" + kind, &error, font), error);
         }

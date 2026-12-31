@@ -128,8 +128,9 @@ QList<DataPoint> dataPoints(const QJsonObject &project) {
         if (point.type == "int") {
             point.minimum = row["min"].toInt(0);
             point.maximum = row["max"].toInt(100);
-        } else if (point.type == "text") {
-            point.minimum = point.maximum = 0;
+        } else if (point.type == "text" || point.type == "rows") {
+            point.minimum = 0;
+            point.maximum = point.type == "rows" ? row["max"].toInt() : 0;
             point.length = row["length"].toInt(31);
             point.chars = row["chars"].toString();
         }
@@ -137,6 +138,16 @@ QList<DataPoint> dataPoints(const QJsonObject &project) {
         points.append(point);
     }
     return points;
+}
+
+// Source Han Sans SC uses 1160/288 units above/below the baseline.
+// The two 5 px insets and the 2 px gap match widget_advanced.h.
+int rowPitch(int pixels) {
+    return (1160 * pixels + 999) / 1000 + (288 * pixels + 999) / 1000 + 12;
+}
+
+int rowLimit(int pixels, bool narrow) {
+    return (narrow ? INT16_MAX : INT32_MAX) / rowPitch(pixels);
 }
 
 QString dataError(const QJsonObject &project) {
@@ -177,7 +188,10 @@ QString dataError(const QJsonObject &project) {
                 (!high.isUndefined() && !wholeNumber(high, int32Min, int32Max)) ||
                 row["min"].toInt(0) >= row["max"].toInt(100))
                 return "数据点 " + id + " 的最小值须小于最大值，且都在 32 位整数范围内";
-        } else if (type == "text") {
+        } else if (type == "text" || type == "rows") {
+            if (type == "rows" && (!wholeNumber(row["max"], 1, int32Max) ||
+                                   !wholeNumber(row["length"], 1, 1024) || row.contains("min")))
+                return "按需列表 " + id + " 须设置最大行数和单行字节数，最小行数固定为 0";
             const auto length = row["length"], chars = row["chars"];
             if ((!length.isUndefined() && !wholeNumber(length, 1, 1024)) ||
                 (!chars.isUndefined() && (!chars.isString() || chars.toString().size() > 512)))
@@ -187,7 +201,7 @@ QString dataError(const QJsonObject &project) {
                     ch == QChar::ReplacementCharacter)
                     return "数据点 " + id + " 的可用字符包含不支持的字符";
         } else if (type != "bool") {
-            return "数据点 " + id + " 的类型应为 int、bool 或 text";
+            return "数据点 " + id + " 的类型应为 int、bool、text 或 rows";
         }
     }
     return {};
@@ -586,7 +600,16 @@ QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
         const auto *point = findData(points, text);
         if (!point || (point->type == "bool" && !w.contains("textMap")))
             return "显示内容须绑定已定义的整数或文本数据点：" + text.left(40);
-        if (acceptsContent(t) && (point->type != "text" || !format.isEmpty() || w["textDecimals"].toInt()))
+        if (point->type == "rows") {
+            if (t != "list" || !format.isEmpty() || w["textDecimals"].toInt() || !value.isEmpty())
+                return "按需列表数据点仅可绑定列表内容，不能同时设置数值来源或文字格式";
+            const auto lines = w["text"].toString().split('\n');
+            if (lines.size() > point->maximum)
+                return "设计行数超过按需列表上限：" + text;
+            for (const auto &line : lines)
+                if (line.toUtf8().size() > point->length)
+                    return "设计文字超过按需列表单行字节数：" + text;
+        } else if (acceptsContent(t) && (point->type != "text" || !format.isEmpty() || w["textDecimals"].toInt()))
             return "列表、表格和图表的内容须绑定文本数据点，不带显示格式：" + text.left(40);
         if (!validNumber(w, "textDecimals", 0, 3) || (point->type == "text" && w["textDecimals"].toInt()))
             return "小数位数须为 0 至 3，且只用于整数数据点";
@@ -602,14 +625,14 @@ QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
     }
     if (!visible.isEmpty()) {
         const auto *point = findData(points, visible);
-        if (!point || point->type == "text")
+        if (!point || point->type == "text" || point->type == "rows")
             return "显隐须绑定已定义的开关或整数数据点：" + visible.left(40);
     }
     if (!value.isEmpty()) {
         if (!acceptsValue(t))
             return "该控件不支持数值绑定";
         const auto *point = findData(points, value);
-        if (!point || point->type == "text")
+        if (!point || point->type == "text" || point->type == "rows")
             return "数值须绑定已定义的整数或开关数据点：" + value.left(40);
     }
     if (!event.isEmpty()) {
@@ -828,6 +851,7 @@ struct Resolver {
     SceneImageCache::Images prepared;
     QString imageScope;
     QSet<QString> videoIds;
+    bool narrow = false;
     QList<DataPoint> points;
     QHash<QString, QJsonObject> definitions;
     QSet<QString> active, used;
@@ -917,6 +941,12 @@ struct Resolver {
                 }
                 if (const auto issue = bindingError(w, points); !issue.isEmpty())
                     return reject(path, issue);
+            }
+            if (w.value("type") == "list") {
+                const auto *p = findData(points, w.value("textSignal").toString());
+                if (p && p->type == "rows" && p->maximum > rowLimit(w.value("fontSize").toInt(16), narrow))
+                    return reject(path, QString("按需列表超过坐标范围，此字号最多 %1 行")
+                                            .arg(rowLimit(w.value("fontSize").toInt(16), narrow)));
             }
             if (w.contains("locked") && !w.value("locked").isBool())
                 return reject(path, "图层锁定状态无效");
@@ -1054,6 +1084,7 @@ QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImag
     if (!targetIssue.isEmpty())
         return fail(targetIssue);
     resolver.points = dataPoints(project);
+    resolver.narrow = project["lvgl"].toString() == "8.4.0";
     qint64 bytes = 0;
     for (auto item : project["videos"].toArray()) {
         const auto video = item.toObject();

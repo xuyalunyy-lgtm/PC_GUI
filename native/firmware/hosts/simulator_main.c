@@ -138,6 +138,10 @@ static void log_line(void *context, studio_log_level_t level, const char *messag
     log_tail[log_used - 1] = '\n';
 }
 
+#ifdef STUDIO_HAS_ROWS
+#include "sample_rows.h"
+#endif
+
 static bool start(void) {
     lv_init();
 #if LVGL_VERSION_MAJOR == 8
@@ -198,6 +202,10 @@ static bool start(void) {
 #endif
     if (studio_start(host, &port) != STUDIO_OK)
         return false;
+#ifdef STUDIO_HAS_ROWS
+    for (unsigned i = 0; i < STUDIO_DATA_COUNT; ++i)
+        (void)studio_rows_source((studio_data_t)i, studio_sample_row, NULL);
+#endif
     initial_page = studio_current_page();
     return true;
 }

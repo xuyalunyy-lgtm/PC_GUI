@@ -217,6 +217,9 @@ void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask)
 #ifdef STUDIO_HAS_CONTENT_BINDING
             case BIND_CONTENT: show_content(obj, w, b); break;
 #endif
+#ifdef STUDIO_HAS_ROWS_WIDGET
+            case BIND_ROWS: studio_widget_rows(obj, w, value); break;
+#endif
             default: break;
         }
 #if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS && defined(STUDIO_HAS_CONTENT_BINDING)

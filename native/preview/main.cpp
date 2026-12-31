@@ -49,6 +49,7 @@ bool sameLayout(const preview_widget &left, const preview_widget &right) {
     return left.kind == right.kind && left.button == right.button && left.input_index == right.input_index &&
            (left.value == right.value || preview_can_set_value(left.kind)) && left.minimum == right.minimum &&
            left.maximum == right.maximum && left.frame_count == right.frame_count &&
+           left.virtual_rows == right.virtual_rows && left.row_bytes == right.row_bytes &&
            left.frame_ms == right.frame_ms && (left.kind == 0 || std::strcmp(left.text, right.text) == 0) &&
            left.x == right.x && left.y == right.y && left.width == right.width &&
            left.height == right.height && (left.kind == 0 || left.kind == preview_kind("led") ||
@@ -146,6 +147,14 @@ class Worker {
             item.radius = w["radius"].toInt();
             item.opacity = w["opacity"].toInt();
             item.text = texts.emplace_back(w["text"].toString().toUtf8()).constData();
+            if (w.contains("rowCount")) {
+                if (item.kind != preview_kind("list") || !integer(w["rowCount"], 0, INT32_MAX) ||
+                    !integer(w["rowBytes"], 2, 1025) || w.contains("contentSample"))
+                    return "Invalid row count: " + id;
+                item.virtual_rows = true;
+                item.row_bytes = uint16_t(w["rowBytes"].toInt());
+                item.row_count = w["rowCount"].toInt();
+            }
             if (w.contains("contentSample")) {
                 const auto sample = w["contentSample"];
                 if ((type != "list" && type != "table" && type != "chart") || !sample.isString() ||

@@ -48,7 +48,7 @@ bool validNames(const QStringList &names) {
     if (!names.contains("firmware/ui_sources.txt") || !names.contains("firmware/ui_sources.cmake"))
         return false;
     static const QRegularExpression source(QStringLiteral(
-        R"(\Afirmware/(?:(?:core|pages|components|bindings|events|port|assets/(?:images|animations|fonts))/studio_[A-Za-z0-9_]+\.[ch]|components/widget_(?:kind|image|factory|advanced|state)\.h|examples/state\.md|examples/[a-z_]+\.[ch])\z)"));
+        R"(\Afirmware/(?:(?:core|pages|components|bindings|events|port|assets/(?:images|animations|fonts))/studio_[A-Za-z0-9_]+\.[ch]|components/widget_(?:kind|image|factory|advanced|state|rows)\.h|examples/(?:state|rows)\.md|examples/[a-z_]+\.[ch])\z)"));
     QSet<QString> distinct;
     for (const auto &name : names) {
         if (name == checklist || name == "firmware/studio_ui.h" || name == "firmware/ui_sources.txt" ||

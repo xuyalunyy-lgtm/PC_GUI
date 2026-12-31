@@ -603,9 +603,34 @@ gcc -std=c99 -Wall -Wextra -Wpedantic -Werror -O1 -municode -DLV_CONF_INCLUDE_SI
 
 ## 状态映射
 
-在控件的「数据」中打开「状态表」，用整数或开关数据点驱动外观。每张表按升序填写 1 至 32 个互不重叠的闭区间。未收到数据或没有命中时恢复设计值。相同的表共享 Flash，最多 256 张。
+在控件的「数据」中打开「状态映射…」，用整数或开关数据点驱动外观。每张表按升序填写 1 至 32 个互不重叠的闭区间。未收到数据或没有命中时恢复设计值。相同的表共享 Flash，最多 256 张。
 
 - 文字表用 textSignal 和 textMap，不能同时指定显示格式和小数位。颜色表用 colorSignal 和 colorMap，每行至少填一种颜色，LED 只支持前景色。
 - 多帧图绑定 frameSignal 后不自动播放，帧从 0 开始，越界显示首帧。解除绑定后恢复原有间隔。外部存储上的指定帧在 UI 线程同步读取。
 - 支持事件的控件（列表除外）绑定 enabledSignal，0 表示半透明并停止响应，非 0 恢复。按下期间禁用会取消本次触摸。
 - 例如在按钮上设置 `"textSignal":"door","textMap":[{"from":1,"to":1,"text":"门已打开"}]`，固件写入 `studio_data_set(STUDIO_DATA_DOOR, 1)` 后由 UI 线程执行 `studio_process()`。
+
+## 按需列表
+
+列表的 textSignal 可以绑定 rows 数据点，例如 [播放列表示例](../examples/data-bindings.json) 中的 tracks。max 是总行数上限，length 是一行的 UTF-8 字节上限（1 至 1024，不含结尾的零），chars 填运行时可能出现的非 ASCII 字符。每条设计文字也须在上限内。实时数据输入的是行数。试运行和独立模拟器用“第 n 行”演示，固件及逐页核对在注册数据源并写入行数前使用设计文字。
+
+~~~c
+#include "studio_ui.h"
+#include <stdio.h>
+
+static bool title_at(void *context, uint32_t index, char *text, size_t capacity) {
+    (void)context;
+    int n = snprintf(text, capacity, "曲目 %lu", (unsigned long)index + 1);
+    return n >= 0 && (size_t)n < capacity;
+}
+
+void attach_tracks(void) {
+    /* 在 studio_start 成功后，从 UI 线程调用。 */
+    studio_rows_source(STUDIO_DATA_TRACKS, title_at, NULL);
+    studio_data_set(STUDIO_DATA_TRACKS, 900);
+}
+~~~
+
+取行和选中事件都用从 0 开始的全局序号。回调只复制一行，不能阻塞或重入页面处理。缓存未就绪时返回 false 让该行留空，收到数据后再次写入总行数，行数不变也会刷新。连续写入在下一次 studio_process 合并。回调注册跨 studio_stop 保留，释放上下文前用 NULL 注销。
+
+列表只为可视区域及两行余量创建对象。内存估算包括这些行的文本缓冲，不包括业务缓存。使用默认字体时行距为字形行高加 12 像素。8.4 的默认 16 位坐标允许的最大行数为 32767 除以行距向下取整，16 像素字号为 910 行。9.5 使用 32 位坐标。换字体或自定义主题时实际行距可能变化，运行时会按实际行距限制滚动范围。

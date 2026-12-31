@@ -35,7 +35,8 @@ typedef struct {
 } message_t;
 
 /* One row per data point, in studio_data_t order. */
-enum { DATA_INT, DATA_BOOL, DATA_TEXT };
+/* DATA_ROWS: the number of rows the application has for a list. */
+enum { DATA_INT, DATA_BOOL, DATA_TEXT, DATA_ROWS };
 typedef struct {
     /* DATA_TEXT: minimum is where its bytes start in the text store, and
        maximum the bytes it holds, without the terminator. */
@@ -131,6 +132,21 @@ void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask);
 #ifdef STUDIO_HAS_CONTENT_BINDING
 /* New rows of a list or a table, or new values of a chart. */
 void studio_widget_content(lv_obj_t *obj, const widget_t *widget, const char *text);
+#endif
+#ifdef STUDIO_HAS_ROWS
+/* Rows on demand. A rows data point keeps, in minimum, the bytes one row
+   text holds with its terminator (low 16 bits) and its place in
+   studio_rows_sources (the bits above); maximum is the most rows. */
+#define STUDIO_ROW_BYTES(point) ((uint16_t)((uint32_t)(point)->minimum & 0xffffu))
+#define STUDIO_ROW_SLOT(point) ((uint32_t)(point)->minimum >> 16)
+typedef struct {
+    studio_rows_t text;
+    void *context;
+} rows_source_t;
+/* Kept across stop and start, as the event handlers are. UI thread. */
+extern rows_source_t studio_rows_sources[STUDIO_ROWS_COUNT];
+/* The number of rows was written: the rows may be other rows. */
+void studio_widget_rows(lv_obj_t *obj, const widget_t *widget, int32_t count);
 #endif
 #ifdef STUDIO_HAS_VALUE_BINDING
 /* A value arrived while the user held the control. */

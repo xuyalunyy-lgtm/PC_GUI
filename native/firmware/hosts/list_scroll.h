@@ -8,7 +8,7 @@ static inline void studio_wheel_list(lv_indev_t *pointer, lv_obj_t *screen, int 
 #if LV_USE_LIST
     lv_point_t point = {x, y};
     lv_obj_t *obj = lv_indev_search_obj(screen, &point);
-    while (obj && !lv_obj_check_type(obj, &lv_list_class))
+    while (obj && (!lv_obj_check_type(obj, &lv_list_class) || !lv_obj_has_flag(obj, LV_OBJ_FLAG_SCROLLABLE)))
         obj = lv_obj_get_parent(obj);
     if (obj && dy) {
         /* A wheel takes over an unfinished throw on this list. scroll_to_y

@@ -46,6 +46,18 @@ static int row_limits(void) {
         memcpy(text + 2 * count - 1, "\nB", 3);
         CHECK(!preview_render(view, 0, &widget, 1));
     }
+    preview_widget list = {.visible = true, .kind = preview_kind("list"), .maximum = 100,
+                           .width = 300, .height = 160, .opacity = 255, .text = "Design",
+                           .virtual_rows = true, .row_count = 700, .row_bytes = 32};
+    CHECK(preview_render(view, 0, &list, 1));
+    preview_wheel(view, 50, 60, -120);
+    preview_tick(view, 250);
+    preview_widget empty = list;
+    empty.row_count = 0;
+    preview_update(view, &list, &empty, 1);
+    preview_tick(view, 100);
+    preview_update(view, &empty, &list, 1);
+    preview_tick(view, 100);
     preview_destroy(view);
     return 0;
 }

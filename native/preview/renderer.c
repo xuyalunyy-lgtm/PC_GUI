@@ -7,6 +7,12 @@
 #include "../firmware/shared/widget_factory.h"
 #include "../firmware/shared/widget_image.h"
 #include "../firmware/shared/widget_state.h"
+#include "../firmware/shared/widget_rows.h"
+#include "../firmware/hosts/sample_rows.h"
+
+static bool preview_row(void *context, uint32_t row, char *text, uint16_t capacity) {
+    return studio_sample_row(context, row, text, capacity);
+}
 
 int preview_kind(const char *name) {
     static const struct {
@@ -253,6 +259,11 @@ static bool add_widget(preview_display *view, const preview_widget *item) {
                                                    item->frame_ms, format)
                           : studio_create_image(view->screen, item->x, item->y, item->width, item->height,
                                                 item->opacity, item->pixels, format);
+        } else if (item->virtual_rows) {
+            control = studio_rows_create(view->screen, item->x, item->y, item->width, item->height,
+                                         item->background, item->foreground, item->radius, item->opacity,
+                                         item->font ? item->font : PREVIEW_FONT, item->row_bytes, preview_row, NULL,
+                                         (uint32_t)item->row_count, item->value);
         } else {
             control = studio_create_control(view->screen, item->kind, item->x, item->y, item->width,
                                             item->height, item->background, item->foreground, item->radius,
@@ -352,6 +363,8 @@ void preview_update(preview_display *view, const preview_widget *before, const p
         bool colors = after[i].background != before[i].background || after[i].foreground != before[i].foreground;
         bool disabled = after[i].disabled != before[i].disabled;
         bool frame = after[i].frame_index != before[i].frame_index;
+        if (after[i].virtual_rows && after[i].row_count != before[i].row_count)
+            studio_rows_changed(lv_obj_get_child(view->screen, i), (uint32_t)after[i].row_count);
         if (!colors && !disabled && !frame && !new_text && !new_value && !new_content &&
             after[i].visible == before[i].visible)
             continue;

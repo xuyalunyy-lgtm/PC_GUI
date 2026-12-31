@@ -53,6 +53,14 @@ static void diag_data(const char *function, studio_data_t id, bool number, int32
         size_t length = 0;
         if (!number)
             while (length <= (size_t)point->maximum && text[length]) ++length;
+#ifdef STUDIO_HAS_ROWS
+        data_point_t range;
+        if (point->type == DATA_ROWS) {
+            range = *point;
+            range.minimum = 0;
+            point = &range;
+        }
+#endif
         if (number && (value < point->minimum || value > point->maximum)) {
             studio_diag_note(STUDIO_LOG_WARN, NULL, "data %d: value %d outside %d..%d", (int32_t)id, value,
                              point->minimum, point->maximum);
@@ -79,6 +87,21 @@ studio_status_t studio_data_set(studio_data_t id, int32_t value)
 #endif
     if ((unsigned)id >= STUDIO_DATA_COUNT) return STUDIO_INVALID;
     const data_point_t *point = &studio_points[id];
+#ifdef STUDIO_HAS_ROWS
+    /* The same number of rows may be other rows: every write counts, and
+       any number of them between two studio_process calls is one refresh. */
+    if (point->type == DATA_ROWS) {
+        if (value < 0 || value > point->maximum || !studio_ctx.host) return STUDIO_INVALID;
+        data_lock();
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+        ++studio_diag_stats.data_accepted;
+#endif
+        (void)data_differs((uint8_t)id, false);
+        studio_ctx.value[id] = value;
+        data_unlock();
+        return data_written(true);
+    }
+#endif
     if (point->type == DATA_TEXT || value < point->minimum || value > point->maximum) return STUDIO_INVALID;
     if (!studio_ctx.host) return STUDIO_INVALID;
     data_lock();
@@ -124,6 +147,29 @@ bool studio_data_text(uint8_t id, char *out)
     if (known) memcpy(out, stored, strlen(stored) + 1);
     data_unlock();
     return known;
+}
+#endif
+
+#ifdef STUDIO_HAS_ROWS
+rows_source_t studio_rows_sources[STUDIO_ROWS_COUNT];
+
+studio_status_t studio_rows_source(studio_data_t id, studio_rows_t source, void *context)
+{
+    if ((unsigned)id >= STUDIO_DATA_COUNT || studio_points[id].type != DATA_ROWS) return STUDIO_INVALID;
+    if (studio_ctx.host && !studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
+    rows_source_t *slot = &studio_rows_sources[STUDIO_ROW_SLOT(&studio_points[id])];
+    slot->text = source;
+    slot->context = context;
+    /* A list that is shown asks its rows again on the next studio_process. */
+    if (studio_ctx.host) {
+        data_lock();
+        if (studio_ctx.state[id] & DATA_KNOWN) {
+            studio_ctx.state[id] |= DATA_PENDING;
+            studio_ctx.pending = true;
+        }
+        data_unlock();
+    }
+    return STUDIO_OK;
 }
 #endif
 

@@ -13,6 +13,9 @@ typedef struct {
     bool visible;
     bool disabled;
     int frame_index;
+    bool virtual_rows;
+    int32_t row_count;
+    uint16_t row_bytes;
     int kind, value, minimum, maximum;
     int input_index; /* A keyboard's target textarea, or -1 for unbound. */
     int x, y, width, height;

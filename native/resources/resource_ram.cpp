@@ -182,6 +182,12 @@ struct Profile {
             size = bytes(348, 352) + 4LL * (rows + columns + qint64(rows) * columns) +
                    qint64(fields) * bytes(12, 16) + copied();
             detail = QString("%1 行 × %2 列，含单元格与文本").arg(rows).arg(columns);
+        } else if (const auto *source = findData(points, w["textSignal"].toString());
+                   type == "list" && source && source->type == "rows") {
+            const auto poolSize = w["h"].toInt() / rowPitch(w["fontSize"].toInt(16)) + 2;
+            size = bytes(272, 256) + bytes(356, 380) + poolSize * (bytes(444, 568) + source->length + 1);
+            detail = QString("按需列表：复用 %1 行，每行文本缓冲 %2 字节，不含业务数据")
+                         .arg(poolSize).arg(source->length + 1);
         } else if (type == "spangroup") {
             const auto spans = 1 + text.count('\n') + text.count('\t');
             size = 208 + bytes(56, 64) * spans + copied();
@@ -486,6 +492,8 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     for (const auto &point : profile.points)
         if (point.type == "text")
             data += point.length + 1;
+        else if (point.type == "rows")
+            data += 8; // callback and context on a 32-bit target
     if (controlEvents && types.contains("spinbox"))
         data = ((data + 3) & ~qint64(3)) + 8; // the last step of a number input
     data = (data + 3 + 3) & ~qint64(3);

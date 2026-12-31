@@ -37,6 +37,8 @@ struct DataPoint {
 // The built-in points, then project["data"] in its order: the firmware IDs.
 QList<DataPoint> dataPoints(const QJsonObject &project);
 // Empty if project["data"] is valid.
+int rowPitch(int pixels);
+int rowLimit(int pixels, bool narrow);
 QString dataError(const QJsonObject &project);
 const DataPoint *findData(const QList<DataPoint> &points, const QString &id);
 // A value as the firmware would take it: a number for int and bool, a text

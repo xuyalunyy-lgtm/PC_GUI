@@ -103,6 +103,8 @@ struct DataUse {
     int textBytes = 0;     // RAM for the text data points
     int bindBuffer = 0;    // longest bound text and its terminator
     bool enabled = false, frames = false, colors = false, mappedText = false;
+    int rows = 0;
+    bool rowsWidget = false;
     bool contents = false; // a list, a table or a chart shows a text data point
     bool values = false;   // a data point writes the value of a control
     bool events = false;   // a widget reports what the user did
@@ -208,6 +210,14 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         flags += "#define STUDIO_TEXT_STORAGE_BYTES " + QByteArray::number(data.textBytes) + "\n";
     if (data.bindBuffer)
         flags += "#define STUDIO_BIND_BUFFER " + QByteArray::number(data.bindBuffer) + "\n";
+    if (data.rows) {
+        flags += "#define STUDIO_HAS_ROWS 1\n#define STUDIO_ROWS_COUNT " + QByteArray::number(data.rows) + "\n";
+        if (data.rowsWidget)
+            flags += "#define STUDIO_HAS_ROWS_WIDGET 1\n";
+        if (data.rowsWidget &&
+            !installTemplate(files, "components/widget_rows.h", "widget_rows.h", error))
+            return false;
+    }
     if (data.contents)
         flags += "#define STUDIO_HAS_CONTENT_BINDING 1\n";
     if ((buttons || data.controls || data.values) &&
@@ -404,7 +414,9 @@ void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, c
         if (format.isEmpty())
             format = defaultTextFormat(point->id);
         displayed += format.remove(QStringLiteral("{}"));
-        if (point->type == "text") {
+        if (point->type == "text" || point->type == "rows") {
+            if (point->type == "rows")
+                displayed += QStringLiteral("第行");
             displayed += point->chars;
             for (uint cp = 32; cp <= 126; ++cp)
                 sets[size].insert(cp);
@@ -789,6 +801,12 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             use.table += "    {" + QByteArray::number(use.textBytes) + ", " + QByteArray::number(point.length) +
                          ", DATA_TEXT}, /* " + id + " */\n";
             use.textBytes += point.length + 1;
+        } else if (point.type == "rows") {
+            range = "rows: 0 to " + QByteArray::number(point.maximum) + ", " +
+                    QByteArray::number(point.length) + " bytes per row";
+            use.table += "    {(" + QByteArray::number(use.rows++) + " << 16) | " +
+                         QByteArray::number(point.length + 1) + ", " + QByteArray::number(point.maximum) +
+                         ", DATA_ROWS}, /* " + id + " */\n";
         } else {
             const bool flag = point.type == "bool";
             range = flag ? QByteArray("0 or 1")
@@ -829,6 +847,15 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
              "} studio_event_t;\n";
     use.events = !events.isEmpty();
     header.replace("@DATA_TYPES@", types);
+    if (use.rows)
+        header.replace("@DATA_API@",
+                       "#define STUDIO_HAS_ROWS 1\n"
+                       "/* UI thread. Copy one UTF-8 row, including NUL, or return false for a blank row.\n"
+                       "   Register once, then write the count with studio_data_set even if unchanged.\n"
+                       "   The source survives studio_stop. Pass NULL to restore the design. */\n"
+                       "typedef bool (*studio_rows_t)(void *, uint32_t row, char *text, size_t capacity);\n"
+                       "studio_status_t studio_rows_source(studio_data_t id, studio_rows_t source, void *context);\n"
+                       "@DATA_API@");
     header.replace("@DATA_API@",
                    use.textBytes
                        ? "/* The same for a text data point. The text is copied. Text longer than\n"
@@ -974,6 +1001,12 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             // The rows of a list or a table and the values of a chart are a
             // text data point in the format of the designed text.
             const bool content = !binding.isEmpty() && acceptsContent(type);
+            const bool demand = content && points.at(written).type == "rows";
+            if (demand) {
+                flags = flags == "0" ? QByteArray("ROWS") : flags + " | ROWS";
+                use.rowsWidget = true;
+                target = written;
+            }
             if (!binding.isEmpty() && !content)
                 flags += " | BOUND_TEXT";
             if (!source.isEmpty())
@@ -1005,6 +1038,8 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             if (w.contains("textMap")) {
                 bindMap(written, "BIND_TEXT_MAP", "textMap", true);
                 use.mappedText = true;
+            } else if (demand) {
+                bind(written, "BIND_ROWS");
             } else if (content) {
                 bind(written, "BIND_CONTENT");
                 use.contents = true;
@@ -1058,7 +1093,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 layout += "        .pixels = " + QByteArray::number(size) + ",\n";
                 if (action == "push")
                     layout += "        .target = " + names.at(target).toUpper() + ",\n";
-                if (type == "keyboard")
+                if (type == "keyboard" || demand)
                     layout += "        .target = " + QByteArray::number(target) + ",\n";
             }
             if (control) {
@@ -1133,6 +1168,11 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     // its header keeps the empty line the placeholder stands on.
     const bool named = project["dictionary"].toBool();
     header.replace("@DICTIONARY_API@", named ? dictionary::api() : QByteArray());
+    if (named && use.rows) {
+        header.replace("STUDIO_TYPE_BOOL, STUDIO_TYPE_TEXT };",
+                       "STUDIO_TYPE_BOOL, STUDIO_TYPE_TEXT, STUDIO_TYPE_ROWS };");
+        header.replace("_BOOL or _TEXT */", "_BOOL, _TEXT or _ROWS (row count) */");
+    }
     if (named) {
         if (!installTemplate(files, "core/studio_dictionary.c", "studio_dictionary.c.in", error))
             return false;
@@ -1229,6 +1269,17 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     // Beside firmware/: what the other end of a link needs to know.
     const QString dictionaryNotes =
         expanded["dictionary"].toBool() ? dictionary::emitFiles(expanded, files) : QString();
+    if (files.value("firmware/core/studio_features.h").contains("STUDIO_HAS_ROWS"))
+        files.insert("firmware/examples/rows.md",
+                     "# 按需列表\n\n在 UI 线程注册回调，替换下方 SONGS 为对应数据点。回调不要等待 I/O。\n"
+                     "    static bool row(void *ctx, uint32_t index, char *text, size_t capacity) {\n"
+                     "        (void)ctx;\n"
+                     "        int n = snprintf(text, capacity, \"%lu\", (unsigned long)index + 1);\n"
+                     "        return n >= 0 && (size_t)n < capacity;\n"
+                     "    }\n\n"
+                     "启动后调用 studio_rows_source(STUDIO_DATA_SONGS, row, NULL)，"
+                     "再用 studio_data_set(STUDIO_DATA_SONGS, 100) 写入总行数。"
+                     "数据更新时重复写入，即使总数没变。返回 false 时该行留空。行索引从 0 开始。\n");
     if (files.value("firmware/core/studio_features.h").contains("STUDIO_HAS_STATE_MAP"))
         files.insert("firmware/examples/state.md",
                      "# 状态映射\n\n启动后用 studio_data_set 写入数据点，再由 UI 线程调用 studio_process。"
@@ -1457,6 +1508,8 @@ studio_status_t pump_video(void)
             "单位是 lv_tick_get 的毫秒；heap_peak 是 lv_init 以来 LVGL 堆的最高占用字节数，"
             "只有使用 LVGL 自带分配器时才有，否则为 0。\n"
             "- 代价：Cortex-M 上按 -Os 编译约多 4 KB 代码和 0.3 KB RAM。\n");
+    if (files.contains("firmware/examples/rows.md"))
+        notes += QStringLiteral("\n按需列表接入说明见 firmware/examples/rows.md。\n");
     if (files.contains("firmware/examples/state.md"))
         notes += QStringLiteral("\n状态映射接入说明见 firmware/examples/state.md。\n");
     files[checklist] = notes.toUtf8();

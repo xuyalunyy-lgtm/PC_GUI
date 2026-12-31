@@ -426,9 +426,11 @@ void Window::updateStructureTools() {
                                "视频 · 按 F5 静音循环播放");
         instanceLabel->show();
     } else if (type == "image" && !w["frames"].toArray().isEmpty()) {
-        const auto detail = QString("动图 %1 帧 · 每帧 %2 毫秒 · 按 F5 播放")
-                                .arg(1 + w["frames"].toArray().size())
-                                .arg(w["frameMs"].toInt());
+        const int frames = 1 + int(w["frames"].toArray().size());
+        const auto detail = w.contains("frameSignal")
+                                ? QString("动图 %1 帧 · 由 %2 选择帧").arg(frames).arg(w["frameSignal"].toString())
+                                : QString("动图 %1 帧 · 每帧 %2 毫秒 · 按 F5 播放")
+                                      .arg(frames).arg(w["frameMs"].toInt());
         instanceLabel->setText((child ? instanceLabel->text() + "\n" : QString()) + detail);
         instanceLabel->show();
     }
@@ -460,7 +462,8 @@ void Window::updateStructureTools() {
     }
     const bool simple = info && info->basic;
     // A button is the one basic control that reports an event.
-    const auto category = simple ? QString(type == "button" ? "basic-button" : "basic") : type;
+    const auto category = simple ? QString(type == "button" ? "basic-button" : "basic") +
+                                       (w.contains("textMap") ? "-mapped" : "") : type;
     if (propertyType != category) {
         propertyType = category;
         inputs["text"]->setProperty("irrelevant", !(simple || type == "checkbox"));
@@ -468,7 +471,7 @@ void Window::updateStructureTools() {
         // point as it is, without a format.
         inputs["textSignal"]->setProperty("irrelevant", !simple && !(info && info->content));
         for (auto key : {"textFormat", "textDecimals"})
-            inputs.value(key)->setProperty("irrelevant", !simple);
+            inputs.value(key)->setProperty("irrelevant", !simple || w.contains("textMap"));
         inputs["valueSignal"]->setProperty("irrelevant", !(info && info->value));
         inputs["event"]->setProperty("irrelevant", !(info && info->event));
         for (auto key : {"fg", "bg", "fontSize", "radius"})

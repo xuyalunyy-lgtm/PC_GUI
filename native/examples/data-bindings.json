@@ -1,0 +1,154 @@
+{
+  "format": 1,
+  "width": 320,
+  "height": 240,
+  "lvgl": "8.4.0",
+  "initialPage": "home",
+  "keepParents": 1,
+  "targets": [
+    {
+      "name": "lvgl84",
+      "lvgl": "8.4.0"
+    },
+    {
+      "name": "lvgl95",
+      "lvgl": "9.5.0"
+    }
+  ],
+  "data": [
+    {
+      "id": "mode",
+      "name": "播放状态",
+      "type": "int",
+      "min": 0,
+      "max": 3
+    },
+    {
+      "id": "tracks",
+      "name": "曲目总数",
+      "type": "rows",
+      "max": 900,
+      "length": 47,
+      "chars": "第行曲目"
+    }
+  ],
+  "pages": [
+    {
+      "id": "home",
+      "name": "播放列表",
+      "bg": "#eef3fa",
+      "widgets": [
+        {
+          "id": "status",
+          "type": "label",
+          "x": 12,
+          "y": 10,
+          "w": 160,
+          "h": 38,
+          "text": "等待连接",
+          "bg": "#e1e8f3",
+          "fg": "#263a58",
+          "radius": 6,
+          "textSignal": "mode",
+          "textMap": [
+            {
+              "from": 0,
+              "to": 0,
+              "text": "待机"
+            },
+            {
+              "from": 1,
+              "to": 1,
+              "text": "播放中"
+            },
+            {
+              "from": 2,
+              "to": 2,
+              "text": "播放失败"
+            }
+          ],
+          "colorSignal": "mode",
+          "colorMap": [
+            {
+              "from": 1,
+              "to": 1,
+              "bg": "#dcf5eb",
+              "fg": "#096849"
+            },
+            {
+              "from": 2,
+              "to": 2,
+              "bg": "#ffdfdf",
+              "fg": "#981b31"
+            }
+          ],
+          "fontSize": 16,
+          "opacity": 255,
+          "initialHidden": false,
+          "canvasVisible": true
+        },
+        {
+          "id": "lamp",
+          "type": "image",
+          "x": 182,
+          "y": 23,
+          "w": 12,
+          "h": 12,
+          "imageWidth": 1,
+          "imageHeight": 1,
+          "pixels": "lKe+/w==",
+          "frames": [
+            "Fahz/w==",
+            "6k5V/w=="
+          ],
+          "frameMs": 250,
+          "frameSignal": "mode",
+          "fontSize": 16,
+          "opacity": 255,
+          "radius": 0,
+          "bg": "#ffffff",
+          "fg": "#253c60",
+          "text": "",
+          "initialHidden": false,
+          "canvasVisible": true
+        },
+        {
+          "id": "play",
+          "type": "button",
+          "x": 204,
+          "y": 10,
+          "w": 104,
+          "h": 38,
+          "text": "播放",
+          "bg": "#265dc7",
+          "fg": "#ffffff",
+          "radius": 6,
+          "enabledSignal": "mode",
+          "event": "play",
+          "fontSize": 16,
+          "opacity": 255,
+          "initialHidden": false,
+          "canvasVisible": true
+        },
+        {
+          "id": "queue",
+          "type": "list",
+          "x": 12,
+          "y": 58,
+          "w": 296,
+          "h": 170,
+          "fontSize": 16,
+          "radius": 6,
+          "bg": "#ffffff",
+          "fg": "#253c60",
+          "text": "曲目 01\n曲目 02\n曲目 03\n曲目 04\n曲目 05\n曲目 06",
+          "textSignal": "tracks",
+          "event": "pick",
+          "opacity": 255,
+          "initialHidden": false,
+          "canvasVisible": true
+        }
+      ]
+    }
+  ]
+}

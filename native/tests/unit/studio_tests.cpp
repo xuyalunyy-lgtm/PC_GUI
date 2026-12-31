@@ -1250,6 +1250,46 @@ private slots:
         QTest::newRow("8.4") << QString("8.4.0");
         QTest::newRow("9.5") << QString("9.5.0");
     }
+    void mappedSample_data() { customSampleVerification_data(); }
+    void mappedSample() {
+        QFETCH(QString, version);
+        auto project = blankProject();
+        project["lvgl"] = version;
+        project["data"] = QJsonArray{
+            QJsonObject{{"id", "tracks"}, {"type", "rows"}, {"max", 600}, {"length", 31}}};
+        auto list = makeWidget("queue", "list", {10, 75, 280, 125}, "One\nTwo\nThree\nFour\nFive");
+        list["textSignal"] = "tracks";
+        auto button = makeWidget("mode", "button", {10, 5, 180, 50}, "Idle");
+        button["event"] = "start";
+        button["enabledSignal"] = "door";
+        button["textSignal"] = "temperature";
+        button["textMap"] = QJsonArray{QJsonObject{{"from", 3}, {"to", 9}, {"text", "运行"}}};
+        button["colorSignal"] = "temperature";
+        button["colorMap"] = QJsonArray{QJsonObject{{"from", 3}, {"to", 9}, {"bg", "#c31528"}}};
+        auto icon = makeWidget("symbol", "image", {215, 5, 48, 48});
+        icon["imageWidth"] = 1;
+        icon["imageHeight"] = 1;
+        icon["pixels"] = "/wAA/w==";
+        icon["frames"] = QJsonArray{"AP8A/w=="};
+        icon["frameSignal"] = "alarm";
+        icon["frameMs"] = 30;
+        auto page = project["pages"].toArray().first().toObject();
+        page["widgets"] = QJsonArray{button, icon, list};
+        project["pages"] = QJsonArray{page};
+        Document doc;
+        QString error;
+        QVERIFY2(doc.load(project, &error), qPrintable(error));
+        Sample sample{9, true, false};
+        sample.custom["tracks"] = 600;
+        doc.setSample(sample);
+        Verifier verifier;
+        QSignalSpy results(&verifier, &Verifier::completed);
+        verifier.start(doc);
+        QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 30000);
+        const auto result = results.takeFirst();
+        QVERIFY2(result.at(0).toBool(), qPrintable(result.at(1).toString()));
+        QCOMPARE(doc.sample().custom["tracks"].toInt(), 600);
+    }
     void customSampleVerification() {
         QFETCH(QString, version);
         auto project = exampleProject();

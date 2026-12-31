@@ -356,6 +356,23 @@ private slots:
         QVERIFY(!estimateRam(doc, {}).peakPath.contains("STUDIO_ROOT"));
     }
 
+    void demandListStorage() {
+        for (bool v8 : {true, false}) {
+            auto cost = [v8](int height, int maximum, int length) {
+                QJsonObject list{{"type", "list"}, {"textSignal", "queue"}, {"fontSize", 16}, {"h", height}};
+                auto doc = scene({page("A", {list})});
+                doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
+                doc["data"] = QJsonArray{QJsonObject{{"type", "rows"}, {"id", "queue"},
+                                                     {"max", maximum}, {"length", length}}};
+                return estimateRam(doc, {"A"}).pages[0].widgets[0].bytes;
+            };
+            const auto small = cost(106, 20, 31);
+            QCOMPARE(small, cost(106, v8 ? 910 : 10000, 31));
+            QCOMPARE(cost(106, 20, 63) - small, 4 * 32);
+            QVERIFY(cost(160, 20, 31) > small);
+        }
+    }
+
     void textAndRowStorage() {
         const auto cost = [](const QString &type, const QString &text) {
             QJsonObject w{{"type", type}, {"text", text}};

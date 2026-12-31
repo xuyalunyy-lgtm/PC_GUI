@@ -32,6 +32,7 @@ struct Features {
     // Bound text, bound control values, and events of buttons and controls.
     bool boundText = false, values = false, buttonEvents = false, controlEvents = false;
     int points = 3;
+    bool rows = false;
     QSet<QString> controls;
 
     // Approximate .text deltas measured with MinGW GCC -O0 on the native
@@ -39,6 +40,8 @@ struct Features {
     qint64 codeBytes(int fonts) const {
         // The data center and the bindings are part of every project.
         qint64 bytes = (v8 ? 4800 : 4880) + dataPointBytes * points;
+        if (rows)
+            bytes += v8 ? 1623 : 1575; // ARM estimate for a shared recycled list window
         if (boundText)
             bytes += 464;
         if (values)
@@ -256,7 +259,10 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                             item.bytes += literalBytes(entry.toObject()["text"].toString());
                 }
             }
-            if (const auto *point = findData(points, w["textSignal"].toString()); point && !w.contains("textMap")) {
+            if (const auto *point = findData(points, w["textSignal"].toString()); point && point->type == "rows") {
+                item.bytes += bindingBytes;
+                features.rows = true;
+            } else if (point && !w.contains("textMap")) {
                 auto format = w["textFormat"].toString();
                 if (format.isEmpty())
                     format = defaultTextFormat(point->id);

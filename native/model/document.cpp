@@ -235,6 +235,11 @@ std::unique_ptr<Document> Document::verificationSnapshot() const {
     // a project of its own, apart from the one that is edited here.
     auto copy = std::make_unique<Document>();
     copy->values = values;
+    // Verification has no application row provider. Compare the design on
+    // both sides, without resetting the running editor's simulated counts.
+    for (const auto &point : points)
+        if (point.type == "rows")
+            copy->values.custom.remove(point.id);
     copy->reservedIds = reservedIds;
     copy->restore(hostProject(), {shown["initialPage"].toString(), {}, 100},
                   viewed.isEmpty() ? resolved : onHost(shownScene));
@@ -664,6 +669,8 @@ QJsonArray Document::renderList() const {
         auto w = obj.toObject();
         w["visible"] = isVisible(w);
         w.remove("contentSample");
+        w.remove("rowCount");
+        w.remove("rowBytes");
         if (state != Design) {
             // The same result as the bindings of the firmware.
             auto signalValue = [&](const char *key) -> QJsonValue {
@@ -691,7 +698,10 @@ QJsonArray Document::renderList() const {
                 // A structured sample is applied after creation, as on the board.
                 // Invalid rows or chart points must not replace the design.
                 if (!value.isUndefined()) {
-                    if (acceptsContent(w["type"].toString()))
+                    if (text->type == "rows") {
+                        w["rowCount"] = value;
+                        w["rowBytes"] = text->length + 1;
+                    } else if (acceptsContent(w["type"].toString()))
                         w["contentSample"] = value;
                     else
                         w["text"] = boundText(w, *text, value);

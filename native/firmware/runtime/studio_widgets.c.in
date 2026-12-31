@@ -6,6 +6,9 @@
 #ifdef STUDIO_USE_CONTROLS
 #include "components/widget_factory.h"
 #endif
+#ifdef STUDIO_HAS_ROWS_WIDGET
+#include "components/widget_rows.h"
+#endif
 
 #if defined(STUDIO_HAS_TEXT) || defined(STUDIO_USE_CONTROLS)
 static const lv_font_t *font(uint16_t pixels)
@@ -114,6 +117,55 @@ void studio_widget_frame(lv_obj_t *obj, int32_t index)
 }
 #endif
 
+#ifdef STUDIO_HAS_ROWS_WIDGET
+/* The rows the list was designed with: what it shows until the
+   application has registered its rows and written their number. */
+static uint32_t designed_rows(const char *text)
+{
+    uint32_t rows = 1;
+    for (; *text; ++text) rows += *text == '\n';
+    return rows;
+}
+
+static bool designed_row(const char *text, uint32_t row, char *out, uint16_t capacity)
+{
+    while (row && *text) row -= *text++ == '\n';
+    size_t length = 0;
+    while (text[length] && text[length] != '\n') ++length;
+    if (length >= capacity) {
+        /* Cut between two characters of the UTF-8 text. */
+        length = capacity - 1u;
+        while (length && ((unsigned char)text[length] & 0xc0u) == 0x80u) --length;
+    }
+    memcpy(out, text, length);
+    out[length] = 0;
+    return !row;
+}
+
+static const rows_source_t *rows_source(const widget_t *w, int32_t *count)
+{
+    const rows_source_t *source = &studio_rows_sources[STUDIO_ROW_SLOT(&studio_points[w->target])];
+    return source->text && studio_data_get((uint8_t)w->target, count) ? source : NULL;
+}
+
+/* LVGL carries the context as void *. It is the widget record, and is
+   never written through. */
+static bool rows_text(void *context, uint32_t row, char *text, uint16_t capacity)
+{
+    const widget_t *w = context;
+    int32_t count;
+    const rows_source_t *source = rows_source(w, &count);
+    if (!source) return designed_row(w->data, row, text, capacity);
+    return row < (uint32_t)count && source->text(source->context, row, text, capacity);
+}
+
+void studio_widget_rows(lv_obj_t *obj, const widget_t *w, int32_t count)
+{
+    if (!rows_source(w, &count)) count = (int32_t)designed_rows(w->data);
+    studio_rows_changed(obj, (uint32_t)count);
+}
+#endif
+
 static bool create_widget(lv_obj_t *root, const widget_t *w)
 {
     lv_obj_t *obj;
@@ -132,6 +184,15 @@ static bool create_widget(lv_obj_t *root, const widget_t *w)
 #endif
             obj = studio_create_image_format(root, w->x, w->y, w->width, w->height, w->opacity,
                                              w->data, STUDIO_IMAGE_PIXELS(w->flags & IMAGE_OPAQUE));
+    } else
+#endif
+#ifdef STUDIO_HAS_ROWS_WIDGET
+    if (w->flags & ROWS) {
+        int32_t count;
+        if (!rows_source(w, &count)) count = (int32_t)designed_rows(w->data);
+        obj = studio_rows_create(root, w->x, w->y, w->width, w->height, w->bg, w->fg, w->radius,
+                                 w->opacity, font(w->pixels), STUDIO_ROW_BYTES(&studio_points[w->target]),
+                                 rows_text, (void *)(uintptr_t)w, (uint32_t)count, w->value);
     } else
 #endif
 #ifdef STUDIO_USE_CONTROLS
@@ -191,6 +252,10 @@ int32_t studio_widget_read(lv_obj_t *obj, const widget_t *w, lv_event_t *event, 
     }
 #endif
 #if defined(STUDIO_USE_LIST) && STUDIO_USE_LIST
+#ifdef STUDIO_HAS_ROWS_WIDGET
+    /* A list with rows on demand knows the row itself. */
+    if (w->flags & ROWS) return studio_rows_chosen(obj);
+#endif
     /* The list passes on the row that was chosen. */
     if (w->kind == STUDIO_WIDGET_LIST) {
         lv_obj_t *row = event ? lv_event_get_param(event) : NULL;

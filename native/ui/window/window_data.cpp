@@ -26,8 +26,14 @@ void Window::refreshDataChoices() {
     if (!signal || !draftSignal || !textSource || !valueSource || !dataValues)
         return;
     const auto current = doc.project()["data"];
-    if (current == loadedData)
+    const auto widget = doc.selectedWidget();
+    const auto type = kindOf(widget);
+    const bool mapped = widget.contains("textMap");
+    const int scope = mapped ? 3 : type == "list" ? 2 : acceptsContent(type) ? 1 : 0;
+    const bool changed = current != loadedData;
+    if (!changed && textSource->property("scope").toInt() == scope)
         return;
+    textSource->setProperty("scope", scope);
     loadedData = current;
     QScopedValueRollback<bool> guard(updating, true);
     auto refill = [](QComboBox *combo, std::initializer_list<QPair<QString, QString>> fixed) {
@@ -38,7 +44,18 @@ void Window::refreshDataChoices() {
             combo->addItem(entry.first, entry.second);
         return chosen;
     };
-    const auto text = refill(textSource, {{"设计文字", ""}, {"温度读数", "temperature"}});
+    const auto text = refill(textSource, {{"设计文字", ""}});
+    for (const auto &point : doc.dataPoints()) {
+        const bool available = mapped ? point.type == "int" || point.type == "bool"
+                               : acceptsContent(type)
+                                   ? point.type == "text" || (type == "list" && point.type == "rows")
+                                   : point.type == "int" || point.type == "text";
+        if (available)
+            textSource->addItem(point.type == "rows" ? title(point) + " · 按需列表" : title(point), point.id);
+    }
+    textSource->setCurrentIndex(textSource->findData(text));
+    if (!changed)
+        return;
     const auto value =
         refill(valueSource,
                {{"设计数值", ""}, {"温度读数", "temperature"}, {"高温告警", "alarm"}, {"门开告警", "door"}});
@@ -47,15 +64,12 @@ void Window::refreshDataChoices() {
     for (const auto &point : doc.dataPoints()) {
         if (point.builtin)
             continue;
-        if (point.type != "bool")
-            textSource->addItem(title(point), point.id);
-        if (point.type != "text") {
+        if (point.type != "text" && point.type != "rows") {
             valueSource->addItem(title(point), point.id);
             signal->addItem(title(point), point.id);
             draftSignal->addItem(title(point), point.id);
         }
     }
-    textSource->setCurrentIndex(textSource->findData(text));
     valueSource->setCurrentIndex(valueSource->findData(value));
     signal->setCurrentIndex(signal->findData(shown));
     draftSignal->setCurrentIndex(draftSignal->findData(draft));
@@ -84,7 +98,8 @@ void Window::showDataValues() {
         auto cell = dataValues->item(rows, 1);
         name->setText(title(point));
         cell->setData(Qt::UserRole, point.id);
-        const auto hint = point.type == "text" ? QString("文本，最多 %1 字节").arg(point.length)
+        const auto hint = point.type == "rows" ? QString("按需列表，0 至 %1 行，每行 %2 字节").arg(point.maximum).arg(point.length)
+                          : point.type == "text" ? QString("文本，最多 %1 字节").arg(point.length)
                           : point.type == "bool"
                               ? QString("0 或 1")
                               : QString("%1 至 %2 的整数").arg(point.minimum).arg(point.maximum);
@@ -302,19 +317,26 @@ void Window::editDataPoints() {
     table->horizontalHeaderItem(7)->setToolTip(
         "串口、蓝牙、HTTP 等链路上代表这个数据点的数值，1 至 65535，工程内不能重复，留空表示没有。"
         "对端按编号收发，所以分配后不要改动，也不要把删掉的编号给别的数据点用");
+    auto rowsHint = QStringLiteral("按需列表的最大值为总行数上限，长度为每行 UTF-8 字节数。实时数据填总行数。");
+    if (doc.project()["lvgl"] == "8.4.0")
+        rowsHint += QString(" LVGL 8.4 上限为 32767 ÷ 行距，16 像素字体最多 %1 行。").arg(rowLimit(16, true));
+    auto *rowsNote = new QLabel(rowsHint);
+    rowsNote->setWordWrap(true);
+    layout->addWidget(rowsNote);
     layout->addWidget(table, 1);
     auto append = [table](const QJsonObject &row) {
         const int at = table->rowCount();
         table->insertRow(at);
-        auto type = choices({{"整数", "int"}, {"开关", "bool"}, {"文本", "text"}});
+        auto type = choices({{"整数", "int"}, {"开关", "bool"}, {"文本", "text"}, {"按需列表", "rows"}});
         type->setObjectName("type");
         choose(type, row["type"].toString("int"));
-        const bool number = type->currentData() == "int", text = type->currentData() == "text";
+        const bool rows = type->currentData() == "rows";
+        const bool number = type->currentData() == "int", text = type->currentData() == "text" || rows;
         const QStringList cells{row["id"].toString(),
                                 row["name"].toString(),
                                 {},
                                 number ? QString::number(row["min"].toInt(0)) : QString(),
-                                number ? QString::number(row["max"].toInt(100)) : QString(),
+                                number || rows ? QString::number(row["max"].toInt(100)) : QString(),
                                 text ? QString::number(row["length"].toInt(31)) : QString(),
                                 text ? row["chars"].toString() : QString(),
                                 row["code"].isDouble() ? QString::number(row["code"].toInt()) : QString()};
@@ -330,7 +352,7 @@ void Window::editDataPoints() {
             const auto kind = type->currentData().toString();
             for (int column = 3; column < 7; ++column) {
                 auto item = table->item(line, column);
-                const bool used = column < 5 ? kind == "int" : kind == "text";
+                const bool used = kind == "rows" ? column >= 4 : column < 5 ? kind == "int" : kind == "text";
                 item->setFlags(used ? item->flags() | Qt::ItemIsEditable | Qt::ItemIsEnabled
                                     : item->flags() & ~(Qt::ItemIsEditable | Qt::ItemIsEnabled));
                 if (used && item->text().isEmpty() && column != 6)
@@ -432,7 +454,9 @@ void Window::editDataPoints() {
             if (type == "int") {
                 whole(3, "min");
                 whole(4, "max");
-            } else if (type == "text") {
+            } else if (type == "text" || type == "rows") {
+                if (type == "rows")
+                    whole(4, "max");
                 whole(5, "length");
                 if (!table->item(row, 6)->text().isEmpty())
                     point["chars"] = table->item(row, 6)->text();
