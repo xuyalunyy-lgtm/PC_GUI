@@ -2,6 +2,9 @@
 #include "window_controls.h"
 #include "scene.h"
 
+#include <QTableWidget>
+#include <QTabWidget>
+#include "catalog.h"
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHeaderView>
@@ -98,6 +101,173 @@ void Window::showDataValues() {
 }
 
 // Defines the data points. Their order is the order of the firmware IDs.
+void Window::editStateMaps() {
+    if (!doc.viewTarget().isEmpty() || doc.mode() == Document::Running)
+        return;
+    const auto w = doc.selectedWidget();
+    const auto type = kindOf(w);
+    QDialog dialog(this);
+    dialog.setWindowTitle("状态映射 · " + layerName(w));
+    dialog.resize(560, 380);
+    auto layout = new QVBoxLayout(&dialog);
+    auto tabs = new QTabWidget;
+    layout->addWidget(tabs);
+    struct Editor {
+        QString key, map;
+        QComboBox *source;
+        QTableWidget *rows;
+    };
+    QList<Editor> editors;
+    auto add = [&](QString caption, QString key, QString hint, QString map = {}) {
+        auto page = new QWidget;
+        tabs->addTab(page, caption);
+        auto column = new QVBoxLayout(page);
+        auto combo = new QComboBox;
+        combo->setObjectName("state_" + key);
+        combo->addItem("不映射", "");
+        for (const auto &p : doc.dataPoints())
+            if (p.type == "int" || p.type == "bool")
+                combo->addItem(title(p), p.id);
+        if (map.isEmpty() || w.contains(map))
+            combo->setCurrentIndex(qMax(0, combo->findData(w[key].toString())));
+        column->addWidget(combo);
+        auto note = new QLabel(hint);
+        note->setWordWrap(true);
+        column->addWidget(note);
+        editors.append({key, map, combo, nullptr});
+        if (map.isEmpty()) {
+            column->addStretch();
+            return;
+        }
+        QStringList labels{"起始值", "结束值"};
+        if (map == "textMap")
+            labels << "显示文字";
+        else {
+            labels << "前景色";
+            if (type != "led")
+                labels << "背景色";
+        }
+        auto rows = new QTableWidget(0, int(labels.size()));
+        rows->setObjectName(map);
+        rows->setHorizontalHeaderLabels(labels);
+        rows->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+        rows->setSelectionBehavior(QAbstractItemView::SelectRows);
+        rows->setSelectionMode(QAbstractItemView::SingleSelection);
+        column->addWidget(rows);
+        editors.last().rows = rows;
+        for (const auto &entry : w[map].toArray()) {
+            const auto row = entry.toObject();
+            int i = rows->rowCount();
+            rows->insertRow(i);
+            const QStringList keys{"from", "to", map == "textMap" ? "text" : "fg", "bg"};
+            for (int j = 0; j < rows->columnCount(); ++j)
+                rows->setItem(i, j, new QTableWidgetItem(row[keys[j]].toVariant().toString()));
+        }
+        auto bar = new QHBoxLayout;
+        column->addLayout(bar);
+        auto insert = button("添加区间", bar);
+        auto remove = button("删除所选", bar);
+        bar->addStretch();
+        connect(insert, &QPushButton::clicked, rows, [rows] {
+            int i = rows->rowCount();
+            if (i >= 32)
+                return;
+            qint64 next = i && rows->item(i - 1, 1) ? rows->item(i - 1, 1)->text().toInt() + 1LL : 0;
+            rows->insertRow(i);
+            for (int j = 0; j < rows->columnCount(); ++j)
+                rows->setItem(i, j, new QTableWidgetItem(j < 2 ? QString::number(next) : QString()));
+            rows->setCurrentCell(i, 2);
+            rows->editItem(rows->item(i, 2));
+        });
+        connect(remove, &QPushButton::clicked, rows, [rows] { rows->removeRow(rows->currentRow()); });
+        auto toggle = [=] {
+            const bool active = combo->currentIndex() > 0;
+            rows->setEnabled(active);
+            insert->setEnabled(active);
+            remove->setEnabled(active);
+        };
+        connect(combo, &QComboBox::currentIndexChanged, rows, toggle);
+        toggle();
+    };
+    if (isBasicControl(type))
+        add("文字", "textSignal", "区间包含两端，未命中恢复设计文字。启用后会替代原显示格式和小数位数。", "textMap");
+    if (reportsEvent(type) && type != "list")
+        add("可用状态", "enabledSignal", "数值为 0 时半透明且不可操作，其他值恢复可操作。");
+    if (isBasicControl(type) || type == "led")
+        add("颜色", "colorSignal", "按升序填写区间和 #RRGGBB。空白的颜色使用设计值。", "colorMap");
+    if (type == "image" && !w["frames"].toArray().isEmpty())
+        add("图片帧", "frameSignal", QString("按序号 0 至 %1 换帧，越界显示首帧。解除绑定后恢复自动播放。")
+                                     .arg(w["frames"].toArray().size()));
+    if (editors.isEmpty())
+        return;
+    auto issue = new QLabel;
+    issue->setTextFormat(Qt::PlainText);
+    issue->setWordWrap(true);
+    layout->addWidget(issue);
+    auto actions = new QDialogButtonBox;
+    actions->addButton("应用", QDialogButtonBox::AcceptRole);
+    actions->addButton("取消", QDialogButtonBox::RejectRole);
+    layout->addWidget(actions);
+    connect(actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(actions, &QDialogButtonBox::accepted, &dialog, [&] {
+        QJsonObject patch;
+        for (const auto &e : editors) {
+            const auto id = e.source->currentData().toString();
+            const bool text = e.map == "textMap";
+            if (id.isEmpty()) {
+                if (text && !w.contains(e.map))
+                    continue;
+                if (w.contains(e.key))
+                    patch[e.key] = text ? QJsonValue("") : QJsonValue(QJsonValue::Null);
+                if (!e.map.isEmpty() && w.contains(e.map))
+                    patch[e.map] = QJsonValue::Null;
+                continue;
+            }
+            if (id != w[e.key].toString())
+                patch[e.key] = id;
+            if (!e.rows)
+                continue;
+            QJsonArray values;
+            for (int i = 0; i < e.rows->rowCount(); ++i) {
+                auto cell = [&](int j) {
+                    auto item = e.rows->item(i, j);
+                    return item ? item->text() : QString();
+                };
+                bool a, b;
+                const int from = cell(0).toInt(&a), to = cell(1).toInt(&b);
+                if (!a || !b) {
+                    issue->setText(QString("第 %1 行的起始值和结束值须为整数").arg(i + 1));
+                    return;
+                }
+                QJsonObject row{{"from", from}, {"to", to}};
+                if (text)
+                    row["text"] = cell(2);
+                else {
+                    if (!cell(2).trimmed().isEmpty())
+                        row["fg"] = cell(2).trimmed();
+                    if (e.rows->columnCount() == 4 && !cell(3).trimmed().isEmpty())
+                        row["bg"] = cell(3).trimmed();
+                }
+                values.append(row);
+            }
+            if (values != w[e.map].toArray() || !w.contains(e.map))
+                patch[e.map] = values;
+            if (text && !w["textFormat"].toString().isEmpty())
+                patch["textFormat"] = "";
+            if (text && w["textDecimals"].toInt())
+                patch["textDecimals"] = 0;
+        }
+        issue->clear();
+        const auto report = connect(&doc, &Document::message, issue, &QLabel::setText);
+        if (patch.isEmpty() || doc.changeWidget(patch))
+            dialog.accept();
+        else if (issue->text().isEmpty())
+            issue->setText("状态映射未保存，请检查设置。");
+        disconnect(report);
+    });
+    dialog.exec();
+}
+
 void Window::editDataPoints() {
     if (doc.mode() == Document::Running) {
         status("请先暂停仿真。");

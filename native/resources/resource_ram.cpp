@@ -107,6 +107,8 @@ struct Profile {
             // own either an event list or a child label.
             if (event)
                 size += label ? bytes(16, 32) : bytes(60, 92);
+            if (w.contains("textMap"))
+                return {size, 0, "文字状态表引用 Flash 静态文本"};
             if (bound) {
                 // Once the data arrives the label owns a copy of its text.
                 // Count the longest one: "-2147483648" or the whole text.
@@ -452,12 +454,17 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
                 result.readImages = true;
             }
             auto item = profile.widget(w, type, canShow, loaded);
+            // Additional LVGL local style storage and state selectors (conservative).
+            if (w.contains("enabledSignal"))
+                item.bytes += 40;
+            if (w.contains("colorMap"))
+                item.bytes += 24;
             page.objects += item.bytes; // hidden objects are built too
             // A prefetching animation already includes its spare buffer.
             // Falling back to synchronous reads also fits this two-frame
             // budget. A larger video frame leaves the inline poster free.
             // Reading in place needs no staging buffer at all.
-            if (loaded && !inPlace && !ahead && !w["frames"].toArray().isEmpty())
+            if (loaded && !inPlace && (!ahead || w.contains("frameSignal")) && !w["frames"].toArray().isEmpty())
                 route.animationScratch = qMax(route.animationScratch, loaded);
             if (loaded && !inPlace && item.input && !item.video)
                 route.posterScratch = loaded;

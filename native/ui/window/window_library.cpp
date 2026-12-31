@@ -453,6 +453,11 @@ void Window::updateStructureTools() {
     inputs["widthPercent"]->setEnabled(width);
     inputs["heightPercent"]->setEnabled(height);
     inputs["grow"]->setEnabled(!child && (mode == "row" || mode == "column"));
+    if (stateMaps) {
+        stateMaps->setEnabled(doc.viewTarget().isEmpty() && doc.mode() != Document::Running);
+        if (type == "image")
+            filter();
+    }
     const bool simple = info && info->basic;
     // A button is the one basic control that reports an event.
     const auto category = simple ? QString(type == "button" ? "basic-button" : "basic") : type;
@@ -557,6 +562,8 @@ void Window::editControl() {
         }
         if (!item["videoId"].toString().isEmpty())
             patch["videoId"] = "";
+        if (item.contains("frameSignal") && patch["frames"].toArray().isEmpty())
+            patch["frameSignal"] = QJsonValue::Null;
         doc.changeWidget(patch);
         return;
     }

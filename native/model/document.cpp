@@ -666,6 +666,25 @@ QJsonArray Document::renderList() const {
         w.remove("contentSample");
         if (state != Design) {
             // The same result as the bindings of the firmware.
+            auto signalValue = [&](const char *key) -> QJsonValue {
+                const auto *p = findData(points, w.value(key).toString());
+                return p ? dataValue(*p) : QJsonValue(QJsonValue::Undefined);
+            };
+            const auto enabled = signalValue("enabledSignal");
+            if (!enabled.isUndefined())
+                w["disabled"] = !enabled.toVariant().toInt();
+            const auto color = signalValue("colorSignal");
+            if (!color.isUndefined()) {
+                const auto row = mappedState(w.value("colorMap").toArray(), color.toVariant().toInt());
+                for (auto role : {"fg", "bg"})
+                    if (row.contains(role))
+                        w[role] = row[role];
+            }
+            const auto frame = signalValue("frameSignal");
+            if (!frame.isUndefined()) {
+                const int index = frame.toVariant().toInt();
+                w["frameIndex"] = index >= 0 && index <= w.value("frames").toArray().size() ? index : 0;
+            }
             const auto *text = findData(points, w["textSignal"].toString());
             if (text) {
                 const auto value = dataValue(*text);
@@ -784,6 +803,11 @@ void Document::click(const QString &id) {
     if (state != Running || !positions.contains(id))
         return;
     auto w = widgets().at(positions.value(id)).toObject();
+    if (const auto *driver = findData(points, w.value("enabledSignal").toString())) {
+        const auto enabled = dataValue(*driver);
+        if (!enabled.isUndefined() && !enabled.toVariant().toInt())
+            return;
+    }
     if (!isVisible(w))
         return;
     const QString action = w["action"].toString();

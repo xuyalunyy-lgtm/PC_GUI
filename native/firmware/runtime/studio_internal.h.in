@@ -121,6 +121,9 @@ bool studio_data_text(uint8_t id, char *out);
 #endif
 
 /* Bindings. A widget shows its designed state until its data point is set. */
+#ifdef STUDIO_MAP_FRAME
+void studio_widget_frame(lv_obj_t *obj, int32_t index);
+#endif
 void studio_show(lv_obj_t *obj, const widget_t *widget, bool visible);
 /* Writes the latest values into one page: those of the data points in
    mask, or with mask NULL every one that has been set. */

@@ -51,8 +51,8 @@ bool sameLayout(const preview_widget &left, const preview_widget &right) {
            left.maximum == right.maximum && left.frame_count == right.frame_count &&
            left.frame_ms == right.frame_ms && (left.kind == 0 || std::strcmp(left.text, right.text) == 0) &&
            left.x == right.x && left.y == right.y && left.width == right.width &&
-           left.height == right.height && left.background == right.background &&
-           left.foreground == right.foreground && left.radius == right.radius &&
+           left.height == right.height && (left.kind == 0 || left.kind == preview_kind("led") ||
+           (left.background == right.background && left.foreground == right.foreground)) && left.radius == right.radius &&
            left.opacity == right.opacity && left.font == right.font && left.alpha565 == right.alpha565;
 }
 
@@ -137,6 +137,7 @@ class Worker {
             nextIndices.insert(id, int(nextIds.size()));
             nextIds.append(id);
             item.button = type == "button";
+            item.disabled = w["disabled"].toBool();
             item.visible = w["visible"].toBool();
             item.x = w["x"].toInt();
             item.y = w["y"].toInt();
@@ -165,6 +166,10 @@ class Worker {
                 item.frame_count = uint16_t(1 + extra.size());
                 item.alpha565 = request["alpha565"].toBool();
                 item.frame_ms = uint16_t(w["frameMs"].toInt());
+                if (!w["frameSignal"].toString().isEmpty() && item.frame_count > 1) {
+                    item.frame_ms = 0;
+                    item.frame_index = w["frameIndex"].toInt();
+                }
                 const int bytes = item.width * item.height * 4;
                 const auto total = qint64(bytes) * item.frame_count;
                 remainingImageBytes -= total;
@@ -186,7 +191,7 @@ class Worker {
                     else
                         data.append(frame);
                 }
-                if (item.visible && item.frame_count > 1)
+                if (item.visible && item.frame_count > 1 && item.frame_ms)
                     hasSequence = true;
                 images.push_back(std::move(data));
                 item.pixels = reinterpret_cast<const uint8_t *>(images.back().constData());

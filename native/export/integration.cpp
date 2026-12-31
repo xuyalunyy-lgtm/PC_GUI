@@ -578,7 +578,7 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
         pages.append({id, end < 0 ? QByteArray() : ids.mid(start, end - start)});
         for (const auto item : page["widgets"].toArray()) {
             const auto w = item.toObject();
-            for (const auto key : {"textSignal", "visibleSignal", "valueSignal"})
+            for (const auto key : {"textSignal", "visibleSignal", "valueSignal", "enabledSignal", "colorSignal", "frameSignal"})
                 bound.insert(w[key].toString());
             if (w["action"] == "confirm")
                 ++confirms;

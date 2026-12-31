@@ -50,6 +50,7 @@ bool reportsEvent(const QString &type);
 bool acceptsContent(const QString &type);
 // The text shown for a bound value. "{}" stands for the value.
 QString defaultTextFormat(const QString &dataId);
+QJsonObject mappedState(const QJsonArray &map, int value);
 QString boundText(const QJsonObject &widget, const DataPoint &point, const QJsonValue &value);
 // Event names of a resolved project, sorted: the firmware IDs.
 QStringList eventNames(const QJsonObject &resolved);

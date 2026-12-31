@@ -7,6 +7,9 @@
 #if defined(STUDIO_HAS_BUTTON) || defined(STUDIO_CONTROL_EVENTS)
 static bool live(lv_obj_t *obj)
 {
+#ifdef STUDIO_MAP_ENABLED
+    if (lv_obj_has_state(obj, LV_STATE_DISABLED)) return false;
+#endif
     return studio_ctx.depth && lv_obj_get_parent(obj) == studio_top()->root &&
            !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
@@ -48,6 +51,9 @@ void studio_control_event(lv_event_t *event)
     /* A value written by a binding is not something the user did. */
     if (studio_ctx.applying) return;
     lv_obj_t *obj = lv_event_get_target(event);
+#ifdef STUDIO_MAP_ENABLED
+    if (lv_obj_has_state(obj, LV_STATE_DISABLED)) return;
+#endif
 #ifdef STUDIO_HAS_VALUE_BINDING
     /* A handler may synchronously reject the edit by writing the old value.
        Set DATA_TOUCHED before that write can be mistaken for a duplicate. */

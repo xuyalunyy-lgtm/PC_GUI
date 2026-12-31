@@ -53,6 +53,7 @@ private:
     void updateStructureTools();
     void changeLayout(bool page);
     void editControl();
+    void editStateMaps();
     void makeComponent();
     void editDefinition();
     bool editingDefinition;
@@ -112,6 +113,7 @@ private:
     QTabBar *propertyTabs;
     QLabel *noResults, *activePage;
     QPushButton *advancedButton;
+    QPushButton *stateMaps = nullptr;
     QWidget *layerPanel, *pageTools;
     QAction *projectSettings;
     QLineEdit *pageName, *pageColor;

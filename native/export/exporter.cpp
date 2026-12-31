@@ -102,6 +102,7 @@ struct DataUse {
     QByteArray table;      // rows of studio_points
     int textBytes = 0;     // RAM for the text data points
     int bindBuffer = 0;    // longest bound text and its terminator
+    bool enabled = false, frames = false, colors = false, mappedText = false;
     bool contents = false; // a list, a table or a chart shows a text data point
     bool values = false;   // a data point writes the value of a control
     bool events = false;   // a widget reports what the user did
@@ -183,6 +184,20 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
     QByteArray flags = "#ifndef STUDIO_FEATURES_H\n#define STUDIO_FEATURES_H\n\n";
     if (buttons)
         flags += "#define STUDIO_HAS_BUTTON 1\n";
+    if (data.enabled || data.frames || data.colors || data.mappedText) {
+        flags += "#define STUDIO_HAS_STATE_MAP 1\n";
+        if (data.enabled)
+            flags += "#define STUDIO_MAP_ENABLED 1\n";
+        if (data.frames)
+            flags += "#define STUDIO_MAP_FRAME 1\n";
+        if (data.colors)
+            flags += "#define STUDIO_MAP_COLOR 1\n";
+        if (data.mappedText)
+            flags += "#define STUDIO_MAP_TEXT 1\n";
+        if ((data.enabled || data.colors) &&
+            !installTemplate(files, "components/widget_state.h", "widget_state.h", error))
+            return false;
+    }
     if (data.events)
         flags += "#define STUDIO_HAS_EVENTS 1\n";
     if (data.controls)
@@ -380,7 +395,10 @@ void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, c
         return;
     const int size = w["fontSize"].toInt(16);
     auto displayed = w["text"].toString();
-    if (const auto *point = findData(points, w["textSignal"].toString())) {
+    if (w.contains("textMap")) {
+        for (auto item : w["textMap"].toArray())
+            displayed += item.toObject()["text"].toString();
+    } else if (const auto *point = findData(points, w["textSignal"].toString())) {
         // Everything the label may show once the application writes the value.
         auto format = w["textFormat"].toString();
         if (format.isEmpty())
@@ -848,6 +866,37 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     ids += "#define INITIAL_PAGE " + names.at(initial).toUpper() + "\n\n";
     files.insert("firmware/studio_page_ids.h", pageIds + "    STUDIO_PAGE_COUNT\n} studio_page_t;\n\n#endif\n");
     PageStrings strings;
+    // Stable numbering by first use. Row content determines identity, never the driving signal.
+    QHash<QByteArray, int> stateTables;
+    QByteArray stateRows, stateIndex;
+    auto internMap = [&](const QJsonArray &rows, bool text) {
+        QByteArray body;
+        for (auto item : rows) {
+            const auto r = item.toObject();
+            auto number = [&](const char *key) {
+                int value = r[key].toInt();
+                return value == INT32_MIN ? QByteArray("INT32_MIN") : QByteArray::number(value);
+            };
+            body += "    {" + number("from") + ", " + number("to") + ", ";
+            if (text)
+                body += "{.text = " + strings.reference(r["text"].toString()) + "}";
+            else {
+                auto rgb = [&](const char *key) {
+                    return r.contains(key) ? color(r[key], {}) : QByteArray("UINT32_MAX");
+                };
+                body += "{.colors = {" + rgb("bg") + ", " + rgb("fg") + "}}";
+            }
+            body += "},\n";
+        }
+        if (stateTables.contains(body))
+            return stateTables.value(body);
+        const int index = int(stateTables.size());
+        stateTables.insert(body, index);
+        const QByteArray symbol = "studio_map_" + QByteArray::number(index);
+        stateRows += "static const studio_state_row_t " + symbol + "[] = {\n" + body + "};\n";
+        stateIndex += "    {" + symbol + ", " + QByteArray::number(rows.size()) + "},\n";
+        return index;
+    };
     files.insert("firmware/pages/studio_pages.c", registry + "\n" + table + "};\n");
     for (int pi = 0; pi < pages.size(); ++pi) {
         const auto page = pages.at(pi).toObject();
@@ -937,7 +986,26 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             };
             if (!signal.isEmpty())
                 bind(shown, "BIND_VISIBLE");
-            if (content) {
+            auto bindMap = [&](int id, const char *property, const char *key, bool textMap) {
+                const int tableIndex = internMap(w[key].toArray(), textMap);
+                bind(id, property, ", .decimals = " + QByteArray::number(tableIndex));
+            };
+            if (w.contains("enabledSignal")) {
+                bind(dataIndex(w["enabledSignal"].toString()), "BIND_ENABLED");
+                use.enabled = true;
+            }
+            if (w.contains("frameSignal")) {
+                bind(dataIndex(w["frameSignal"].toString()), "BIND_FRAME");
+                use.frames = true;
+            }
+            if (w.contains("colorMap")) {
+                bindMap(dataIndex(w["colorSignal"].toString()), "BIND_COLOR", "colorMap", false);
+                use.colors = true;
+            }
+            if (w.contains("textMap")) {
+                bindMap(written, "BIND_TEXT_MAP", "textMap", true);
+                use.mappedText = true;
+            } else if (content) {
                 bind(written, "BIND_CONTENT");
                 use.contents = true;
             } else if (!binding.isEmpty()) {
@@ -984,7 +1052,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             layout += "        .opacity = " + QByteArray::number(opacity) + ", .flags = " + flags + ",\n";
             if (image && !w["frames"].toArray().isEmpty()) {
                 layout += "        .target = " + QByteArray::number(w["frames"].toArray().size() + 1) +
-                          " /* frames */, .pixels = " + QByteArray::number(w["frameMs"].toInt()) +
+                          " /* frames */, .pixels = " + QByteArray::number(w.contains("frameSignal") ? 0 : w["frameMs"].toInt()) +
                           " /* ms per frame */,\n";
             } else if (!image) {
                 layout += "        .pixels = " + QByteArray::number(size) + ",\n";
@@ -1025,6 +1093,13 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         layout += "};\n";
         files.insert("firmware/pages/" + QString::fromLatin1(symbol) + ".c", layout);
     }
+    if (stateTables.size() > 256)
+        return fail(error, QStringLiteral("去重后状态表不能超过 256 张。"));
+    if (!stateTables.isEmpty())
+        files.insert("firmware/pages/studio_maps.c",
+                     "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n\n" +
+                         stateRows + "const studio_state_table_t studio_state_tables[] = {\n" +
+                         stateIndex + "};\n");
     strings.write(files, ids);
     files.insert("firmware/pages/studio_pages.h", ids + "#endif\n");
     media.assetFile = images.fileBytes();
@@ -1154,6 +1229,10 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     // Beside firmware/: what the other end of a link needs to know.
     const QString dictionaryNotes =
         expanded["dictionary"].toBool() ? dictionary::emitFiles(expanded, files) : QString();
+    if (files.value("firmware/core/studio_features.h").contains("STUDIO_HAS_STATE_MAP"))
+        files.insert("firmware/examples/state.md",
+                     "# 状态映射\n\n启动后用 studio_data_set 写入数据点，再由 UI 线程调用 studio_process。"
+                     "文字、颜色按闭区间匹配，未命中恢复设计值。可用状态为零时禁用，图片帧越界显示首帧。\n");
     emitSourceList(files);
     files.insert(checklist, {});
     QJsonObject previous;
@@ -1378,6 +1457,8 @@ studio_status_t pump_video(void)
             "单位是 lv_tick_get 的毫秒；heap_peak 是 lv_init 以来 LVGL 堆的最高占用字节数，"
             "只有使用 LVGL 自带分配器时才有，否则为 0。\n"
             "- 代价：Cortex-M 上按 -Os 编译约多 4 KB 代码和 0.3 KB RAM。\n");
+    if (files.contains("firmware/examples/state.md"))
+        notes += QStringLiteral("\n状态映射接入说明见 firmware/examples/state.md。\n");
     files[checklist] = notes.toUtf8();
     hashes.insert(checklist, digest(files[checklist]));
     files.insert(manifest, QJsonDocument(QJsonObject{{"files", hashes}}).toJson());

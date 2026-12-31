@@ -373,7 +373,20 @@ QString defaultTextFormat(const QString &dataId) {
     return dataId == "temperature" ? QStringLiteral("{} °C") : QStringLiteral("{}");
 }
 
+QJsonObject mappedState(const QJsonArray &map, int value) {
+    for (auto item : map) {
+        const auto row = item.toObject();
+        if (value < row["from"].toInt())
+            break;
+        if (value <= row["to"].toInt())
+            return row;
+    }
+    return {};
+}
+
 QString boundText(const QJsonObject &w, const DataPoint &point, const QJsonValue &value) {
+    if (w.contains("textMap"))
+        return mappedState(w["textMap"].toArray(), value.toVariant().toInt())["text"].toString(w["text"].toString());
     auto format = w["textFormat"].toString();
     if (format.isEmpty())
         format = defaultTextFormat(point.id);
@@ -499,9 +512,69 @@ QString controlError(const QJsonObject &w) {
     return {};
 }
 
+QString stateError(const QJsonObject &w, const QList<DataPoint> &points) {
+    const auto type = w["type"].toString();
+    auto numeric = [&](const char *key) {
+        const auto *p = findData(points, w[key].toString());
+        return p && (p->type == "bool" || p->type == "int");
+    };
+    if (w.contains("enabledSignal")) {
+        if (!reportsEvent(type) || type == "list")
+            return "该控件不支持可用状态绑定";
+        if (!numeric("enabledSignal"))
+            return "可用状态须绑定整数或开关数据点";
+    }
+    if (w.contains("frameSignal")) {
+        if (type != "image" || w["frames"].toArray().isEmpty() || !w["videoId"].toString().isEmpty())
+            return "换帧绑定需要多帧图片";
+        if (!numeric("frameSignal"))
+            return "图片帧须绑定整数或开关数据点";
+    }
+    for (bool text : {true, false}) {
+        const auto key = text ? "textMap" : "colorMap";
+        if (!w.contains(key) && (text || !w.contains("colorSignal")))
+            continue;
+        if (!numeric(text ? "textSignal" : "colorSignal"))
+            return "状态表须绑定整数或开关数据点";
+        if (!isBasicControl(type) && (text || type != "led"))
+            return "该控件不支持此状态表";
+        if (text && (!w["textFormat"].toString().isEmpty() || w["textDecimals"].toInt()))
+            return "文字状态表不能同时使用显示格式或小数位数";
+        const auto rows = w[key].toArray();
+        if (rows.isEmpty() || rows.size() > 32)
+            return "状态表须有 1 至 32 行";
+        qint64 previous = qint64(INT32_MIN) - 1;
+        for (auto item : rows) {
+            const auto row = item.toObject();
+            if (!wholeNumber(row["from"], INT32_MIN, INT32_MAX) || !wholeNumber(row["to"], INT32_MIN, INT32_MAX)
+                || row["from"].toInt() > row["to"].toInt() || row["from"].toInt() <= previous)
+                return "状态区间须为 32 位整数，从小到大排列且不可重叠";
+            previous = row["to"].toInt();
+            if (text) {
+                if (!row["text"].isString())
+                    return "文字状态表每行须填写文字";
+                if (const auto issue = textError(row["text"].toString()); !issue.isEmpty())
+                    return issue;
+            } else {
+                if (!row.contains("fg") && !row.contains("bg"))
+                    return "颜色状态表每行至少填写一种颜色";
+                if (type == "led" && row.contains("bg"))
+                    return "指示灯仅支持前景色";
+                static const QRegularExpression rgb("\\A#[0-9A-Fa-f]{6}\\z");
+                for (auto role : {"fg", "bg"})
+                    if (row.contains(role) && !rgb.match(row[role].toString()).hasMatch())
+                        return "状态颜色须为 #RRGGBB";
+            }
+        }
+    }
+    return {};
+}
+
 // What a widget asks of the data center and the event bus.
 QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
     const QString t = w["type"].toString();
+    if (const auto issue = stateError(w, points); !issue.isEmpty())
+        return issue;
     // Reading a missing key of a mutable object leaves a null behind.
     for (const auto key : {"textSignal", "visibleSignal", "valueSignal", "event", "textFormat"})
         if (!w[key].isUndefined() && !w[key].isNull() && !w[key].isString())
@@ -511,7 +584,7 @@ QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
                format = w["textFormat"].toString();
     if (!text.isEmpty()) {
         const auto *point = findData(points, text);
-        if (!point || point->type == "bool")
+        if (!point || (point->type == "bool" && !w.contains("textMap")))
             return "显示内容须绑定已定义的整数或文本数据点：" + text.left(40);
         if (acceptsContent(t) && (point->type != "text" || !format.isEmpty() || w["textDecimals"].toInt()))
             return "列表、表格和图表的内容须绑定文本数据点，不带显示格式：" + text.left(40);
@@ -827,7 +900,8 @@ struct Resolver {
                     "fontSize",   "radius",      "opacity",       "inputId", "initialHidden", "canvasVisible",
                     "locked",     "textSignal",  "visibleSignal", "action",  "target",        "pixels",
                     "imageWidth", "imageHeight", "frames",        "frameMs", "videoId",       "valueSignal",
-                    "event",      "textFormat",  "textDecimals"};
+                    "event", "textFormat", "textDecimals", "textMap", "colorSignal", "colorMap",
+                    "frameSignal", "enabledSignal"};
                 for (auto it = patch.begin(); it != patch.end(); ++it) {
                     if (!allowed.contains(it.key()))
                         return reject(path, "不支持的实例覆写 " + it.key());
@@ -836,7 +910,10 @@ struct Resolver {
                         if (!issue.isEmpty())
                             return reject(path, issue);
                     }
-                    w[it.key()] = it.value();
+                    if (it.value().isNull() && (it.key().endsWith("Map") || it.key().endsWith("Signal")))
+                        w.remove(it.key());
+                    else
+                        w[it.key()] = it.value();
                 }
                 if (const auto issue = bindingError(w, points); !issue.isEmpty())
                     return reject(path, issue);

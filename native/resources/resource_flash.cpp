@@ -3,6 +3,7 @@
 #include "../model/scene.h"
 #include "../preview/glyph.h"
 
+#include <QJsonDocument>
 #include <QCryptographicHash>
 #include <QDateTime>
 #include <QFileInfo>
@@ -211,6 +212,7 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
         cache->fontBytes = font.size();
     }
     // Never carry a QRawFont between worker threads. Only retain mask sizes.
+    QSet<QByteArray> stateTables;
     QRawFont raw;
     CharacterSets seen;
     QHash<int, qint64> maskBytes;
@@ -237,7 +239,24 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
             // One binding row per bound property, and the text around a value.
             if (!w["visibleSignal"].toString().isEmpty())
                 item.bytes += bindingBytes;
-            if (const auto *point = findData(points, w["textSignal"].toString())) {
+            for (auto key : {"enabledSignal", "frameSignal"})
+                if (w.contains(key))
+                    item.bytes += bindingBytes;
+            for (auto key : {"textMap", "colorMap"}) {
+                if (!w.contains(key))
+                    continue;
+                item.bytes += bindingBytes;
+                const auto rows = w[key].toArray();
+                const auto identity = QJsonDocument(rows).toJson(QJsonDocument::Compact);
+                if (!stateTables.contains(identity)) {
+                    stateTables.insert(identity);
+                    item.bytes += 8 + 16 * rows.size();
+                    for (auto entry : rows)
+                        if (entry.toObject().contains("text"))
+                            item.bytes += literalBytes(entry.toObject()["text"].toString());
+                }
+            }
+            if (const auto *point = findData(points, w["textSignal"].toString()); point && !w.contains("textMap")) {
                 auto format = w["textFormat"].toString();
                 if (format.isEmpty())
                     format = defaultTextFormat(point->id);

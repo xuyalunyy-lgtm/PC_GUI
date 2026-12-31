@@ -27,8 +27,12 @@ QJsonObject lookup(QJsonArray items, QString id) {
     return idx < 0 ? QJsonObject{} : items.at(idx).toObject();
 }
 void merge(QJsonObject &w, const QJsonObject &patch) {
-    for (auto it = patch.begin(); it != patch.end(); ++it)
-        w[it.key()] = it.value();
+    for (auto it = patch.begin(); it != patch.end(); ++it) {
+        if (it.value().isNull() && (it.key().endsWith("Map") || it.key().endsWith("Signal")))
+            w.remove(it.key());
+        else
+            w[it.key()] = it.value();
+    }
 }
 // A write that crosses an instance boundary is always stored at the outer
 // instance. Only an explicit publish operation can reach the definition.
@@ -44,7 +48,9 @@ bool patchNode(QJsonObject &host, QString path, const QJsonObject &fields) {
     if (host.value("type") == "component") {
         auto overrides = host.value("overrides").toObject();
         auto patch = overrides.value(path).toObject();
-        merge(patch, fields);
+        // Keep explicit resets in an instance so an inherited binding stays cleared.
+        for (auto it = fields.begin(); it != fields.end(); ++it)
+            patch[it.key()] = it.value();
         overrides[path] = patch;
         host["overrides"] = overrides;
         return true;

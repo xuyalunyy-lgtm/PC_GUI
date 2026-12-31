@@ -131,6 +131,23 @@ void studio_bind_released(lv_obj_t *obj, const widget_t *w)
 }
 #endif
 
+#ifdef STUDIO_HAS_STATE_MAP
+#if defined(STUDIO_MAP_COLOR) || defined(STUDIO_MAP_ENABLED)
+#include "components/widget_state.h"
+#endif
+#if defined(STUDIO_MAP_TEXT) || defined(STUDIO_MAP_COLOR)
+static const studio_state_row_t *state_row(const binding_t *b, int32_t value)
+{
+    const studio_state_table_t *map = &studio_state_tables[b->decimals];
+    for (uint8_t i = 0; i < map->count; ++i) {
+        if (value < map->rows[i].from) break;
+        if (value <= map->rows[i].to) return &map->rows[i];
+    }
+    return NULL;
+}
+#endif
+#endif
+
 void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask)
 {
     for (uint16_t i = 0; i < page->binding_count; ++i) {
@@ -148,6 +165,48 @@ void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask)
         int32_t value = 0;
         if (studio_points[b->data].type != DATA_TEXT && !studio_data_get(b->data, &value)) continue;
         switch (b->property) {
+#ifdef STUDIO_HAS_STATE_MAP
+#ifdef STUDIO_MAP_TEXT
+            case BIND_TEXT_MAP: {
+                const studio_state_row_t *row = state_row(b, value);
+                const char *text = row ? row->value.text : w->data;
+                lv_obj_t *label = lv_obj_get_child(obj, 0);
+                if (label && lv_label_get_text(label) != text) lv_label_set_text_static(label, text);
+                break;
+            }
+#endif
+#ifdef STUDIO_MAP_COLOR
+            case BIND_COLOR: {
+                const studio_state_row_t *row = state_row(b, value);
+                const uint32_t bg = row ? row->value.colors.bg : UINT32_MAX;
+                const uint32_t fg = row ? row->value.colors.fg : UINT32_MAX;
+                studio_set_colors(obj, (w->flags & BUTTON) != 0, bg == UINT32_MAX ? w->bg : bg,
+                                  fg == UINT32_MAX ? w->fg : fg);
+                break;
+            }
+#endif
+#ifdef STUDIO_MAP_ENABLED
+            case BIND_ENABLED:
+#ifdef STUDIO_CONTROL_EVENTS
+                if (!value) lv_obj_clear_flag(obj, STUDIO_EVENT_HELD);
+#endif
+                studio_set_enabled(obj, value != 0);
+#ifdef STUDIO_HAS_VALUE_BINDING
+                if (!value && (w->flags & BOUND_VALUE)) studio_bind_released(obj, w);
+#endif
+#if defined(STUDIO_USE_TEXTAREA) && defined(STUDIO_USE_KEYBOARD)
+                if (w->kind == STUDIO_WIDGET_TEXTAREA) {
+                    for (uint16_t k = 0; k < page->count; ++k)
+                        if (page->widgets[k].kind == STUDIO_WIDGET_KEYBOARD && page->widgets[k].target == b->widget)
+                            lv_keyboard_set_textarea(lv_obj_get_child(root, k), value ? obj : NULL);
+                }
+#endif
+                break;
+#endif
+#ifdef STUDIO_MAP_FRAME
+            case BIND_FRAME: studio_widget_frame(obj, value); break;
+#endif
+#endif
             case BIND_VISIBLE: studio_show(obj, w, value != 0); break;
 #ifdef STUDIO_BIND_BUFFER
             case BIND_TEXT: show_text(lv_obj_get_child(obj, 0), b, value); break;

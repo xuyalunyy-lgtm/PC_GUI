@@ -94,6 +94,7 @@ if(BUILD_TESTING)
             add_firmware_check(studio_glyphs${tag} "${fixtures}-font4" exported_sources glyph_check.c)
             # Data points, bindings and events of every kind.
             add_firmware_check(studio_data${tag} "${datas}" data_sources data_check.c)
+            add_firmware_check(studio_states${tag} "${datas}-states" data_sources state_check.c)
             # The log and the counters: the same project exported with the
             # option, and the storage of the projects that read their images
             # with the compiler option alone.

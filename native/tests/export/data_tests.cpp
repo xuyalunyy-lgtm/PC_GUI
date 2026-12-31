@@ -589,6 +589,28 @@ int main(int argc, char **argv) {
     const QString font = STUDIO_TEST_FONT;
     for (const QString &version : {QString("8.4.0"), QString("9.5.0")}) {
         const auto dir = QDir(app.arguments()[1]).filePath(version);
+        auto states = QJsonDocument::fromJson(R"({
+          "format":1,"width":320,"height":240,"initialPage":"home","keepParents":1,
+          "data":[{"id":"mode","type":"int","min":-5,"max":100}],
+          "pages":[{"id":"home","widgets":[
+           {"id":"state","type":"button","w":120,"h":30,"text":"Idle","action":"push","target":"child",
+            "textSignal":"mode","textMap":[{"from":2,"to":4,"text":"运行"}],
+            "colorSignal":"mode","colorMap":[{"from":2,"to":4,"bg":"#ff0000","fg":"#ffffff"}],
+            "enabledSignal":"door"},
+           {"id":"copy","type":"label","w":120,"h":30,"y":35,"text":"Idle",
+            "textSignal":"mode","textMap":[{"from":2,"to":4,"text":"运行"}]},
+           {"id":"level","type":"slider","w":120,"h":20,"y":70,"valueSignal":"temperature","enabledSignal":"door"},
+           {"id":"symbol","type":"image","x":140,"w":16,"h":16,"imageWidth":1,"imageHeight":1,
+            "pixels":"/wAA/w==","frames":["AP8A/w=="],"frameMs":30,"frameSignal":"mode"},
+           {"id":"light","type":"led","x":200,"w":32,"h":32,"colorSignal":"mode",
+            "colorMap":[{"from":1,"to":4,"fg":"#00ff00"}]}
+          ]},{"id":"child","widgets":[]}]})").object();
+        states["lvgl"] = version;
+        QString stateError;
+        const auto stateDir = app.arguments()[1] + "-states/" + version;
+        check(studio::exportFirmware(states, stateDir, &stateError, font), stateError);
+        const auto maps = fileBytes(stateDir + "/firmware/pages/studio_maps.c");
+        check(maps.count("static const studio_state_row_t") == 3, "Map sharing failed");
         const auto base = project(version);
         QString error;
         check(studio::exportFirmware(base, dir, &error, font), error);

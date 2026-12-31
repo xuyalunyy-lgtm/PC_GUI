@@ -11,6 +11,8 @@ typedef struct preview_display preview_display;
 typedef struct {
     bool button;
     bool visible;
+    bool disabled;
+    int frame_index;
     int kind, value, minimum, maximum;
     int input_index; /* A keyboard's target textarea, or -1 for unbound. */
     int x, y, width, height;

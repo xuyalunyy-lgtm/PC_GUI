@@ -349,6 +349,10 @@ void Window::setupProperties() {
         scroll->verticalScrollBar()->setValue(0);
     });
     connect(favOnly, &QCheckBox::toggled, this, &Window::filter);
+    stateMaps = button("状态映射…", layout);
+    stateMaps->setObjectName("stateMaps");
+    stateMaps->setToolTip("按数据切换文字、颜色、可用状态或图片帧");
+    connect(stateMaps, &QPushButton::clicked, this, &Window::editStateMaps);
     auto manage = button("管理数据点…", layout);
     manage->setObjectName("manageData");
     manage->setToolTip("定义业务层写给界面的数据点：标识、类型和取值范围");
@@ -445,6 +449,13 @@ void Window::filter() {
     noResults->setVisible(count == 0);
     if (!count)
         noResults->setText(only && term.isEmpty() ? "点亮属性右侧的星标即可收藏" : "没有匹配的属性");
+    if (stateMaps) {
+        const auto w = doc.selectedWidget();
+        const auto type = kindOf(w);
+        const bool available = isBasicControl(type) || (reportsEvent(type) && type != "list") ||
+                               type == "led" || (type == "image" && !w["frames"].toArray().isEmpty());
+        stateMaps->setVisible(available && (tab == 1 || (all && QString("状态映射").contains(term))));
+    }
     advancedButton->setVisible(!all && tab != 0);
 }
 void Window::setupPageInspector() {

@@ -277,6 +277,42 @@ private slots:
         QVERIFY(!doc.setAnchor("invalid", "start"));
     }
 
+    void stateBindings() {
+        Document doc;
+        auto label = makeWidget("title", "label", {0, 0, 180, 30}, "Idle");
+        label["textSignal"] = "door";
+        const QJsonObject row{{"from", 1}, {"to", 1}, {"text", "Open"}};
+        label["textMap"] = QJsonArray{row, row};
+        QVERIFY(!doc.load(withChildren(project(), {label})));
+        label["textMap"] = QJsonArray{row};
+        label["textFormat"] = "{}";
+        QVERIFY(!doc.load(withChildren(project(), {label})));
+        label.remove("textFormat");
+        label["colorSignal"] = "temperature";
+        label["colorMap"] = QJsonArray{QJsonObject{{"from", 36}, {"to", 50}, {"fg", "#ff0000"}}};
+        auto image = animatedImage();
+        image["frameSignal"] = "temperature";
+        auto button = makeWidget("submit", "button", {0, 40, 80, 30}, "OK");
+        button["action"] = "confirm";
+        button["enabledSignal"] = "door";
+        QVERIFY(doc.load(withChildren(project(), {label, image, button})));
+        doc.run();
+        Sample v;
+        v.door = true;
+        doc.setSample(v);
+        auto list = doc.renderList();
+        QCOMPARE(list.at(0).toObject()["text"].toString(), "Open");
+        QCOMPARE(list.at(0).toObject()["fg"].toString(), "#ff0000");
+        QCOMPARE(list.at(1).toObject()["frameIndex"].toInt(-1), 0);
+        v.temperature = 2;
+        v.door = false;
+        doc.setSample(v);
+        list = doc.renderList();
+        QCOMPARE(list.at(0).toObject()["text"].toString(), "Idle");
+        QCOMPARE(list.at(1).toObject()["frameIndex"].toInt(), 2);
+        QVERIFY(list.at(2).toObject()["disabled"].toBool());
+    }
+
     void controlContracts() {
         const QStringList types{
             "label", "button", "box", "image", "line", "led", "bar", "slider", "arc", "switch",

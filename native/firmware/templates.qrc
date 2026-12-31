@@ -22,6 +22,7 @@
         <file alias="runtime/glyphs4.c.in">@STUDIO_FIRMWARE_DIR@/runtime/glyphs4.c.in</file>
         <file alias="runtime/widget_factory.h">@STUDIO_FIRMWARE_DIR@/shared/widget_factory.h</file>
         <file alias="runtime/widget_advanced.h">@STUDIO_FIRMWARE_DIR@/shared/widget_advanced.h</file>
+        <file alias="runtime/widget_state.h">@STUDIO_FIRMWARE_DIR@/shared/widget_state.h</file>
         <file alias="runtime/widget_image.h">@STUDIO_FIRMWARE_DIR@/shared/widget_image.h</file>
         <file alias="font-license.txt">@STUDIO_FONT_DIR@/LICENSE-SourceHanSansSC.txt</file>
     </qresource>

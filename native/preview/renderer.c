@@ -6,6 +6,7 @@
 #define STUDIO_USE_ALL 1
 #include "../firmware/shared/widget_factory.h"
 #include "../firmware/shared/widget_image.h"
+#include "../firmware/shared/widget_state.h"
 
 int preview_kind(const char *name) {
     static const struct {
@@ -317,6 +318,10 @@ bool preview_render(preview_display *view, unsigned background, const preview_wi
     /* Resolve references only after all siblings exist. The target may follow
        its keyboard in layer order, and dropdown popups are outside this root. */
     for (int i = 0; i < count; ++i) {
+        lv_obj_t *obj = lv_obj_get_child(view->screen, i);
+        if (items[i].disabled) studio_set_enabled(obj, false);
+        if (items[i].kind == STUDIO_WIDGET_IMAGE && items[i].frame_count > 1 && !items[i].frame_ms)
+            studio_select_frame(obj, items[i].frame_index);
         int target = items[i].input_index;
         if (items[i].kind != STUDIO_WIDGET_KEYBOARD || target == -1)
             continue;
@@ -324,7 +329,7 @@ bool preview_render(preview_display *view, unsigned background, const preview_wi
             lv_display_enable_invalidation(view->display, true);
             return false;
         }
-        lv_keyboard_set_textarea(lv_obj_get_child(view->screen, i), lv_obj_get_child(view->screen, target));
+        lv_keyboard_set_textarea(obj, items[target].disabled ? NULL : lv_obj_get_child(view->screen, target));
     }
     lv_obj_update_layout(view->screen);
     lv_display_enable_invalidation(view->display, true);
@@ -344,9 +349,27 @@ void preview_update(preview_display *view, const preview_widget *before, const p
         const char *old_sample = before[i].content_sample;
         const char *sample = after[i].content_sample;
         bool new_content = old_sample && sample ? strcmp(old_sample, sample) != 0 : old_sample != sample;
-        if (!new_text && !new_value && !new_content && after[i].visible == before[i].visible)
+        bool colors = after[i].background != before[i].background || after[i].foreground != before[i].foreground;
+        bool disabled = after[i].disabled != before[i].disabled;
+        bool frame = after[i].frame_index != before[i].frame_index;
+        if (!colors && !disabled && !frame && !new_text && !new_value && !new_content &&
+            after[i].visible == before[i].visible)
             continue;
         lv_obj_t *obj = lv_obj_get_child(view->screen, i);
+        if (disabled) {
+            if (view->held == obj && after[i].disabled)
+                preview_cancel_pointer(view);
+            studio_set_enabled(obj, !after[i].disabled);
+            if (after[i].kind == STUDIO_WIDGET_TEXTAREA) {
+                for (int k = 0; k < count; ++k)
+                    if (after[k].kind == STUDIO_WIDGET_KEYBOARD && after[k].input_index == i)
+                        lv_keyboard_set_textarea(lv_obj_get_child(view->screen, k), after[i].disabled ? NULL : obj);
+            }
+        }
+        if (frame && after[i].kind == STUDIO_WIDGET_IMAGE && after[i].frame_count > 1 && !after[i].frame_ms)
+            studio_select_frame(obj, after[i].frame_index);
+        if (colors)
+            studio_set_colors(obj, after[i].button, after[i].background, after[i].foreground);
         if (new_content)
             studio_advanced_content(obj, after[i].kind, sample ? sample : after[i].text, after[i].width,
                                     after[i].foreground);

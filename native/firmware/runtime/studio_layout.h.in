@@ -16,6 +16,15 @@ enum { BUTTON = 1, INITIAL_HIDDEN = 2, BOUND_TEXT = 4, IMAGE_ASSET = 8, IMAGE_OP
 /* What a data point drives on a widget. */
 /* BIND_CONTENT: the rows of a list or a table, or the values of a chart. */
 enum { BIND_VISIBLE, BIND_TEXT, BIND_VALUE, BIND_CONTENT };
+#ifdef STUDIO_HAS_STATE_MAP
+enum { BIND_TEXT_MAP = BIND_CONTENT + 1, BIND_COLOR, BIND_FRAME, BIND_ENABLED };
+typedef struct {
+    int32_t from, to;
+    union { const char *text; struct { uint32_t bg, fg; } colors; } value;
+} studio_state_row_t;
+typedef struct { const studio_state_row_t *rows; uint8_t count; } studio_state_table_t;
+extern const studio_state_table_t studio_state_tables[];
+#endif
 
 typedef struct {
     const void *data; /* UTF-8 text or immutable native image pixels */

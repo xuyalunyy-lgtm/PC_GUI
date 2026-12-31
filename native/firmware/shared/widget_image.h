@@ -404,6 +404,35 @@ static void studio_sequence_tick(lv_timer_t *timer) {
     lv_obj_invalidate(seq->object);
 }
 
+#if defined(STUDIO_MAP_FRAME) || !defined(STUDIO_IMAGE_NATIVE)
+static inline void studio_select_frame(lv_obj_t *obj, int32_t value) {
+#if LVGL_VERSION_MAJOR == 8
+    studio_sequence_t *seq = (studio_sequence_t *)(uintptr_t)lv_img_get_src(obj);
+#else
+    studio_sequence_t *seq = (studio_sequence_t *)(uintptr_t)lv_image_get_src(obj);
+#endif
+    if (!seq || seq->interval) return;
+    const uint16_t index = value >= 0 && value < seq->count ? (uint16_t)value : 0;
+    const uint32_t bytes = seq->image.data_size;
+#ifdef STUDIO_IMAGE_READ
+    if (index == seq->shown) return;
+    if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->first + index * bytes, bytes)) {
+#ifdef STUDIO_IMAGE_INPLACE
+        seq->shown = UINT16_MAX;
+#endif
+        return;
+    }
+    seq->shown = index;
+#else
+    const uint8_t *frame = seq->first + index * bytes;
+    if (seq->image.data == frame) return;
+    studio_uncache_image(&seq->image);
+    seq->image.data = frame;
+#endif
+    lv_obj_invalidate(obj);
+}
+#endif
+
 static void studio_drop_sequence(lv_event_t *event) {
     studio_sequence_t *seq = (studio_sequence_t *)lv_event_get_user_data(event);
     if (seq->timer) {
@@ -425,7 +454,11 @@ static void studio_drop_sequence(lv_event_t *event) {
 static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, int y, int w, int h,
                                                       int opacity, const void *source, uint16_t frame_count,
                                                       uint16_t frame_ms, studio_pixels_t format) {
+#if defined(STUDIO_MAP_FRAME) || !defined(STUDIO_IMAGE_NATIVE)
+    if (frame_count < 2 || frame_count > 32 || (frame_ms && frame_ms < 20) || frame_ms > 5000)
+#else
     if (frame_count < 2 || frame_count > 32 || frame_ms < 20 || frame_ms > 5000)
+#endif
         return NULL;
     studio_image_t *img = studio_prepare_image(w, h, source, frame_count, sizeof(studio_sequence_t), format);
     lv_obj_t *obj = studio_show_image(parent, x, y, w, h, opacity, img, studio_drop_sequence);
@@ -440,6 +473,9 @@ static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, i
     seq->object = obj;
     seq->count = frame_count;
     seq->interval = frame_ms;
+#if defined(STUDIO_MAP_FRAME) || !defined(STUDIO_IMAGE_NATIVE)
+    if (!frame_ms) return obj;
+#endif
     seq->epoch = lv_tick_get();
     seq->timer = lv_timer_create(studio_sequence_tick, frame_ms, seq);
     if (!seq->timer) {
