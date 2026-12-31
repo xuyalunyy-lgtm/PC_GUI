@@ -1,0 +1,37 @@
+/* Storage example: the image file on an SD card through FatFs (f_open,
+ * f_lseek, f_read). Mount the volume before studio_start, or inside
+ * storage_open. Use it as it is: add this file to your project and point
+ * studio_port_t at the three functions, as examples/port_freertos.c does.
+ *
+ * A raw flash without a file system needs no open and no close: give
+ * studio_port_t.read_asset alone, with a function that copies size bytes
+ * from offset bytes into the region where the file was written. */
+#include "examples/app_example.h"
+#include "ff.h"
+
+/* Where assets/studio_assets.bin was copied to. */
+#ifndef STUDIO_ASSET_PATH
+#define STUDIO_ASSET_PATH "studio_assets.bin"
+#endif
+
+static FIL asset_file;
+
+bool storage_open(void *context)
+{
+    (void)context;
+    return f_open(&asset_file, STUDIO_ASSET_PATH, FA_READ) == FR_OK;
+}
+
+bool storage_read(void *context, uint32_t offset, void *buffer, uint32_t size)
+{
+    UINT done = 0;
+    (void)context;
+    return f_lseek(&asset_file, offset) == FR_OK &&
+           f_read(&asset_file, buffer, size, &done) == FR_OK && done == size;
+}
+
+void storage_close(void *context)
+{
+    (void)context;
+    f_close(&asset_file);
+}

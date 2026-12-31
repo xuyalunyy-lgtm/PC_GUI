@@ -1,0 +1,126 @@
+/* Bridge example: data points in and events out as frames of eight bytes,
+ * addressed by number. For a link where every byte counts or the other end
+ * is a small MCU: a UART, SPI, CAN, a BLE characteristic.
+ *
+ *   byte 0      0xA5
+ *   byte 1, 2   in: the code of a data point. out: the number of an event.
+ *               Low byte first.
+ *   byte 3-6    the value, a signed 32-bit number, low byte first
+ *   byte 7      the low byte of the sum of bytes 0 to 6
+ *
+ * The codes and the event numbers are in studio_dictionary.h beside the
+ * firmware directory. It needs no LVGL: the firmware at the other end can
+ * include it. A code stays with its data point when the design changes. An
+ * event number does not: rebuild the other end when the events change.
+ *
+ * A whole number or a switch fits a frame. A text does not: a frame for a
+ * text data point is refused, and an entered text is reported by its
+ * length. Use bridge_text.c for those, or a frame of your own.
+ *
+ * A frame with a wrong sum, an unknown code or a value outside the range of
+ * its data point is dropped and counted. After a damaged frame the reader
+ * goes on from the next 0xA5, and counts that frame once.
+ *
+ * The value of page_enter and page_leave is the number of the page: a
+ * studio_page_t of studio_page_ids.h, which needs no LVGL either. Pages are
+ * numbered in the order of the design.
+ *
+ * No malloc and no printf. An example to copy from. Every export writes it
+ * again. */
+#include "examples/bridge.h"
+#include <string.h>
+
+#define BRIDGE_FRAME_BYTES 8
+#define BRIDGE_FRAME_MARK 0xA5
+
+static uint8_t binary_frame[BRIDGE_FRAME_BYTES];
+static size_t binary_have;
+/* How many of those bytes are of a frame that is counted as refused. */
+static size_t binary_counted;
+static bridge_send_t binary_send;
+static void *binary_context;
+
+static uint8_t binary_sum(const uint8_t *frame)
+{
+    unsigned sum = 0;
+    for (size_t i = 0; i + 1 < BRIDGE_FRAME_BYTES; ++i) sum += frame[i];
+    return (uint8_t)(sum & 0xFFu);
+}
+
+/* ---- Data in ---- */
+
+static bool binary_apply(const uint8_t *frame)
+{
+    const uint16_t code = (uint16_t)((unsigned)frame[1] | (unsigned)frame[2] << 8);
+    const uint32_t bits = (uint32_t)frame[3] | (uint32_t)frame[4] << 8 | (uint32_t)frame[5] << 16 |
+                          (uint32_t)frame[6] << 24;
+    /* Two's complement, whatever the compiler makes of a cast. */
+    const int32_t value = bits < 0x80000000u ? (int32_t)bits : (int32_t)(bits - 0x80000000u) + INT32_MIN;
+    /* What the other end got wrong is refused here: studio_data_set takes an
+       unknown data point or a text for a mistake of its caller, and with
+       diagnostics reports a fault. A value outside the range is its to refuse. */
+    const studio_data_t id = studio_data_from_code(code);
+    const studio_data_info_t *info = studio_data_info(id);
+    if (!info || info->type == STUDIO_TYPE_TEXT) return false;
+    return studio_data_set(id, value) == STUDIO_OK;
+}
+
+unsigned bridge_binary_feed(const uint8_t *bytes, size_t size)
+{
+    unsigned refused = 0;
+    for (size_t i = 0; i < size; ++i) {
+        binary_frame[binary_have++] = bytes[i];
+        /* Skip what comes before a frame. */
+        if (binary_frame[0] != BRIDGE_FRAME_MARK) {
+            binary_have = 0;
+            continue;
+        }
+        if (binary_have < BRIDGE_FRAME_BYTES) continue;
+        if (binary_sum(binary_frame) == binary_frame[BRIDGE_FRAME_BYTES - 1]) {
+            if (!binary_apply(binary_frame)) ++refused;
+            binary_have = binary_counted = 0;
+            continue;
+        }
+        /* Not a frame, or a damaged one: go on from the next mark in it.
+           What starts at a mark inside a counted frame is not one more. */
+        if (!binary_counted) {
+            ++refused;
+            binary_counted = BRIDGE_FRAME_BYTES;
+        }
+        size_t next = 1;
+        while (next < BRIDGE_FRAME_BYTES && binary_frame[next] != BRIDGE_FRAME_MARK) ++next;
+        binary_have = BRIDGE_FRAME_BYTES - next;
+        binary_counted = binary_counted > next ? binary_counted - next : 0;
+        memmove(binary_frame, binary_frame + next, binary_have);
+    }
+    return refused;
+}
+
+/* ---- Events out ---- */
+
+static void binary_event(void *context, const studio_event_t *event)
+{
+    uint8_t frame[BRIDGE_FRAME_BYTES];
+    const unsigned id = (unsigned)event->id;
+    const uint32_t bits = (uint32_t)event->value;
+    (void)context;
+    /* A slider that is still held reports again when it is let go. Remove
+       the test to follow it while it moves. */
+    if (event->held || !binary_send) return;
+    frame[0] = BRIDGE_FRAME_MARK;
+    frame[1] = (uint8_t)(id & 0xFFu);
+    frame[2] = (uint8_t)(id >> 8 & 0xFFu);
+    frame[3] = (uint8_t)(bits & 0xFFu);
+    frame[4] = (uint8_t)(bits >> 8 & 0xFFu);
+    frame[5] = (uint8_t)(bits >> 16 & 0xFFu);
+    frame[6] = (uint8_t)(bits >> 24 & 0xFFu);
+    frame[7] = binary_sum(frame);
+    binary_send(binary_context, frame, sizeof frame);
+}
+
+studio_status_t bridge_binary_start(bridge_send_t send, void *context)
+{
+    binary_send = send;
+    binary_context = context;
+    return studio_on_any(binary_event, NULL);
+}

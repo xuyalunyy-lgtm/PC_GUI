@@ -26,6 +26,21 @@
         <file alias="runtime/widget_rows.h">@STUDIO_FIRMWARE_DIR@/shared/widget_rows.h</file>
         <file alias="runtime/widget_unpack.h">@STUDIO_FIRMWARE_DIR@/shared/widget_unpack.h</file>
         <file alias="runtime/widget_image.h">@STUDIO_FIRMWARE_DIR@/shared/widget_image.h</file>
+        <file alias="runtime/examples/app_example.c.in">@STUDIO_FIRMWARE_DIR@/examples/app_example.c.in</file>
+        <file alias="runtime/examples/app_example.h.in">@STUDIO_FIRMWARE_DIR@/examples/app_example.h.in</file>
+        <file alias="runtime/examples/bridge.h.in">@STUDIO_FIRMWARE_DIR@/examples/bridge.h.in</file>
+        <file alias="runtime/examples/bridge_binary.c.in">@STUDIO_FIRMWARE_DIR@/examples/bridge_binary.c.in</file>
+        <file alias="runtime/examples/bridge_text.c.in">@STUDIO_FIRMWARE_DIR@/examples/bridge_text.c.in</file>
+        <file alias="runtime/examples/log_board.c.in">@STUDIO_FIRMWARE_DIR@/examples/log_board.c.in</file>
+        <file alias="runtime/examples/log_posix.c.in">@STUDIO_FIRMWARE_DIR@/examples/log_posix.c.in</file>
+        <file alias="runtime/examples/port_baremetal.c.in">@STUDIO_FIRMWARE_DIR@/examples/port_baremetal.c.in</file>
+        <file alias="runtime/examples/port_freertos.c.in">@STUDIO_FIRMWARE_DIR@/examples/port_freertos.c.in</file>
+        <file alias="runtime/examples/port_posix.c.in">@STUDIO_FIRMWARE_DIR@/examples/port_posix.c.in</file>
+        <file alias="runtime/examples/posix_frames.c.in">@STUDIO_FIRMWARE_DIR@/examples/posix_frames.c.in</file>
+        <file alias="runtime/examples/rtos_frames.c.in">@STUDIO_FIRMWARE_DIR@/examples/rtos_frames.c.in</file>
+        <file alias="runtime/examples/storage_fatfs.c.in">@STUDIO_FIRMWARE_DIR@/examples/storage_fatfs.c.in</file>
+        <file alias="runtime/examples/storage_stdio.c.in">@STUDIO_FIRMWARE_DIR@/examples/storage_stdio.c.in</file>
+        <file alias="runtime/examples/video_pump.c.in">@STUDIO_FIRMWARE_DIR@/examples/video_pump.c.in</file>
         <file alias="font-license.txt">@STUDIO_FONT_DIR@/LICENSE-SourceHanSansSC.txt</file>
     </qresource>
 </RCC>

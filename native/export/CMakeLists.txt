@@ -14,7 +14,9 @@ add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp integr
 add_library(studio_lz4 STATIC ../third_party/lz4/lz4.c ../third_party/lz4/lz4hc.c)
 set_target_properties(studio_lz4 PROPERTIES AUTOMOC OFF)
 target_link_libraries(studio_export PRIVATE studio_lz4)
-target_sources(studio_export PRIVATE dictionary.cpp image_storage.cpp)
+target_sources(studio_export PRIVATE
+    analysis.cpp pages.cpp firmware_assets.cpp image_export.cpp image_storage.cpp
+    runtime.cpp templates.cpp dictionary.cpp source_list.cpp notes.cpp integration_notes.cpp)
 studio_warnings(studio_export)
 set_target_properties(studio_export PROPERTIES AUTORCC ON)
 target_compile_features(studio_export PUBLIC cxx_std_17)
@@ -22,6 +24,11 @@ target_include_directories(studio_export PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(studio_export PUBLIC Qt6::Core PRIVATE studio_scene Qt6::Gui)
 
 if(BUILD_TESTING)
+    add_executable(studio_template_test "../tests/export/template_tests.cpp")
+    studio_warnings(studio_template_test)
+    target_link_libraries(studio_template_test PRIVATE studio_export)
+    add_test(NAME studio_templates COMMAND studio_template_test)
+
     add_executable(studio_unpack_test ../tests/firmware/unpack_check.c)
     set_target_properties(studio_unpack_test PROPERTIES AUTOMOC OFF C_STANDARD 99)
     add_test(NAME studio_unpack COMMAND studio_unpack_test)

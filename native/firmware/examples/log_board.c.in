@@ -1,0 +1,23 @@
+/* Diagnostics: the lines of the UI, and what a fault does.
+ * TODO: where a line goes, for example a UART or RTT:
+ *   #define BOARD_LOG(text) board_uart_puts(text)
+ * and what stops the program when the application called the UI against
+ * its rules. In the debugger a breakpoint shows the caller, in the field a
+ * reset is the usual answer. For a Cortex-M with CMSIS:
+ *   #define BOARD_FAULT() __BKPT(0)
+ *   #define BOARD_FAULT() NVIC_SystemReset()
+ * The two below do nothing: the call that was wrong still returns its error. */
+#ifndef BOARD_LOG
+#define BOARD_LOG(text) ((void)(text))
+#endif
+#ifndef BOARD_FAULT
+#define BOARD_FAULT() ((void)0)
+#endif
+
+/* @LOG_CALLER@ */
+static void port_log(void *context, studio_log_level_t level, const char *message)
+{
+    (void)context;
+    BOARD_LOG(message); /* one line, without a line end */
+    if (level == STUDIO_LOG_FAULT) BOARD_FAULT();
+}

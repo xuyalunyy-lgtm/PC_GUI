@@ -1,0 +1,148 @@
+/* Bridge example: data points in and events out as lines of text, over any
+ * stream of bytes. A UART to another MCU, a BLE characteristic, the body of
+ * an HTTP request, a socket: nothing here knows which.
+ *
+ *   in    name=value          one line per data point
+ *   out   event name=value    one line per event
+ *
+ * A line ends with LF, and CR is ignored. The names are the IDs of the
+ * design, listed in studio_dictionary.csv beside the firmware directory. A
+ * value is what studio_data_set_from_text takes: a decimal number, also
+ * true, false, on or off for a switch, the text itself for a text. A
+ * backslash takes the next character as it is, except that \n, \r and \t
+ * stand for a line feed, a carriage return and a tab: the rows of a list or
+ * a table travel on one line. The text of an event is written the same way.
+ * The value of page_enter and page_leave is the number of the page, as
+ * studio_dictionary.csv lists it: pages are numbered in the order of the
+ * design.
+ *
+ * A line that does not parse, names no data point or carries a value that
+ * its data point refuses is dropped and counted, and the next line is read
+ * as usual. An empty line is skipped. A stream that ends without LF, such
+ * as the body of an HTTP request, needs one more "\n" fed after it.
+ *
+ * No malloc and no printf. An example to copy from. Every export writes it
+ * again. */
+#include "examples/bridge.h"
+#include <string.h>
+
+/* The longest line this design can need: the longest name, '=' and the
+   longest value. A longer line is dropped as a whole. */
+#ifndef BRIDGE_LINE_BYTES
+#define BRIDGE_LINE_BYTES @LINE@
+#endif
+
+static char text_line[BRIDGE_LINE_BYTES + 1];
+static size_t text_length;
+static bool text_escape, text_bad;
+
+static bridge_send_t text_send;
+static void *text_context;
+/* A line of up to this many bytes is sent in one piece. */
+static char text_out[64];
+static size_t text_used;
+
+/* ---- Data in ---- */
+
+static bool text_apply(char *line)
+{
+    char *value = strchr(line, '=');
+    if (!value) return false;
+    *value++ = '\0';
+    const studio_data_t id = studio_data_find(line);
+    return id != STUDIO_DATA_COUNT && studio_data_set_from_text(id, value) == STUDIO_OK;
+}
+
+unsigned bridge_text_feed(const uint8_t *bytes, size_t size)
+{
+    unsigned refused = 0;
+    for (size_t i = 0; i < size; ++i) {
+        char c = (char)bytes[i];
+        if (c == '\n') {
+            text_line[text_length] = '\0';
+            if (text_bad || text_escape || (text_length && !text_apply(text_line))) ++refused;
+            text_length = 0;
+            text_escape = text_bad = false;
+            continue;
+        }
+        if (c == '\r') continue;
+        if (text_escape) {
+            text_escape = false;
+            c = c == 'n' ? '\n' : c == 'r' ? '\r' : c == 't' ? '\t' : c;
+        } else if (c == '\\') {
+            text_escape = true;
+            continue;
+        }
+        /* A byte that ends a C string, or one more than a line holds. */
+        if (!c || text_length == BRIDGE_LINE_BYTES) text_bad = true;
+        else text_line[text_length++] = c;
+    }
+    return refused;
+}
+
+/* ---- Events out ---- */
+
+static void text_flush(void)
+{
+    if (text_used && text_send) text_send(text_context, (const uint8_t *)text_out, text_used);
+    text_used = 0;
+}
+
+static void text_put(char c)
+{
+    if (text_used == sizeof text_out) text_flush();
+    text_out[text_used++] = c;
+}
+
+static void text_write(const char *text)
+{
+    while (*text) text_put(*text++);
+}
+
+/* A line break inside the text would end the line. */
+static void text_escaped(const char *text)
+{
+    for (; *text; ++text) {
+        const char c = *text;
+        const char mark = c == '\n' ? 'n' : c == '\r' ? 'r' : c == '\t' ? 't' : c == '\\' ? '\\' : '\0';
+        if (mark) text_put('\\');
+        text_put(mark ? mark : c);
+    }
+}
+
+static void text_number(int32_t value)
+{
+    char digits[10];
+    size_t count = 0;
+    /* As an unsigned number: INT32_MIN has no positive counterpart. */
+    uint32_t rest = value < 0 ? 0u - (uint32_t)value : (uint32_t)value;
+    if (value < 0) text_put('-');
+    do {
+        digits[count++] = (char)('0' + rest % 10u);
+        rest /= 10u;
+    } while (rest);
+    while (count) text_put(digits[--count]);
+}
+
+static void text_event(void *context, const studio_event_t *event)
+{
+    const char *name = studio_event_name(event->id);
+    (void)context;
+    /* A slider that is still held reports again when it is let go. Remove
+       the test to follow it while it moves. */
+    if (!name || event->held) return;
+    text_write("event ");
+    text_write(name);
+    text_put('=');
+    if (event->text) text_escaped(event->text);
+    else text_number(event->value);
+    text_put('\n');
+    text_flush();
+}
+
+studio_status_t bridge_text_start(bridge_send_t send, void *context)
+{
+    text_send = send;
+    text_context = context;
+    return studio_on_any(text_event, NULL);
+}

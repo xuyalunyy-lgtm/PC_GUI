@@ -14,6 +14,16 @@
 | 修改控件或生成器 | [导出器](../export/)、[固件](../firmware/) | 导出清单、页面栈、控件生命周期、两版实际 LVGL 运行 |
 | 调整打包 | [构建与打包脚本](../tools/) | 私人影集不进入 ZIP，临时测试包不替换正式版 |
 
+## 固件导出器
+
+[导出入口](../export/exporter.cpp)负责协调模拟器和正式固件共用的生成步骤。[阶段接口](../export/pipeline.h)区分工程分析结果、页面生成结果和交付摘要。
+
+1. [工程分析](../export/analysis.cpp)收集控件、数据点和媒体引用，按页面顺序分配 C 符号。页面注册表和接入示例使用同一组符号。
+2. [页面生成](../export/pages.cpp)输出控件、绑定和状态表，收集字形并登记[图片](../export/image_export.cpp)。[像素格式](../export/firmware_assets.cpp)和[字形收集](../export/font_export.cpp)也供估算器使用。
+3. [运行时](../export/runtime.cpp)按实际使用的功能生成接口和配置。字体检查通过后才把模拟器的像素写入磁盘。
+4. [接入示例](../firmware/examples/)按模板生成。[模板展开](../export/templates.cpp)要求每个占位符都有值，每个值都在模板中使用，插入的文字不会再展开。新增模板时同步登记 [Qt 资源](../firmware/templates.qrc)。
+5. [源文件列表](../export/source_list.cpp)排除接入示例。[交付清单](../export/notes.cpp)核对原目录的文件归属并生成摘要，最终由[发布模块](../export/publish.cpp)写入和回滚。
+
 ## 增加控件
 
 1. 在 `model/scene.cpp` 的 `widgetTypes()` 添加类型及能力。范围、数值绑定、整段内容绑定、操作事件、多行编辑与序号选择互相独立。设置选中序号的控件必须同时给出行数上限。容器仍由 `isGroup()` 处理。

@@ -18,11 +18,11 @@ namespace dictionary {
 QStringList fileNames();
 // What studio_ui.h declares, and the rows of the two tables of
 // core/studio_dictionary.c.
-QByteArray api();
+QByteArray api(bool rows);
 QByteArray dataRows(const QList<DataPoint> &points);
 QByteArray eventRows(const QStringList &events);
 // Adds those files and the bridge examples of a resolved project, and
 // returns the matching section of the update notes.
-QString emitFiles(const QJsonObject &project, QMap<QString, QByteArray> &files);
+bool emitFiles(const QJsonObject &project, QMap<QString, QByteArray> &files, QString &notes, QString *error);
 } // namespace dictionary
 } // namespace studio

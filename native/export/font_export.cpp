@@ -1,3 +1,5 @@
+#include "firmware_assets.h"
+#include "templates.h"
 #include "font_export.h"
 #include "c_literals.h"
 #include "../preview/glyph.h"
@@ -16,6 +18,48 @@ QByteArray resource(const QString &name) {
     return file.readAll().replace("\r\n", "\n");
 }
 } // namespace
+
+void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, const QList<DataPoint> &points,
+                             CharacterSets &sets) {
+    const auto type = w["type"].toString();
+    if (type == "image")
+        return;
+    const int size = w["fontSize"].toInt(16);
+    auto displayed = w["text"].toString();
+    if (w.contains("textMap")) {
+        for (auto item : w["textMap"].toArray())
+            displayed += item.toObject()["text"].toString();
+    } else if (const auto *point = findData(points, w["textSignal"].toString())) {
+        // Everything the label may show once the application writes the value.
+        auto format = w["textFormat"].toString();
+        if (format.isEmpty())
+            format = defaultTextFormat(point->id);
+        displayed += format.remove(QStringLiteral("{}"));
+        if (point->type == "text" || point->type == "rows") {
+            if (point->type == "rows")
+                displayed += QStringLiteral("第行");
+            displayed += point->chars;
+            for (uint cp = 32; cp <= 126; ++cp)
+                sets[size].insert(cp);
+        } else {
+            displayed += QStringLiteral("-0123456789");
+            if (w["textDecimals"].toInt())
+                displayed += '.';
+        }
+    }
+    if (type == "spinbox" || type == "scale" || type == "meter" || type == "chart")
+        displayed += QStringLiteral("+-0123456789. ");
+    for (uint cp : displayed.toUcs4())
+        if (cp >= 32)
+            sets[size].insert(cp);
+    const int input = w["inputIndex"].toInt(-1);
+    if (type == "keyboard" && input >= 0 && input < siblings.size()) {
+        // Keyboard input is drawn with the target textarea's font.
+        const int pixels = siblings.at(input).toObject()["fontSize"].toInt(16);
+        for (uint cp = 32; cp <= 126; ++cp)
+            sets[pixels].insert(cp);
+    }
+}
 
 bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QByteArray> &files,
                QString *error, int bits) {
@@ -45,12 +89,14 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QBy
         }
         // A 4-bit project gets callbacks of its own, so neither kind of
         // project carries the code of the other.
-        const auto callbacks = resource(bits == 4 ? "runtime/glyphs4.c.in" : "runtime/glyphs.c.in");
+        auto callbacks = firmware::load(bits == 4 ? "glyphs4.c.in" : "glyphs.c.in");
         if (callbacks.isEmpty())
             return fail(QStringLiteral("缺少字库输出模板。"));
-        const auto header = resource("runtime/glyphs.h.in");
+        auto header = firmware::load("glyphs.h.in");
         if (header.isEmpty())
             return fail(QStringLiteral("缺少字库声明模板。"));
+        if (!firmware::expand(header, {}, error) || !firmware::expand(callbacks, {}, error))
+            return false;
         files.insert(dir + "studio_glyphs.h", header);
         output += callbacks;
         // The faces of a 4-bit project have names of their own: a font file

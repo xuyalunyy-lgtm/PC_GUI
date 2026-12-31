@@ -1,0 +1,32 @@
+/* Storage example: the image file through the C library (fopen, fseek,
+ * fread). Works on Linux and on any board whose C library has files.
+ * Use it as it is: add this file to your project and point studio_port_t at
+ * the three functions, as examples/port_posix.c does. */
+#include "examples/app_example.h"
+#include <stdio.h>
+
+/* Where assets/studio_assets.bin was copied to. */
+#ifndef STUDIO_ASSET_PATH
+#define STUDIO_ASSET_PATH "studio_assets.bin"
+#endif
+
+static FILE *asset_file;
+
+bool storage_open(void *context)
+{
+    (void)context;
+    asset_file = fopen(STUDIO_ASSET_PATH, "rb");
+    return asset_file != NULL;
+}
+
+bool storage_read(void *context, uint32_t offset, void *buffer, uint32_t size)
+{
+    (void)context;
+    return fseek(asset_file, (long)offset, SEEK_SET) == 0 && fread(buffer, 1, size, asset_file) == size;
+}
+
+void storage_close(void *context)
+{
+    (void)context;
+    fclose(asset_file);
+}

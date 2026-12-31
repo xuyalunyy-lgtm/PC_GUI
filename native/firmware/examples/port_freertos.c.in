@@ -1,0 +1,78 @@
+/* Platform example: FreeRTOS. One task runs the UI, any other task writes
+ * data and requests pages.
+ *
+ * taskENTER_CRITICAL is not for interrupt handlers. To write from one, hand
+ * the value to a task, or build lock and unlock on the interrupt mask as
+ * examples/port_baremetal.c does and wake with xTaskNotifyGiveFromISR.
+ * An example to copy from. Every export writes it again. */
+#include "examples/app_example.h"
+#include "FreeRTOS.h"
+#include "task.h"
+@RTOS_INCLUDE@
+static TaskHandle_t ui_task;
+
+static void port_lock(void *context)
+{
+    (void)context;
+    taskENTER_CRITICAL();
+}
+
+static void port_unlock(void *context)
+{
+    (void)context;
+    taskEXIT_CRITICAL();
+}
+
+static bool port_is_ui_thread(void *context)
+{
+    (void)context;
+    return xTaskGetCurrentTaskHandle() == ui_task;
+}
+
+/* Runs in the task that wrote the data. */
+static void port_wake(void *context)
+{
+    (void)context;
+    if (ui_task) xTaskNotifyGive(ui_task);
+}
+@RTOS_FRAMES@
+@LOG@static const studio_port_t port = {
+    .context = NULL,
+    .lock = port_lock,
+    .unlock = port_unlock,
+    .is_ui_thread = port_is_ui_thread,
+    .wake = port_wake,
+@STORAGE@@RTOS_PORT@@LOG_PORT@};
+
+static void ui_task_main(void *argument)
+{
+    (void)argument;
+    ui_task = xTaskGetCurrentTaskHandle();
+    lv_init();
+    /* TODO: register the display, the touch input and the LVGL tick. */
+    if (app_ui_start(@SCREEN@, &port) != STUDIO_OK) vTaskDelete(NULL);
+    for (;;) {
+        studio_process();
+@VIDEO@        uint32_t idle = lv_timer_handler();
+        if (idle < 1) idle = 1;
+        if (idle > 50) idle = 50;
+        /* Sleeps until LVGL is due, or until port_wake. */
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(idle));
+    }
+}
+
+/* Call once before the scheduler starts. Size the stack for LVGL. */
+void board_ui_create_tasks(void)
+{
+@RTOS_CREATE@    xTaskCreate(ui_task_main, "ui", 4096, NULL, tskIDLE_PRIORITY + 2, NULL);
+}
+
+/* Any other task writes data as it arrives, for example: */
+void board_example_sensor_task(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        studio_data_set(@SAMPLE_DATA@, @SAMPLE_VALUE@);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}

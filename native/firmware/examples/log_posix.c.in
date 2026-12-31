@@ -1,0 +1,10 @@
+/* Diagnostics: the lines of the UI. Called by the UI thread only. */
+static void port_log(void *context, studio_log_level_t level, const char *message)
+{
+    static const char *const levels[] = {"fault", "error", "warning", "info"};
+    (void)context;
+    fprintf(stderr, "studio %s: %s\n", levels[level], message);
+    /* A fault means that the application called the UI against its rules.
+     * To stop at the first one, where a debugger shows the caller, end the
+     * program here: abort() from <stdlib.h>. */
+}

@@ -1,0 +1,28 @@
+/* Video example: hands decoded frames to the UI. The UI shows the poster
+ * until frames arrive. Implement the three board_ functions with your
+ * decoder. board_select() receives an empty id when playback stops.
+ * board_take_frame() returns NULL when no frame is ready.
+ * Call app_video_step() in the UI loop, after studio_process(). */
+#include "examples/app_example.h"
+
+void board_select(const char *id, uint32_t token, uint16_t width, uint16_t height);
+const uint8_t *board_take_frame(uint32_t *token, uint32_t *size);
+void board_release(const uint8_t *pixels);
+
+studio_status_t app_video_step(void)
+{
+    static uint32_t active;
+    studio_video_t video;
+    studio_status_t status = studio_video_get(&video);
+    if (status != STUDIO_OK && status != STUDIO_INVALID) return status;
+    if (active != video.token) {
+        board_select(video.id, video.token, video.width, video.height);
+        active = video.token;
+    }
+    uint32_t token, size;
+    const uint8_t *pixels = board_take_frame(&token, &size);
+    if (!pixels) return STUDIO_OK;
+    status = studio_video_frame(token, pixels, size);
+    board_release(pixels);
+    return status;
+}

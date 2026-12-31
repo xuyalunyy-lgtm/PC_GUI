@@ -1,0 +1,59 @@
+/* Application example for this project: what to do when the user operates
+ * the UI, and how to put data on it.
+ *
+ * Nothing in the generated directory needs this file, and every export
+ * writes it again. Copy what you need into your own files and leave the
+ * generated directory as it is. Your code then refers to the design by
+ * STUDIO_EVENT_, STUDIO_DATA_ and STUDIO_PAGE_ names only, and the compiler
+ * points at every line that uses one the design no longer has. */
+#include "examples/app_example.h"
+
+/* ---- What the user did ---------------------------------------------------
+ * One function per event, called in the UI thread while LVGL handles the
+ * touch. Keep it short. It may call studio_data_set and studio_post.
+ *
+ * The control already shows what the user set. The other widgets that show
+ * the same data change when the application writes the data point, and
+ * writing the old value again puts the control back. */
+@HANDLERS@
+/* ---- Which page is shown -------------------------------------------------
+ * After studio_start and after every page change. Data written here is on
+ * the page before it is drawn. STUDIO_EVENT_PAGE_LEAVE is its counterpart. */
+static void on_page_enter(void *context, const studio_event_t *event)
+{
+    (void)context;
+    switch ((studio_page_t)event->value) {
+@PAGES@    default:
+        break;
+    }
+}
+
+/* ---- Start ---------------------------------------------------------------
+ * UI thread, once LVGL is initialised and the display is registered. The
+ * port is the platform part: see port_baremetal.c, port_freertos.c and
+ * port_posix.c. A board with one main loop and nothing else may pass NULL@STORAGE_NOTE@. */
+studio_status_t app_ui_start(lv_obj_t *host, const studio_port_t *port)
+{
+@REGISTRATIONS@    studio_on(STUDIO_EVENT_PAGE_ENTER, on_page_enter, NULL);
+    return studio_start(host, port);
+}
+
+/* ---- Data in -------------------------------------------------------------
+ * Write a data point wherever the value arrives. The UI keeps the latest
+ * value of each and shows it on every page that uses it. Writing faster
+ * than the UI draws is fine: the values in between are skipped, and nothing
+ * queues up. Who may write depends on studio_port_t.lock. */
+void app_ui_demo_data(int32_t step)
+{
+    if (step < 0) step = 0;
+@WRITES@}
+
+/* ---- Pages ---------------------------------------------------------------
+ * Page requests wait in a small queue and keep their order.
+ * STUDIO_QUEUE_FULL asks the caller to retry. */
+void app_ui_demo_pages(void)
+{
+    studio_post(STUDIO_PUSH, @OTHER@); /* show a page on top */
+    studio_post(STUDIO_BACK, 0); /* back to the page below */
+    studio_post(STUDIO_ROOT, 0); /* back to the first page */
+}

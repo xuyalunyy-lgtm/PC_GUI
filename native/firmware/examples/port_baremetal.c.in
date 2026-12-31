@@ -1,0 +1,70 @@
+/* Platform example: bare metal. One main loop runs the UI, and interrupt
+ * handlers write data.
+ *
+ * The UI needs two things from the board here, both optional:
+ *   - a critical section, so that interrupt handlers may call studio_data_set
+ *     and studio_post. Leave both out if only the main loop calls them.
+ *   - a wake flag, so that the loop does not sleep on fresh data.
+ * An example to copy from. Every export writes it again. */
+#include "examples/app_example.h"
+
+/* TODO: the interrupt mask of your MCU. For a Cortex-M with CMSIS:
+ *   #define BOARD_IRQ_SAVE()         __get_PRIMASK(); __disable_irq()
+ *   #define BOARD_IRQ_RESTORE(state) __set_PRIMASK(state)
+ * The two below do nothing, which is right while no interrupt handler calls
+ * a studio_ function. */
+#ifndef BOARD_IRQ_SAVE
+#define BOARD_IRQ_SAVE() 0u
+#define BOARD_IRQ_RESTORE(state) ((void)(state))
+#endif
+
+static uint32_t irq_state;
+static volatile bool ui_wanted;
+
+static void port_lock(void *context)
+{
+    (void)context;
+    /* Keep the state in a local until interrupts are off. */
+    const uint32_t state = BOARD_IRQ_SAVE();
+    irq_state = state;
+}
+
+static void port_unlock(void *context)
+{
+    (void)context;
+    BOARD_IRQ_RESTORE(irq_state);
+}
+
+/* May run inside an interrupt handler. */
+static void port_wake(void *context)
+{
+    (void)context;
+    ui_wanted = true;
+}
+
+@LOG@static const studio_port_t port = {
+    .context = NULL,
+    .lock = port_lock,
+    .unlock = port_unlock,
+    .wake = port_wake,
+@STORAGE@@LOG_PORT@};
+
+/* Call from main() once the clocks, the display and the touch driver work. */
+void board_ui_run(void)
+{
+    lv_init();
+    /* TODO: register the display, the touch input and the LVGL tick. */
+    if (app_ui_start(@SCREEN@, &port) != STUDIO_OK) return;
+    for (;;) {
+        ui_wanted = false;
+        studio_process();
+@VIDEO@        lv_timer_handler();
+        /* TODO: sleep until the next tick. Skip the sleep while ui_wanted. */
+    }
+}
+
+/* An interrupt handler may write data as it arrives, for example: */
+void board_example_irq_handler(void)
+{
+    studio_data_set(@SAMPLE_DATA@, @SAMPLE_VALUE@);
+}

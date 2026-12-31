@@ -1,0 +1,35 @@
+/* What the two bridge examples share: bridge_text.c and bridge_binary.c.
+ * Each puts a link in front of the data dictionary of studio_ui.h and knows
+ * nothing about the link itself: you hand it the bytes that arrive, and it
+ * hands you the bytes to send. Use one of them, or both on two links. */
+#ifndef STUDIO_BRIDGE_EXAMPLE_H
+#define STUDIO_BRIDGE_EXAMPLE_H
+
+#include <stddef.h>
+#include "studio_ui.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Hands bytes to the link. It is called in the UI thread while an event is
+   handled: queue the bytes and return, do not wait for the link. */
+typedef void (*bridge_send_t)(void *context, const uint8_t *bytes, size_t size);
+
+/* Events out. Both start functions register with studio_on_any, which has
+   one slot: the bridge started last gets the events. UI thread, before
+   studio_start as well. Data in needs no start. */
+studio_status_t bridge_text_start(bridge_send_t send, void *context);
+studio_status_t bridge_binary_start(bridge_send_t send, void *context);
+
+/* Data in. Takes the bytes as they arrive, in pieces of any size, and
+   applies every complete line or frame. Returns how many it refused. For
+   one task at a time, under the rules of studio_data_set: see
+   studio_port_t.lock. */
+unsigned bridge_text_feed(const uint8_t *bytes, size_t size);
+unsigned bridge_binary_feed(const uint8_t *bytes, size_t size);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

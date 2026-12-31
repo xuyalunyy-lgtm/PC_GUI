@@ -1,0 +1,31 @@
+
+/* Animation frames are read by a task of their own, so the UI task never
+   waits for the card while an animation plays. */
+static SemaphoreHandle_t frame_signal, storage_mutex;
+
+static void port_asset_pending(void *context)
+{
+    (void)context;
+    xSemaphoreGive(frame_signal);
+}
+
+static void port_asset_lock(void *context)
+{
+    (void)context;
+    xSemaphoreTake(storage_mutex, portMAX_DELAY);
+}
+
+static void port_asset_unlock(void *context)
+{
+    (void)context;
+    xSemaphoreGive(storage_mutex);
+}
+
+static void frame_task_main(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        xSemaphoreTake(frame_signal, portMAX_DELAY);
+        while (studio_asset_service()) {}
+    }
+}

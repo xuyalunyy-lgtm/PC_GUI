@@ -1,0 +1,42 @@
+
+/* Animation frames are read by a thread of their own, so the UI thread
+   never waits for the storage while an animation plays. */
+static pthread_mutex_t storage_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t frame_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t frame_signal = PTHREAD_COND_INITIALIZER;
+static bool frame_wanted, frames_running = true;
+
+static void port_asset_pending(void *context)
+{
+    (void)context;
+    pthread_mutex_lock(&frame_mutex);
+    frame_wanted = true;
+    pthread_cond_signal(&frame_signal);
+    pthread_mutex_unlock(&frame_mutex);
+}
+
+static void port_asset_lock(void *context)
+{
+    (void)context;
+    pthread_mutex_lock(&storage_mutex);
+}
+
+static void port_asset_unlock(void *context)
+{
+    (void)context;
+    pthread_mutex_unlock(&storage_mutex);
+}
+
+static void *frame_main(void *argument)
+{
+    (void)argument;
+    for (;;) {
+        pthread_mutex_lock(&frame_mutex);
+        while (!frame_wanted && frames_running) pthread_cond_wait(&frame_signal, &frame_mutex);
+        const bool running = frames_running;
+        frame_wanted = false;
+        pthread_mutex_unlock(&frame_mutex);
+        if (!running) return NULL;
+        while (studio_asset_service()) {}
+    }
+}

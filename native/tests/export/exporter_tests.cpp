@@ -507,6 +507,10 @@ int main(int argc, char **argv) {
         const auto header = out + "/firmware/studio_ui.h";
         assert(!studio::exportFirmware(project, out, &error, tmp.filePath("absent.otf")));
         assert(!error.isEmpty() && !QFile::exists(source));
+        const auto simulator = tmp.filePath(version + "/output");
+        assert(!studio::exportSimulatorFirmware(catalog(project), simulator, &error, tmp.filePath("absent.otf")));
+        assert(error.contains("无法载入项目字体"));
+        assert(!QFile::exists(simulator + "/firmware/studio_pixels.bin"));
         auto target = project;
         target["target"] = QJsonObject{{"name", "display"}, {"colorDepth", 24}};
         if (version == "8.4.0") {

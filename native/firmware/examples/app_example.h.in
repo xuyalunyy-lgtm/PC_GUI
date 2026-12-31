@@ -1,0 +1,27 @@
+/* What the examples in this directory share. See app_example.c. */
+#ifndef STUDIO_APP_EXAMPLE_H
+#define STUDIO_APP_EXAMPLE_H
+
+#include "studio_ui.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* app_example.c */
+studio_status_t app_ui_start(lv_obj_t *host, const studio_port_t *port);
+void app_ui_demo_data(int32_t step);
+void app_ui_demo_pages(void);
+
+/* port_baremetal.c */
+void board_ui_run(void);
+void board_example_irq_handler(void);
+
+/* port_freertos.c */
+void board_ui_create_tasks(void);
+void board_example_sensor_task(void *argument);
+@STORAGE@@VIDEO@
+#ifdef __cplusplus
+}
+#endif
+#endif

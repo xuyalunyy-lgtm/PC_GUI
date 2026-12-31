@@ -1,0 +1,154 @@
+/* Platform example: Linux and other POSIX systems, with threads. It is a
+ * whole program: the main thread runs the UI on a display that draws
+ * nowhere, and a second thread writes data. Build it with every file of
+ * ui_sources.txt, examples/app_example.c@STORAGE_FILE@ and LVGL, for example:
+ *
+ *   cc -std=c99 -I. -I<lvgl> -I<dir of lv_conf.h> \
+ *      $(cat ui_sources.txt) examples/app_example.c@STORAGE_FILE@ \
+ *      examples/port_posix.c <lvgl sources or library> -lpthread -lm
+ *
+ * Replace the display below with the driver of your screen (SDL, fbdev, DRM).
+ * An example to copy from. Every export writes it again. */
+#define _POSIX_C_SOURCE 200809L
+#include "examples/app_example.h"
+#include <pthread.h>
+#include <stdio.h>
+#include <time.h>
+
+static pthread_mutex_t data_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t wake_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t wake_signal = PTHREAD_COND_INITIALIZER;
+static bool ui_wanted;
+static pthread_t ui_thread;
+
+static void port_lock(void *context)
+{
+    (void)context;
+    pthread_mutex_lock(&data_mutex);
+}
+
+static void port_unlock(void *context)
+{
+    (void)context;
+    pthread_mutex_unlock(&data_mutex);
+}
+
+static bool port_is_ui_thread(void *context)
+{
+    (void)context;
+    return pthread_equal(pthread_self(), ui_thread) != 0;
+}
+
+/* Runs in the thread that wrote the data. */
+static void port_wake(void *context)
+{
+    (void)context;
+    pthread_mutex_lock(&wake_mutex);
+    ui_wanted = true;
+    pthread_cond_signal(&wake_signal);
+    pthread_mutex_unlock(&wake_mutex);
+}
+
+/* Sleeps until LVGL is due, or until port_wake. */
+static void ui_sleep(uint32_t milliseconds)
+{
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += (long)(milliseconds % 1000u) * 1000000L;
+    until.tv_sec += (time_t)(milliseconds / 1000u) + until.tv_nsec / 1000000000L;
+    until.tv_nsec %= 1000000000L;
+    pthread_mutex_lock(&wake_mutex);
+    while (!ui_wanted && pthread_cond_timedwait(&wake_signal, &wake_mutex, &until) == 0) {}
+    ui_wanted = false;
+    pthread_mutex_unlock(&wake_mutex);
+}
+@POSIX_FRAMES@
+@LOG@static const studio_port_t port = {
+    .context = NULL,
+    .lock = port_lock,
+    .unlock = port_unlock,
+    .is_ui_thread = port_is_ui_thread,
+    .wake = port_wake,
+@STORAGE@@POSIX_PORT@@LOG_PORT@};
+
+/* ---- A display that draws nowhere ---- */
+static uint8_t draw_buffer[STUDIO_WIDTH * 20 * 4];
+#if LVGL_VERSION_MAJOR == 8
+static lv_disp_draw_buf_t draw_state;
+static lv_disp_drv_t driver;
+static void flush(lv_disp_drv_t *display, const lv_area_t *area, lv_color_t *pixels)
+{
+    (void)area;
+    (void)pixels;
+    lv_disp_flush_ready(display);
+}
+#else
+static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *pixels)
+{
+    (void)area;
+    (void)pixels;
+    lv_display_flush_ready(display);
+}
+#endif
+
+static lv_obj_t *create_display(void)
+{
+#if LVGL_VERSION_MAJOR == 8
+    lv_disp_draw_buf_init(&draw_state, draw_buffer, NULL, sizeof draw_buffer / sizeof(lv_color_t));
+    lv_disp_drv_init(&driver);
+    driver.hor_res = STUDIO_WIDTH;
+    driver.ver_res = STUDIO_HEIGHT;
+    driver.draw_buf = &draw_state;
+    driver.flush_cb = flush;
+    lv_disp_t *display = lv_disp_drv_register(&driver);
+    return display ? lv_disp_get_scr_act(display) : NULL;
+#else
+    lv_display_t *display = lv_display_create(STUDIO_WIDTH, STUDIO_HEIGHT);
+    if (!display) return NULL;
+    lv_display_set_buffers(display, draw_buffer, NULL, sizeof draw_buffer, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    lv_display_set_flush_cb(display, flush);
+    return lv_display_get_screen_active(display);
+#endif
+}
+
+/* ---- Another thread writes data ---- */
+static volatile bool producing = true;
+
+static void *producer_main(void *argument)
+{
+    const struct timespec pause = {0, 2000000L};
+    (void)argument;
+    for (int32_t step = 0; producing; ++step) {
+        app_ui_demo_data(step);
+        nanosleep(&pause, NULL);
+    }
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t producer;
+    ui_thread = pthread_self();
+    lv_init();
+    lv_obj_t *screen = create_display();
+    if (!screen) return 1;
+@POSIX_CREATE@    const studio_status_t started = app_ui_start(screen, &port);
+    if (started != STUDIO_OK) {
+        printf("studio_start failed: %d\n", (int)started);
+        return 2;
+    }
+    if (pthread_create(&producer, NULL, producer_main, NULL) != 0) return 3;
+    /* A real program loops for ever. */
+    for (int frame = 0; frame < 200; ++frame) {
+        const studio_status_t status = studio_process();
+        if (status != STUDIO_OK) printf("studio_process: %d\n", (int)status);
+        lv_tick_inc(5);
+        lv_timer_handler();
+        ui_sleep(5);
+    }
+    /* Stop the writers first, then the UI. */
+    producing = false;
+    pthread_join(producer, NULL);
+@POSIX_STOP@    printf("page %u, %u on the stack\n", (unsigned)studio_current_page(), (unsigned)studio_stack_size());
+    return 0;
+}
