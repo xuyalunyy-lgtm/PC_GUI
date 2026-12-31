@@ -943,6 +943,9 @@ private slots:
             QJsonArray{QJsonObject{{"id", "speed"}, {"type", "int"}, {"min", -500}, {"max", 500}},
                        QJsonObject{{"id", "title"}, {"type", "text"}, {"chars", "厨房"}},
                        QJsonObject{{"id", "empty"}, {"type", "text"}},
+                       QJsonObject{{"id", "short_text"}, {"type", "text"}, {"length", 254}},
+                       QJsonObject{{"id", "long_text"}, {"type", "text"}, {"length", 255}},
+                       QJsonObject{{"id", "max_text"}, {"type", "text"}, {"length", 1024}, {"chars", "厨"}},
                        QJsonObject{{"id", "ready"}, {"type", "bool"}},
                        QJsonObject{{"id", "unset"}, {"type", "bool"}},
                        QJsonObject{{"id", "zero"}, {"type", "int"}}};
@@ -950,8 +953,9 @@ private slots:
         for (int i = 0; i < pages.size(); ++i) {
             auto page = pages[i].toObject();
             QJsonArray items;
-            for (const auto id : {"speed", "title", "empty", "ready", "unset", "zero"}) {
-                auto w = makeWidget(id, "label", {10, int(items.size()) * 32, 280, 28}, "design");
+            for (const auto point : project["data"].toArray()) {
+                const auto id = point.toObject()["id"].toString();
+                auto w = makeWidget(id, "label", {10, int(items.size()) * 26, 280, 25}, "design");
                 if (w["id"] == "ready" || w["id"] == "unset")
                     w["visibleSignal"] = id;
                 else
@@ -967,6 +971,12 @@ private slots:
         QVERIFY2(doc.load(project, &error), qPrintable(error));
         Sample sample;
         sample.custom = {{"speed", -235}, {"title", "厨房 A"}, {"empty", ""}, {"ready", false}, {"zero", 0}};
+        // Size includes a terminator: 254 bytes fit the old record, 255 need
+        // the extension. Subsequent values and the next page must stay aligned.
+        sample.custom["short_text"] = QString(254, 'A');
+        sample.custom["long_text"] = QString(255, 'B');
+        sample.custom["max_text"] = QString(341, u'厨') + "C";
+        QCOMPARE(sample.custom.value("max_text").toString().toUtf8().size(), 1024);
         doc.setSample(sample);
         Verifier verifier;
         QSignalSpy results(&verifier, &Verifier::completed);

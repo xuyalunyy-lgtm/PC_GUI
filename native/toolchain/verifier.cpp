@@ -32,14 +32,22 @@ QByteArray pageInputs(const Document &snapshot) {
         if (value.isUndefined())
             continue;
         ++count;
-        records += char(id);
         if (value.isString()) {
             const auto text = value.toString().toUtf8();
-            records += char(text.size() + 1); // includes NUL, even for empty text
+            const auto size = text.size() + 1; // includes NUL, even for empty text
+            // IDs are 0..254. Prefix a long record with 255 and use a
+            // little-endian 16-bit length. All short records stay unchanged.
+            if (size > 255)
+                records += char(255);
+            records += char(id);
+            records += char(size & 255);
+            if (size > 255)
+                records += char(size >> 8);
             records += text;
             records += '\0';
         } else {
             const qint32 number = value.toInt();
+            records += char(id);
             records += '\0'; // native int32_t, both processes run on this host
             records.append(reinterpret_cast<const char *>(&number), sizeof number);
         }

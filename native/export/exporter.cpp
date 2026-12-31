@@ -187,7 +187,7 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
     if (data.values)
         flags += "#define STUDIO_HAS_VALUE_BINDING 1\n";
     if (data.textBytes)
-        flags += "#define STUDIO_DATA_TEXT_BYTES " + QByteArray::number(data.textBytes) + "\n";
+        flags += "#define STUDIO_TEXT_STORAGE_BYTES " + QByteArray::number(data.textBytes) + "\n";
     if (data.bindBuffer)
         flags += "#define STUDIO_BIND_BUFFER " + QByteArray::number(data.bindBuffer) + "\n";
     if (data.contents)

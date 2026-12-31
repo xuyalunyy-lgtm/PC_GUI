@@ -45,7 +45,7 @@ typedef struct {
 extern const data_point_t studio_points[STUDIO_DATA_COUNT];
 /* DATA_TOUCHED: the user has moved a control that shows this value. */
 enum { DATA_KNOWN = 1, DATA_PENDING = 2, DATA_TOUCHED = 4 };
-#define STUDIO_DATA_MASK_BYTES ((STUDIO_DATA_COUNT + 7) / 8)
+#define STUDIO_DIRTY_MASK_BYTES ((STUDIO_DATA_COUNT + 7) / 8)
 
 typedef struct {
     lv_obj_t *host;
@@ -59,8 +59,8 @@ typedef struct {
        tasks that call studio_data_set, and only touched inside the lock. */
     int32_t value[STUDIO_DATA_COUNT];
     uint8_t state[STUDIO_DATA_COUNT]; /* DATA_KNOWN, DATA_PENDING */
-#ifdef STUDIO_DATA_TEXT_BYTES
-    char text[STUDIO_DATA_TEXT_BYTES];
+#ifdef STUDIO_TEXT_STORAGE_BYTES
+    char text[STUDIO_TEXT_STORAGE_BYTES];
 #endif
 #if defined(STUDIO_CONTROL_EVENTS) && defined(STUDIO_USE_SPINBOX) && STUDIO_USE_SPINBOX
     /* The number input and the value it reported since the last pass. */
@@ -115,7 +115,7 @@ void studio_emit(studio_event_id_t id, int32_t value, const char *text, bool hel
 bool studio_data_take(uint8_t *mask);
 /* False until the data point has been set. */
 bool studio_data_get(uint8_t id, int32_t *value);
-#ifdef STUDIO_DATA_TEXT_BYTES
+#ifdef STUDIO_TEXT_STORAGE_BYTES
 /* Copies the text and its terminator: out holds maximum + 1 bytes. */
 bool studio_data_text(uint8_t id, char *out);
 #endif

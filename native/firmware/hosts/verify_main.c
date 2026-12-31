@@ -61,22 +61,30 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 }
 #endif
 
-/* Each optional record has a byte ID and a byte size. Zero size denotes
-   one host-native int32_t. Text includes its NUL so "" is not "unset". */
+/* A byte ID and a byte size, or 255 followed by an ID and a little-endian
+   16-bit size for long text. Zero size denotes one host-native int32_t.
+   Text includes its NUL so "" is not "unset". */
 static bool read_sample(void) {
-    const int id = fgetc(stdin);
-    const int size = fgetc(stdin);
+    const int first = fgetc(stdin);
+    const int id = first == UINT8_MAX ? fgetc(stdin) : first;
+    int size = fgetc(stdin);
     if (id < 0 || id >= STUDIO_DATA_COUNT || size < 0)
         return false;
+    if (first == UINT8_MAX) {
+        const int high = fgetc(stdin);
+        if (high <= 0)
+            return false;
+        size += high << 8;
+    }
     if (!size) {
         int32_t number;
         return fread(&number, sizeof number, 1, stdin) == 1 &&
                studio_data_set((studio_data_t)id, number) == STUDIO_OK;
     }
-#ifdef STUDIO_DATA_TEXT_BYTES
-    char text[UINT8_MAX];
-    return fread(text, 1, (size_t)size, stdin) == (size_t)size && text[size - 1] == '\0' &&
-           !memchr(text, '\0', (size_t)size - 1) &&
+#ifdef STUDIO_TEXT_STORAGE_BYTES
+    char text[1024 + 1];
+    return (size_t)size <= sizeof text && fread(text, 1, (size_t)size, stdin) == (size_t)size &&
+           text[size - 1] == '\0' && !memchr(text, '\0', (size_t)size - 1) &&
            studio_data_set_text((studio_data_t)id, text) == STUDIO_OK;
 #else
     return false;

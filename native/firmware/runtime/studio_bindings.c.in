@@ -49,7 +49,7 @@ static void show_text(lv_obj_t *label, const binding_t *b, int32_t value)
     char text[STUDIO_BIND_BUFFER];
     size_t used = strlen(b->prefix);
     memcpy(text, b->prefix, used);
-#ifdef STUDIO_DATA_TEXT_BYTES
+#ifdef STUDIO_TEXT_STORAGE_BYTES
     if (studio_points[b->data].type == DATA_TEXT) {
         if (!studio_data_text(b->data, text + used)) return;
         used += strlen(text + used);

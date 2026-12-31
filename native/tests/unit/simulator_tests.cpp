@@ -182,7 +182,11 @@ private slots:
         if (album.isEmpty()) {
             auto thermostat = exampleProject();
             thermostat["lvgl"] = version;
+            thermostat["data"] = QJsonArray{
+                QJsonObject{{"id", "caption"}, {"type", "text"}, {"length", 1024}, {"chars", "厨"}}};
             QVERIFY2(doc.load(thermostat, &error), qPrintable(error));
+            QVERIFY(doc.select("title"));
+            QVERIFY(doc.changeWidget({{"textSignal", "caption"}}));
             QVERIFY(doc.select("navigate"));
             QVERIFY(doc.changeWidget({{"event", "details"}}));
             QVERIFY(doc.switchPage("detail"));
@@ -215,6 +219,20 @@ private slots:
         QCOMPARE(win.depth(), 1);
         if (album.isEmpty()) {
             thermostat(win);
+            if (QTest::currentTestFailed())
+                return;
+            // Cross the former 127-byte buffer limit, then send a full
+            // 1024-byte UTF-8 sample and a short command on the same pipe.
+            const QRect title(20, 12, 280, 28);
+            for (const auto &text :
+                 {QString(127, 'A'), QString(128, 'B'), QString(341, u'厨') + "C", QStringLiteral("OK")}) {
+                const auto before = win.image().copy(title);
+                auto sample = doc.sample();
+                sample.custom["caption"] = text;
+                doc.setSample(sample);
+                QTRY_VERIFY_WITH_TIMEOUT(win.image().copy(title) != before || !error.isEmpty(), 4000);
+                QVERIFY2(error.isEmpty(), qPrintable(error));
+            }
         } else {
             QVERIFY(win.grab().save(output + "/home.png"));
             if (incoming.contains("overview")) {

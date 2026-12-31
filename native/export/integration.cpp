@@ -573,7 +573,7 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
         const qint64 high = point.type == "bool" ? 1 : point.maximum;
         // A value that is always inside the range, and moves when it can.
         const qint64 span = qMin<qint64>(high - low, 100);
-        const qint64 base = low <= 0 && high >= 0 && high - low > 100 ? 0 : low;
+        const qint64 base = low <= 0 && high >= span ? 0 : low;
         const QByteArray value = span > 0 ? QByteArray::number(base) + " + step % " + QByteArray::number(span + 1)
                                           : QByteArray::number(base);
         writes += point.type == "bool" ? QByteArray("    /* 0 or 1. */\n")

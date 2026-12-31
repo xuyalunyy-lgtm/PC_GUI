@@ -283,7 +283,7 @@ studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
    to takes its values from the data center. */
 static void show_data(void)
 {
-    uint8_t changed[STUDIO_DATA_MASK_BYTES];
+    uint8_t changed[STUDIO_DIRTY_MASK_BYTES];
     if (studio_data_take(changed))
         studio_bind_page(studio_top()->root, studio_pages[studio_top()->page], changed);
 }

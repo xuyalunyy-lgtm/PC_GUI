@@ -29,7 +29,10 @@ static QJsonObject project(const QString &version) {
       {"id":"mode","type":"int","min":-5,"max":9},
       {"id":"rows","type":"text","length":64},
       {"id":"cells","type":"text","length":64},
-      {"id":"series","type":"text","length":40}
+      {"id":"series","type":"text","length":40},
+      {"id":"text_bytes","type":"int"},
+      {"id":"mask_bytes","type":"int"},
+      {"id":"offset","type":"int","min":-200,"max":10}
      ],
      "pages":[
       {"id":"home","widgets":[
@@ -113,7 +116,7 @@ int main(int argc, char **argv) {
                   bytes.contains("{13, 64, DATA_TEXT}, /* rows */") &&
                   bytes.contains("{INT32_MIN, 2147483647, DATA_INT}, /* temperature */"),
               "Data point table is wrong");
-        check(bytes.contains("#define STUDIO_DATA_TEXT_BYTES 184\n") &&
+        check(bytes.contains("#define STUDIO_TEXT_STORAGE_BYTES 184\n") &&
                   bytes.contains("#define STUDIO_HAS_CONTENT_BINDING 1\n") &&
                   bytes.contains("{.widget = 0, .data = 8 /* rows */, .property = BIND_CONTENT}") &&
                   bytes.contains("{.widget = 2, .data = 10 /* series */, .property = BIND_CONTENT}") &&
@@ -132,6 +135,7 @@ int main(int argc, char **argv) {
                                "    studio_data_set(STUDIO_DATA_SPEED, 0 + step % 101);\n") &&
                   example.contains("    studio_data_set(STUDIO_DATA_POWER, 0 + step % 2);\n") &&
                   example.contains("    studio_data_set(STUDIO_DATA_MODE, -5 + step % 15);\n") &&
+                  example.contains("    studio_data_set(STUDIO_DATA_OFFSET, -200 + step % 101);\n") &&
                   example.contains("    studio_data_set_text(STUDIO_DATA_TITLE, step % 2 ? \"\" : \"-\");\n") &&
                   example.contains("studio_data_set(STUDIO_DATA_TEMPERATURE,") &&
                   !example.contains("STUDIO_DATA_ALARM"),

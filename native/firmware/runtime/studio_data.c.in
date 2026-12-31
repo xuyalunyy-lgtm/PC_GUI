@@ -48,7 +48,7 @@ studio_status_t studio_data_set(studio_data_t id, int32_t value)
     return data_written(changed);
 }
 
-#ifdef STUDIO_DATA_TEXT_BYTES
+#ifdef STUDIO_TEXT_STORAGE_BYTES
 studio_status_t studio_data_set_text(studio_data_t id, const char *text)
 {
     if ((unsigned)id >= STUDIO_DATA_COUNT || !text) return STUDIO_INVALID;
@@ -80,7 +80,7 @@ bool studio_data_text(uint8_t id, char *out)
 
 bool studio_data_take(uint8_t *mask)
 {
-    memset(mask, 0, STUDIO_DATA_MASK_BYTES);
+    memset(mask, 0, STUDIO_DIRTY_MASK_BYTES);
     data_lock();
     const bool any = studio_ctx.pending;
     if (any) {

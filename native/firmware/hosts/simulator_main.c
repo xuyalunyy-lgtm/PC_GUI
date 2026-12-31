@@ -368,10 +368,12 @@ static bool execute(const char *op, const int64_t *arg, int count) {
     return process();
 }
 
-#ifdef STUDIO_DATA_TEXT_BYTES
+enum { TEXT_BYTES = 1024 };
+
+#ifdef STUDIO_TEXT_STORAGE_BYTES
 /* "text <data point> <bytes in hexadecimal, or - for none>" */
 static bool set_text(const char *point, const char *hex) {
-    char text[128], *end;
+    char text[TEXT_BYTES + 1], *end;
     if (!point || !hex)
         return false;
     errno = 0;
@@ -391,7 +393,7 @@ static bool set_text(const char *point, const char *hex) {
 #endif
 
 static int run(void) {
-    char line[320];
+    char line[2 * TEXT_BYTES + 32]; /* hex bytes plus command, ID, newline and NUL */
     const char *space = " \t\r\n";
     while (fgets(line, sizeof line, stdin)) {
         if (!strchr(line, '\n'))
@@ -399,7 +401,7 @@ static int run(void) {
         const char *op = strtok(line, space);
         if (!op)
             return 2;
-#ifdef STUDIO_DATA_TEXT_BYTES
+#ifdef STUDIO_TEXT_STORAGE_BYTES
         if (!strcmp(op, "text")) {
             const char *point = strtok(NULL, space), *hex = strtok(NULL, space);
             if (strtok(NULL, space) || !set_text(point, hex) || !process())
