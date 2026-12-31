@@ -68,6 +68,24 @@ private slots:
         release = version;
     }
 
+    void compressionSettings() {
+        auto p = project();
+        QCOMPARE(readSettings(p).imageCompression, "none");
+        p["imageCompression"] = "zlib";
+        QCOMPARE(validate(p), "图片压缩 imageCompression 应为 none 或 lz4。");
+        p["imageCompression"] = "lz4";
+        QCOMPARE(validate(p), "LZ4 图片压缩需要读入 RAM 或后台预读，直接寻址 Flash 无法解压。");
+        QCOMPARE(settingsError(p, Contract::Export), validate(p));
+        p["imageAccess"] = "read";
+        QCOMPARE(validate(p), QString());
+        QJsonObject row{{"name", "board"}, {"imageAccess", "direct"}};
+        p["targets"] = QJsonArray{row};
+        QVERIFY(validate(p).contains("LZ4"));
+        row["imageCompression"] = "none";
+        p["targets"] = QJsonArray{row};
+        QCOMPARE(validate(p), QString());
+    }
+
     void settingsDefaults() {
         auto p = project();
         p.remove("keepParents");

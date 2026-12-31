@@ -12,7 +12,7 @@ struct ProjectSettings {
     LvglMajor lvgl;
     QString version;
     int width, height, keepParents;
-    QString imageFormat, imageAccess, imageSwap;
+    QString imageFormat, imageAccess, imageSwap, imageCompression;
     int fontBpp;
     bool diagnostics, dictionary;
     int colorDepth;

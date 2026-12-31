@@ -129,7 +129,7 @@ private:
     void updateMonitor();
     QComboBox *signal = nullptr, *action, *draftSignal = nullptr, *draftAction, *draftTarget, *manualAlarm,
               *manualDoor;
-    QComboBox *imageFormat, *imageAccess, *imageSwap;
+    QComboBox *imageFormat, *imageAccess, *imageSwap, *imageCompression;
     QComboBox *fontBpp;
     QCheckBox *diagnostics;
     // Data points of the project: the choices of every binding, the values

@@ -1,4 +1,5 @@
 #include "resource_estimate.h"
+#include "../export/image_storage.h"
 #include "../export/firmware_assets.h"
 #include "../model/scene.h"
 #include "../preview/glyph.h"
@@ -79,6 +80,8 @@ struct Features {
 struct Picture {
     QByteArray digest, stillDigest;
     qint64 bytes = 0, stillBytes = 0;
+    qint64 stored = 0, largest = 0;
+    quint32 margin = 0;
     bool opaque = false;
 };
 
@@ -96,7 +99,7 @@ struct CachedPicture {
     }
 };
 
-Picture measurePicture(const QJsonObject &w, const firmware::ImageFormat &format) {
+Picture measurePicture(const QJsonObject &w, const firmware::ImageFormat &format, bool compress) {
     const auto packed = firmware::packImage(w, format);
     if (packed.bytes.isEmpty())
         return {};
@@ -105,6 +108,16 @@ Picture measurePicture(const QJsonObject &w, const firmware::ImageFormat &format
     result.bytes = packed.bytes.size();
     result.digest = QCryptographicHash::hash(packed.bytes, QCryptographicHash::Sha256);
     const int frames = 1 + w["frames"].toArray().size();
+    result.stored = result.bytes;
+    if (compress) {
+        const auto stored = firmware::storeFrames(packed.bytes, frames);
+        result.digest += QByteArray::number(frames);
+        result.stored = stored.bytes.size();
+        result.margin = stored.margin;
+        for (int i = 0; i < frames; ++i)
+            result.largest = qMax(result.largest, qint64(stored.offsets[i + 1] - stored.offsets[i]));
+        return result;
+    }
     if (frames > 1) {
         // A later translucent frame may prevent packing an opaque first frame.
         // Re-evaluate the poster alone only when that can change its format.
@@ -176,6 +189,8 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     const auto points = dataPoints(scene);
     Features features;
     const auto settings = readSettings(scene);
+    const bool compress = settings.imageCompression == "lz4" && settings.readsImages();
+    qint64 fileSize = 0;
     features.v8 = settings.lvgl == LvglMajor::V8;
     features.points = int(points.size());
     const auto format = firmware::imageFormat(scene);
@@ -284,12 +299,12 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                 const int frames = 1 + w["frames"].toArray().size();
                 const QString key = id + "/" + name;
                 // Full opacity decides, with the pixels, which layout is used.
-                const QString layout = format.id + (features.v8 ? "/8" : "/9") +
+                const QString layout = format.id + (compress ? "/lz4" : "") + (format.swap16 ? "/swap" : "") + (features.v8 ? "/8" : "/9") +
                                        (w["opacity"].toInt(255) == 255 ? "/opaque" : "/alpha");
                 const auto old = cache->images.constFind(key);
                 const auto picture = old != cache->images.cend() && old->matches(w, layout)
                                          ? old->picture
-                                         : measurePicture(w, format);
+                                         : measurePicture(w, format, compress);
                 if (picture.bytes == 0)
                     return fail("无法读取图片像素 " + key);
                 const qint64 pixels = qint64(width) * height * frames * 4;
@@ -300,16 +315,28 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                 features.sequence |= frames > 1;
                 features.video |= !video.isEmpty();
                 item.media = picture.bytes;
+                item.largestStoredFrame = picture.largest;
+                report.frameMargin = qMax(report.frameMargin, picture.margin);
                 const bool shared = references[picture.digest]++ != 0;
                 if (!shared) {
-                    (frames > 1 ? report.animations : report.images) += picture.bytes;
-                    item.bytes += picture.bytes;
+                    if (compress) {
+                        const auto overhead = fileSize ? (4 - fileSize % 4) % 4 : 16;
+                        fileSize += overhead + picture.stored;
+                        report.fileOverhead += overhead;
+                        const auto metadata = overhead + 4 * (frames + 1);
+                        report.metadata += metadata;
+                        item.bytes += metadata;
+                    }
+                    (frames > 1 ? report.animations : report.images) += picture.stored;
+                    item.bytes += picture.stored;
                 }
                 item.detail = QString("%1 × %2 · %3 · %4 帧")
                                   .arg(width)
                                   .arg(height)
                                   .arg(firmware::pixelName(picture.opaque ? format.opaque : format.alpha))
                                   .arg(frames);
+                if (compress)
+                    item.detail += QString(" · LZ4 存储 %1 / 原始 %2 字节").arg(picture.stored).arg(picture.bytes);
                 if (!video.isEmpty())
                     item.detail += " · 仅含视频封面";
                 if (shared)
@@ -392,7 +419,7 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     QSet<QByteArray> listed;
     for (const auto &entry : std::as_const(usage)) {
         auto &item = report.pages[entry.page].widgets[entry.widget];
-        item.advice = advice(entry, references);
+        item.advice = compress ? QString() : advice(entry, references);
         const auto &digest = entry.picture.digest;
         if (listed.contains(digest))
             continue;
@@ -401,10 +428,12 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                               entry.widget,
                               {},
                               item.detail + QString(" · %1 处引用").arg(references.value(digest)),
-                              item.media});
+                              entry.picture.stored});
     }
     cache->images.swap(next); // never retain more than the most recent scene
     report.code = features.codeBytes(int(seen.size()));
+    if (fileSize)
+        report.code += 512; // decoder and storage dispatch, excluding optional diagnostics
     // The data dictionary, measured like the rest of the code: its functions,
     // a row of 16 bytes and the name for each data point, a pointer and the
     // name for each event, page_enter and page_leave among them.

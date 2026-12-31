@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(StudioExport LANGUAGES CXX)
+    project(StudioExport LANGUAGES C CXX)
     include(CTest)
     include(../cmake/Studio.cmake)
     set(STUDIO_EXPORT_ONLY ON)
@@ -11,7 +11,10 @@ endif()
 configure_file("${STUDIO_FIRMWARE_DIR}/templates.qrc" "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc" @ONLY)
 add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp integration.cpp lvgl_config.cpp
             "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc")
-target_sources(studio_export PRIVATE dictionary.cpp)
+add_library(studio_lz4 STATIC ../third_party/lz4/lz4.c ../third_party/lz4/lz4hc.c)
+set_target_properties(studio_lz4 PROPERTIES AUTOMOC OFF)
+target_link_libraries(studio_export PRIVATE studio_lz4)
+target_sources(studio_export PRIVATE dictionary.cpp image_storage.cpp)
 studio_warnings(studio_export)
 set_target_properties(studio_export PROPERTIES AUTORCC ON)
 target_compile_features(studio_export PUBLIC cxx_std_17)
@@ -19,6 +22,9 @@ target_include_directories(studio_export PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(studio_export PUBLIC Qt6::Core PRIVATE studio_scene Qt6::Gui)
 
 if(BUILD_TESTING)
+    add_executable(studio_unpack_test ../tests/firmware/unpack_check.c)
+    set_target_properties(studio_unpack_test PROPERTIES AUTOMOC OFF C_STANDARD 99)
+    add_test(NAME studio_unpack COMMAND studio_unpack_test)
     add_executable(studio_publish_test "${STUDIO_TEST_DIR}/export/publish_tests.cpp")
     studio_warnings(studio_publish_test)
     target_link_libraries(studio_publish_test PRIVATE studio_export)
@@ -204,6 +210,20 @@ if(BUILD_TESTING)
             endif()
             # These projects read their images. The checks open the delivered
             # assets/studio_assets.bin relative to the firmware directory.
+            foreach(kind IN ITEMS lz4 lz4-inplace lz4-ahead)
+                set(check read_check.c)
+                if(kind STREQUAL "lz4-ahead")
+                    set(check ahead_check.c)
+                endif()
+                add_firmware_check(studio_${kind}_${tag} "${sequences}-${kind}" sequence_sources
+                                   ${check} -DTEST_STUDIO_PACKED=1)
+                set_tests_properties(studio_${kind}_${tag} PROPERTIES
+                    WORKING_DIRECTORY "${sequences}-${kind}/${version}/firmware")
+            endforeach()
+            add_firmware_check(studio_lz4_video${tag} "${videos}-lz4" video_sources video_check.c
+                               -DTEST_STUDIO_READ=1)
+            set_tests_properties(studio_lz4_video${tag} PROPERTIES
+                WORKING_DIRECTORY "${videos}-lz4/${version}/firmware")
             add_firmware_check(studio_sequence_read${tag} "${sequences}-read" sequence_sources read_check.c)
             add_firmware_check(studio_video_read${tag} "${videos}-read" video_sources video_check.c
                                -DTEST_STUDIO_READ=1)

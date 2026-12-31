@@ -80,7 +80,7 @@ void saveSettings(const RamSettings &s) {
 // A project that reads its images delivers their pixels as a file for an SD
 // card or an external flash. Only the rest is part of the firmware image.
 qint64 imageFile(const ResourceResult &r) {
-    return r.ram.readImages ? r.flash.images + r.flash.animations : 0;
+    return r.ram.readImages ? r.flash.imageFileBytes() : 0;
 }
 qint64 firmwareFlash(const ResourceResult &r) {
     return r.flash.total() - imageFile(r);

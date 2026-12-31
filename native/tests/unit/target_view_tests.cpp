@@ -817,6 +817,8 @@ private slots:
         const auto notice = doc.readOnlyNotice();
         // The containers of what edits are off as a whole.
         QVERIFY(!pane->isEnabled() && !pageSettings->isEnabled() && !configuration->widget()->isEnabled());
+        auto *compression = pageSettings->findChild<QComboBox *>("imageCompression");
+        QVERIFY(compression && !compression->isEnabled());
         QVERIFY(!library->isEnabled() && !components->isEnabled());
         QVERIFY(!manageTargets->isEnabled() && !manageData->isEnabled());
         QVERIFY(!settings->isEnabled() && !undo->isEnabled() && !redo->isEnabled());

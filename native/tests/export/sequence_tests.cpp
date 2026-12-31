@@ -1,5 +1,7 @@
 #include "exporter.h"
 #include "fixture.h"
+#include "image_storage.h"
+#include "../../firmware/shared/widget_unpack.h"
 
 #include <QBuffer>
 #include <QCoreApplication>
@@ -40,8 +42,26 @@ static QJsonObject animation() {
             {"imageHeight", 1}, {"pixels", first}, {"frames", frames}, {"frameMs", 80}};
 }
 
+static void mixedFrames() {
+    QByteArray pixels(4096, 'A');
+    quint32 rng = 42;
+    for (int i = 0; i < 4096; ++i) {
+        rng = 1664525u * rng + 1013904223u;
+        pixels.append(char(rng >> 24));
+    }
+    const auto saved = studio::firmware::storeFrames(pixels, 2);
+    check(saved.offsets.size() == 3 && saved.offsets[0] == 0 && saved.offsets[1] <= 3584 &&
+              saved.offsets[2] == saved.offsets[1] + 4096 && saved.bytes.mid(saved.offsets[1]) == pixels.mid(4096),
+          "Mixed compressed and raw frames");
+    const auto *block = reinterpret_cast<const uint8_t *>(saved.bytes.constData());
+    QByteArray frame(4096, 0);
+    check(studio_unpack(block, saved.offsets[1], reinterpret_cast<uint8_t *>(frame.data()), 4096,
+                        saved.margin, nullptr) && frame == pixels.left(4096), "Decompressed frame");
+}
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+    mixedFrames();
     check(argc == 2, "Expected fixture directory");
     auto fast = animation(), slow = fast;
     slow["id"] = "slow";
@@ -125,6 +145,24 @@ int main(int argc, char **argv) {
         check(studio::exportFirmware(project, loaded, &error), error);
         const auto reading = fixtureBytes(loaded);
         const auto assetFile = binary(loaded + "/firmware/assets/studio_assets.bin");
+        for (const QString &suffix : {QString("-lz4"), QString("-lz4-inplace"), QString("-lz4-ahead")}) {
+            auto compressed = project;
+            compressed["imageCompression"] = "lz4";
+            compressed["imageAccess"] = suffix.endsWith("ahead") ? "readahead" : "read";
+            compressed["imageSwap"] = suffix.endsWith("inplace") ? "inplace" : "staged";
+            const auto dest = QDir(app.arguments()[1] + suffix).filePath(version);
+            check(studio::exportFirmware(compressed, dest, &error), error);
+            const auto compact = binary(dest + "/firmware/assets/studio_assets.bin");
+            check(compact.startsWith("LVSTUD02") && compact.size() * 8 < assetFile.size() &&
+                      qFromLittleEndian<quint32>(compact.constData() + 8) == quint32(compact.size()),
+                  "Unexpected compressed file");
+            QTemporaryDir sim;
+            check(sim.isValid() && studio::exportSimulatorFirmware(compressed, sim.filePath("output"), &error), error);
+            check(binary(sim.filePath("output/firmware/studio_pixels.bin")) == compact, "Simulator pixels differ");
+            compressed["imageAccess"] = "direct";
+            check(!studio::exportFirmware(compressed, dest, &error) && error.contains("LZ4"),
+                  "Direct access cannot decompress");
+        }
         const auto assetHeader = binary(loaded + "/firmware/assets/studio_assets.h");
         check(reading.contains("#define STUDIO_IMAGE_READ 1") && reading.count(".data = &studio_seq_") == 2 &&
                   reading.count(".data = &studio_img_") == 1 && !reading.contains("uint64_t") &&

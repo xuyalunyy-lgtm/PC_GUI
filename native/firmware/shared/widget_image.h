@@ -84,6 +84,17 @@ static inline uint32_t studio_pixel_bytes(studio_pixels_t pixels) {
 
 /* Distance between the two frames of an animation that reads ahead. */
 #define STUDIO_FRAME_STEP(bytes) (((bytes) + 3u) & ~3u)
+#ifdef STUDIO_ASSET_PACKED
+/* Frames may be stored packed. The source of an image is then the list of the
+ * offsets of its frames: frame i is the bytes [source[i], source[i + 1]), an
+ * LZ4 block when that is shorter than the pixels. A block that receives pixels
+ * is STUDIO_ASSET_MARGIN bytes longer than them: the stored bytes are read to
+ * its end and unpacked from its start, with no second buffer. */
+#include "assets/studio_assets.h"
+#define STUDIO_FRAME_ROOM(bytes) ((bytes) + STUDIO_ASSET_MARGIN)
+#else
+#define STUDIO_FRAME_ROOM(bytes) (bytes)
+#endif
 /* How soon an animation looks again while the reader task is behind. */
 #ifndef STUDIO_AHEAD_POLL_MS
 #define STUDIO_AHEAD_POLL_MS 10
@@ -105,6 +116,39 @@ static inline void studio_uncache_image(studio_image_t *img) {
  * STUDIO_IMAGE_INPLACE gives that guarantee up for RAM: the pixels on screen
  * are read over where they are, with no second buffer and no copy. After a
  * failed read the image may hold parts of two frames until a read succeeds. */
+#ifdef STUDIO_ASSET_PACKED
+static inline bool studio_replace_pixels(studio_image_t *img, uint8_t *dest, const uint32_t *source,
+                                         uint32_t frame, uint32_t size) {
+#ifdef STUDIO_IMAGE_INPLACE
+    const bool complete = studio_read_frame(source, frame, dest, size);
+    if (complete || dest == img->data)
+        studio_uncache_image(img);
+    return complete;
+#else
+    if (dest != img->data) { /* an inactive destination is its own staging buffer */
+        const bool complete = studio_read_frame(source, frame, dest, size);
+        if (complete)
+            studio_uncache_image(img);
+        return complete;
+    }
+    /* The frame on screen. Stage the stored bytes - packed, they are the smaller
+       ones - and turn them into pixels over the old frame once all are there. */
+    const uint32_t stored = source[frame + 1u] - source[frame];
+    if (stored > size)
+        return false;
+    uint8_t *staged = (uint8_t *)STUDIO_IMAGE_ALLOC(stored);
+    if (!staged)
+        return false;
+    bool complete = studio_read_asset(source[frame], staged, stored);
+    if (complete) {
+        studio_uncache_image(img);
+        complete = studio_put_frame(source[frame], staged, stored, dest, size);
+    }
+    STUDIO_IMAGE_FREE(staged);
+    return complete;
+#endif
+}
+#else
 static inline bool studio_replace_pixels(studio_image_t *img, uint8_t *dest, uint32_t offset, uint32_t size) {
 #ifdef STUDIO_IMAGE_INPLACE
     const bool complete = studio_read_asset(offset, dest, size);
@@ -126,6 +170,7 @@ static inline bool studio_replace_pixels(studio_image_t *img, uint8_t *dest, uin
     return complete;
 #endif
 }
+#endif
 #endif
 
 static void studio_drop_image(lv_event_t *event) {
@@ -198,10 +243,10 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const void *sou
 #if defined(STUDIO_IMAGE_READ)
     const uint32_t *offset = (const uint32_t *)source;
     const uint32_t bytes = (uint32_t)w * (uint32_t)h * studio_pixel_bytes(format);
-    size += bytes;
+    size += STUDIO_FRAME_ROOM(bytes);
 #ifdef STUDIO_FRAME_READAHEAD
     if (frame_count > 1 && studio_ahead_enabled())
-        size += STUDIO_FRAME_STEP(bytes); /* the spare frame starts on a word */
+        size += STUDIO_FRAME_STEP(STUDIO_FRAME_ROOM(bytes)); /* the spare frame starts on a word */
 #else
     (void)frame_count; /* later frames replace the first one in the same buffer */
 #endif
@@ -225,7 +270,11 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const void *sou
 #if defined(STUDIO_IMAGE_READ)
     uint8_t *dest = (uint8_t *)img + header_size;
     img->data = dest;
+#ifdef STUDIO_ASSET_PACKED
+    if (!studio_read_frame(offset, 0, dest, bytes)) {
+#else
     if (!studio_read_asset(*offset, dest, bytes)) {
+#endif
         STUDIO_IMAGE_FREE(img);
         return NULL;
     }
@@ -305,7 +354,11 @@ static inline lv_obj_t *studio_create_image(lv_obj_t *parent, int x, int y, int 
 typedef struct {
     studio_image_t image;
 #ifdef STUDIO_IMAGE_READ
+#ifdef STUDIO_ASSET_PACKED
+    const uint32_t *source; /* where each frame starts in the file, and where the last one ends */
+#else
     uint32_t first; /* offset of frame 0 */
+#endif
     uint16_t shown; /* frame in the buffer */
 #ifdef STUDIO_FRAME_READAHEAD
     uint8_t *spare;   /* NULL: frames are read in the tick */
@@ -330,8 +383,14 @@ static bool studio_sequence_ask(studio_sequence_t *seq, uint16_t due) {
     seq->loading = (uint16_t)((due + 1u) % seq->count);
     seq->asked = due;
     seq->ahead = STUDIO_AHEAD_NONE;
+#ifdef STUDIO_ASSET_PACKED
+    return studio_ahead_post(&seq->ahead, seq->source[seq->loading],
+                             seq->source[seq->loading + 1u] - seq->source[seq->loading], seq->spare,
+                             seq->image.data_size);
+#else
     return studio_ahead_post(&seq->ahead, seq->first + seq->loading * seq->image.data_size, seq->spare,
                              seq->image.data_size);
+#endif
 }
 
 /* The UI thread never waits for storage here. A frame that is ready is shown
@@ -385,7 +444,11 @@ static void studio_sequence_tick(lv_timer_t *timer) {
     if (index == seq->shown)
         return;
     const uint32_t bytes = seq->image.data_size;
+#ifdef STUDIO_ASSET_PACKED
+    if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->source, index, bytes)) {
+#else
     if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->first + index * bytes, bytes)) {
+#endif
 #ifdef STUDIO_IMAGE_INPLACE
         /* The buffer is no whole frame now. Read at the next tick whatever
          * is due then, also when that is the frame shown before. */
@@ -416,7 +479,11 @@ static inline void studio_select_frame(lv_obj_t *obj, int32_t value) {
     const uint32_t bytes = seq->image.data_size;
 #ifdef STUDIO_IMAGE_READ
     if (index == seq->shown) return;
+#ifdef STUDIO_ASSET_PACKED
+    if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->source, index, bytes)) {
+#else
     if (!studio_replace_pixels(&seq->image, (uint8_t *)(seq + 1), seq->first + index * bytes, bytes)) {
+#endif
 #ifdef STUDIO_IMAGE_INPLACE
         seq->shown = UINT16_MAX;
 #endif
@@ -466,7 +533,11 @@ static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, i
         return NULL;
     studio_sequence_t *seq = (studio_sequence_t *)img;
 #ifdef STUDIO_IMAGE_READ
+#ifdef STUDIO_ASSET_PACKED
+    seq->source = (const uint32_t *)source;
+#else
     seq->first = *(const uint32_t *)source;
+#endif
 #else
     seq->first = img->data;
 #endif
@@ -484,7 +555,7 @@ static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, i
     }
 #ifdef STUDIO_FRAME_READAHEAD
     if (studio_ahead_enabled()) {
-        seq->spare = (uint8_t *)(seq + 1) + STUDIO_FRAME_STEP(img->data_size);
+        seq->spare = (uint8_t *)(seq + 1) + STUDIO_FRAME_STEP(STUDIO_FRAME_ROOM(img->data_size));
         if (!studio_sequence_ask(seq, 0) && frame_ms > STUDIO_AHEAD_POLL_MS)
             lv_timer_set_period(seq->timer, STUDIO_AHEAD_POLL_MS);
     }

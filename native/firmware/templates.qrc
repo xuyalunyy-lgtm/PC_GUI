@@ -24,6 +24,7 @@
         <file alias="runtime/widget_advanced.h">@STUDIO_FIRMWARE_DIR@/shared/widget_advanced.h</file>
         <file alias="runtime/widget_state.h">@STUDIO_FIRMWARE_DIR@/shared/widget_state.h</file>
         <file alias="runtime/widget_rows.h">@STUDIO_FIRMWARE_DIR@/shared/widget_rows.h</file>
+        <file alias="runtime/widget_unpack.h">@STUDIO_FIRMWARE_DIR@/shared/widget_unpack.h</file>
         <file alias="runtime/widget_image.h">@STUDIO_FIRMWARE_DIR@/shared/widget_image.h</file>
         <file alias="font-license.txt">@STUDIO_FONT_DIR@/LICENSE-SourceHanSansSC.txt</file>
     </qresource>

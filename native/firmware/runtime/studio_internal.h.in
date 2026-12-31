@@ -89,6 +89,13 @@ void studio_page_sequences(frame_t *entry, bool resume);
 #ifdef STUDIO_IMAGE_READ
 /* Copies part of assets/studio_assets.bin through the port. */
 bool studio_read_asset(uint32_t offset, void *buffer, uint32_t size);
+#ifdef STUDIO_ASSET_PACKED
+/* Frame `frame` of the image whose frame offsets are `source`, into a block of
+   size + STUDIO_ASSET_MARGIN bytes. */
+bool studio_read_frame(const uint32_t *source, uint32_t frame, uint8_t *dest, uint32_t size);
+/* The stored bytes of a frame, already in RAM, become its pixels in `dest`. */
+bool studio_put_frame(uint32_t offset, const uint8_t *bytes, uint32_t stored, uint8_t *dest, uint32_t size);
+#endif
 #endif
 #ifdef STUDIO_FRAME_READAHEAD
 /* The next frame of an animation, read by another task while the UI runs.
@@ -98,7 +105,11 @@ enum { STUDIO_AHEAD_NONE, STUDIO_AHEAD_ASKED, STUDIO_AHEAD_READY, STUDIO_AHEAD_F
 /* False when the port has no asset_pending: frames are then read in place. */
 bool studio_ahead_enabled(void);
 /* Asks for size bytes at offset. False while another frame is being read. */
+#ifdef STUDIO_ASSET_PACKED
+bool studio_ahead_post(uint8_t *state, uint32_t offset, uint32_t stored, void *buffer, uint32_t size);
+#else
 bool studio_ahead_post(uint8_t *state, uint32_t offset, void *buffer, uint32_t size);
+#endif
 uint8_t studio_ahead_state(const uint8_t *state);
 /* The animation that owns state is going away. True: free its block now.
    False: the reader is writing to it, and the runtime frees it afterwards. */

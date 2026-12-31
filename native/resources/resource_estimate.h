@@ -11,6 +11,7 @@ namespace studio {
 struct FlashItem {
     qint64 bytes = 0; // attributed cost, shared data charged once
     qint64 media = 0; // full pixel payload, even for a shared use
+    qint64 largestStoredFrame = 0;
     QString detail;   // e.g. format, dimensions, number of frames
     QString advice;   // optional, with saving if calculable
 };
@@ -25,6 +26,9 @@ struct FlashAsset {
 };
 struct FlashReport {
     qint64 images = 0, animations = 0, fonts = 0, metadata = 0, code = 0;
+    quint32 frameMargin = 0;
+    qint64 fileOverhead = 0; // packed file header and padding, already included in metadata
+    qint64 imageFileBytes() const { return images + animations + fileOverhead; }
     qint64 total() const { return images + animations + fonts + metadata + code; }
     QList<FlashPage> pages;
     QList<FlashAsset> assets;

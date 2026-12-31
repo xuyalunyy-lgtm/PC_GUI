@@ -190,7 +190,7 @@ CommandResult estimateProject(const QString &path, const QString &target) {
     const auto ram = estimateRam(scene, {}, {}, true, &flash);
     // A project that reads its images delivers their pixels as a file. Only
     // the rest has to fit the chip.
-    const qint64 file = ram.readImages ? flash.images + flash.animations : 0;
+    const qint64 file = ram.readImages ? flash.imageFileBytes() : 0;
     const QString pictures =
         "  静图与视频封面：" + amount(flash.images) + "\n  动图全部帧：" + amount(flash.animations);
     const QString program = "  字体字形：" + amount(flash.fonts) + "\n  控件与页面常量：" +

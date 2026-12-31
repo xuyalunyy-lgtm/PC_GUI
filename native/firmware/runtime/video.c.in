@@ -98,8 +98,13 @@ static bool restore_poster(video_image_t *video)
 {
 #ifdef STUDIO_IMAGE_READ
     if (video->overwritten) {
+#ifdef STUDIO_ASSET_PACKED
+        if (!studio_replace_pixels(&video->image, (uint8_t *)(video + 1),
+                                   (const uint32_t *)video->widget->data, 0, poster_bytes(video)))
+#else
         if (!studio_replace_pixels(&video->image, (uint8_t *)(video + 1),
                                    *(const uint32_t *)video->widget->data, poster_bytes(video)))
+#endif
             return false;
         video->overwritten = false;
     } else

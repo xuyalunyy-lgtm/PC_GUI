@@ -1,3 +1,4 @@
+#include "core/studio_features.h"
 #include "studio_ui.h"
 #include "assets/studio_assets.h"
 
@@ -34,12 +35,44 @@ static int context;
 static unsigned reads, bytes_read;
 static unsigned fail_from = ~0u; /* index of the first read that fails */
 static bool partial_failure;
+static unsigned header_byte = 12;
+#ifdef TEST_STUDIO_PACKED
+static bool corrupt;
+#endif
 static bool foreign; /* the flash holds the file of another export */
 static const void *last_buffer;
+
+#ifdef TEST_STUDIO_STAGING
+static size_t reject_size, last_size;
+static unsigned errors;
+#if LVGL_VERSION_MAJOR == 8
+#define real_alloc __real_lv_mem_alloc
+#define wrap_alloc __wrap_lv_mem_alloc
+#else
+#define real_alloc __real_lv_malloc
+#define wrap_alloc __wrap_lv_malloc
+#endif
+void *real_alloc(size_t size);
+void *wrap_alloc(size_t size) {
+    if (reject_size && size == reject_size) {
+        reject_size = 0;
+        return NULL;
+    }
+    return real_alloc(size);
+}
+static void log_line(void *user, studio_log_level_t level, const char *message) {
+    assert(user == &context);
+    if (level == STUDIO_LOG_ERROR && strstr(message, "asset read failed at offset "))
+        ++errors;
+}
+#endif
 
 static bool read_asset(void *user, uint32_t offset, void *buffer, uint32_t size) {
     assert(user == &context && size && offset <= STUDIO_ASSET_BYTES && size <= STUDIO_ASSET_BYTES - offset);
     last_buffer = buffer;
+#ifdef TEST_STUDIO_STAGING
+    last_size = size;
+#endif
     if (reads++ >= fail_from) {
         if (partial_failure) {
             assert(!fseek(file, (long)offset, SEEK_SET));
@@ -50,7 +83,11 @@ static bool read_asset(void *user, uint32_t offset, void *buffer, uint32_t size)
     if (fseek(file, (long)offset, SEEK_SET) || fread(buffer, 1, size, file) != size)
         return false;
     if (foreign && offset == 0)
-        ((uint8_t *)buffer)[12] ^= 1;
+        ((uint8_t *)buffer)[header_byte] ^= 1;
+#ifdef TEST_STUDIO_PACKED
+    if (corrupt && offset >= 16)
+        ((uint8_t *)buffer)[size - 1] ^= 1;
+#endif
     bytes_read += size;
     return true;
 }
@@ -107,7 +144,14 @@ int main(void) {
     fail_from = ~0u;
     foreign = true;
     assert(studio_start(host, &port) == STUDIO_INVALID && reads == 2);
+    for (header_byte = 0; header_byte <= 8; header_byte += 8)
+        assert(studio_start(host, &port) == STUDIO_INVALID);
     foreign = false;
+#ifdef TEST_STUDIO_PACKED
+    corrupt = true;
+    assert(studio_start(host, &port) == STUDIO_BUILD_FAILED);
+    corrupt = false;
+#endif
     assert(studio_current_page() == STUDIO_PAGE_INVALID && lv_obj_get_child(host, 0) == NULL);
 
     /* A read that fails while the page is built leaves nothing behind. The
@@ -123,7 +167,11 @@ int main(void) {
     reads = bytes_read = 0;
     assert(studio_start(host, &port) == STUDIO_OK);
     /* One frame of each sequence and the still image, never all frames. */
+#ifdef TEST_STUDIO_PACKED
+    assert(reads == 4 && bytes_read < (16 + 2 * FRAME + STILL) / 8);
+#else
     assert(reads == 4 && bytes_read == 16 + 2 * FRAME + STILL);
+#endif
     lv_obj_t *page = lv_obj_get_child(host, 0);
     const image_t *fast = image_source(lv_obj_get_child(page, 0));
     const image_t *slow = image_source(lv_obj_get_child(page, 1));
@@ -162,7 +210,12 @@ int main(void) {
        it is whole, or with STUDIO_IMAGE_INPLACE straight over the pixels on
        screen. At t=650 the last read was for the fast sequence. */
 #ifdef STUDIO_IMAGE_INPLACE
+#ifdef TEST_STUDIO_PACKED
+    assert((uintptr_t)last_buffer > (uintptr_t)fast_buffer &&
+           (uintptr_t)last_buffer < (uintptr_t)fast_buffer + FRAME);
+#else
     assert(last_buffer == fast_buffer);
+#endif
 #else
     assert(last_buffer != fast_buffer && last_buffer != slow_buffer);
 #endif
@@ -236,10 +289,15 @@ int main(void) {
        frame is whole until a read succeeds, so 160 ms later, when frame 0
        is due again, it is read although it was the frame shown before. */
     assert(fast->data_size == FRAME);
+#ifdef TEST_STUDIO_PACKED
+    /* Only the tail of the block was read before failure. */
+    assert((fast->data[0] | (fast->data[1] << 8)) == colors[0]);
+#else
     for (unsigned i = 0; i < FRAME / 2 - 1; i += 2)
         assert((fast->data[i] | (fast->data[i + 1] << 8)) == colors[1]);
     for (unsigned i = FRAME / 2 + 1; i < FRAME; i += 2)
         assert((fast->data[i] | (fast->data[i + 1] << 8)) == colors[0]);
+#endif
     fail_from = ~0u;
     lv_tick_inc(160);
     lv_timer_handler();
@@ -262,6 +320,35 @@ int main(void) {
     check_frame(fast, 2);
 #endif
     assert(studio_stop() == STUDIO_OK);
+#ifdef TEST_STUDIO_STAGING
+    /* All three solid frames have the same stored size. Only the fast
+       animation is due on the first tick. */
+    const studio_port_t logging = {.context = &context, .read_asset = read_asset, .log = log_line};
+    assert(studio_start(host, &logging) == STUDIO_OK);
+    fast = image_source(lv_obj_get_child(lv_obj_get_child(host, 0), 0));
+    corrupt = true;
+    lv_tick_inc(80);
+    lv_timer_handler();
+    check_frame(fast, 0);
+    assert(studio_process() == STUDIO_OK);
+    studio_stats_t stats;
+    assert(studio_stats(&stats) && stats.asset_failures == 1 && errors == 1);
+    corrupt = false;
+    const size_t size = last_size;
+    assert(studio_stop() == STUDIO_OK);
+    assert(studio_start(host, &logging) == STUDIO_OK);
+    fast = image_source(lv_obj_get_child(lv_obj_get_child(host, 0), 0));
+    reject_size = size;
+    expected = reads;
+    lv_tick_inc(80);
+    lv_timer_handler();
+    assert(!reject_size && reads == expected);
+    check_frame(fast, 0);
+    lv_tick_inc(80);
+    lv_timer_handler();
+    check_frame(fast, 2);
+    assert(studio_stop() == STUDIO_OK);
+#endif
 #if LVGL_VERSION_MAJOR == 8
     lv_disp_remove(display);
     if (driver.draw_ctx)

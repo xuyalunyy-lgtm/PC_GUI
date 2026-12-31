@@ -138,6 +138,10 @@ int main(int argc, char **argv) {
         project["imageAccess"] = "read";
         const auto loaded = QDir(app.arguments()[1] + "-read").filePath(version);
         check(studio::exportFirmware(project, loaded, &error), error);
+        auto compressed = project;
+        compressed["imageCompression"] = "lz4";
+        const auto packedDir = QDir(app.arguments()[1] + "-lz4").filePath(version);
+        check(studio::exportFirmware(compressed, packedDir, &error), error);
         check(fixtureBytes(loaded).contains("return (const uint8_t *)(video + 1);") &&
                   QFile::exists(loaded + "/firmware/assets/studio_assets.bin"),
               "Video poster is not read from the asset file");

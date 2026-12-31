@@ -75,7 +75,7 @@ jobs:
           printf '#!/bin/sh\nexec gcc %s -no-pie "$@"\n' "$san" > build/firmware-cc
           chmod +x build/firmware-cc
           app=build/native-studio
-          cmake -S native -B "$app" "${options[@]}" -DSTUDIO_TEST_FIRMWARE=ON \
+          cmake -S native -B "$app" "${options[@]}" -DSTUDIO_TEST_FIRMWARE=ON "-DCMAKE_C_FLAGS_DEBUG=-g1 $san" \
             -DSTUDIO_TEST_CC="$PWD/build/firmware-cc"
           cmake --build "$app"
           cp build/native-preview-qt84/preview84 build/native-preview-qt95/preview95 "$app/"

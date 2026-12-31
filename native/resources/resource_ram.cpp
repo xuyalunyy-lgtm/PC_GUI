@@ -460,7 +460,21 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
                 }
                 result.readImages = true;
             }
+            const auto margin = flash && projectSettings.imageCompression == "lz4" ? flash->frameMargin : 0;
+            qint64 scratch = loaded;
+            if (loaded && flash && projectSettings.imageCompression == "lz4") {
+                const auto p = result.pages.size(), i = page.widgets.size();
+                if (p < flash->pages.size() && i < flash->pages.at(p).widgets.size())
+                    scratch = flash->pages.at(p).widgets.at(i).largestStoredFrame;
+                if (!scratch)
+                    scratch = loaded;
+            }
             auto item = profile.widget(w, type, canShow, loaded);
+            if (loaded && margin) {
+                item.bytes += margin;
+                if (ahead && !w["frames"].toArray().isEmpty())
+                    item.bytes += ((loaded + margin + 3) & ~qint64(3)) - ((loaded + 3) & ~qint64(3));
+            }
             // Additional LVGL local style storage and state selectors (conservative).
             if (w.contains("enabledSignal"))
                 item.bytes += 40;
@@ -472,9 +486,9 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
             // budget. A larger video frame leaves the inline poster free.
             // Reading in place needs no staging buffer at all.
             if (loaded && !inPlace && (!ahead || w.contains("frameSignal")) && !w["frames"].toArray().isEmpty())
-                route.animationScratch = qMax(route.animationScratch, loaded);
+                route.animationScratch = qMax(route.animationScratch, scratch);
             if (loaded && !inPlace && item.input && !item.video)
-                route.posterScratch = loaded;
+                route.posterScratch = scratch;
             // A page supports at most one video. Keep its input and stored
             // sizes together, including when the poster starts hidden.
             if (item.video || item.input) {

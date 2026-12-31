@@ -154,6 +154,8 @@ try {
 }
 
 Copy-StudioFiles $editor $app @('LVGLStudio.exe', 'studio-cli.exe')
+New-StudioDirectory "$app/licenses"
+Copy-Item -LiteralPath "$native/third_party/lz4/LICENSE" -Destination "$app/licenses/LZ4.txt"
 Copy-StudioFiles $studio $app @('preview84.exe', 'preview95.exe')
 Copy-StudioFiles (Join-Path $studio 'fonts') (Join-Path $app 'fonts') $fonts
 Copy-StudioFiles $qtBin $app @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll')

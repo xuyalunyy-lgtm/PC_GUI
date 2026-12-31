@@ -61,6 +61,39 @@ private slots:
         QVERIFY(!estimator.estimate(project).error.isEmpty());
     }
 
+    void compressedFlash() {
+        FlashEstimator estimator;
+        auto widget = image("sequence");
+        auto color = [](const char *rgba) {
+            return QString::fromLatin1(QByteArray::fromHex(rgba).repeated(48 * 32).toBase64());
+        };
+        widget["pixels"] = color("ff0000ff");
+        widget["w"] = 48;
+        widget["h"] = 32;
+        widget["frames"] = QJsonArray{color("00ff00ff"), color("0000ffff")};
+        widget["frameMs"] = 100;
+        for (const auto &version : QStringList{"8.4.0", "9.5.0"}) {
+            auto project = scene({widget}, version);
+            project["imageAccess"] = "read";
+            const auto raw = estimator.estimate(project).animations;
+            project["imageCompression"] = "lz4";
+            const auto report = estimator.estimate(project);
+            QVERIFY2(report.error.isEmpty(), qPrintable(report.error));
+            QVERIFY(report.animations > 0 && report.animations < raw / 8);
+            const auto &item = report.pages.first().widgets.first();
+            QCOMPARE(item.media, raw);
+            QVERIFY(item.largestStoredFrame > 0 && item.largestStoredFrame < raw / 3);
+            QTemporaryDir temp;
+            QString error;
+            const auto output = temp.filePath("output");
+            QVERIFY2(exportSimulatorFirmware(project, output, &error), qPrintable(error));
+            QCOMPARE(QFileInfo(output + "/firmware/studio_pixels.bin").size(), report.imageFileBytes());
+            QCOMPARE(report.fileOverhead, 16);
+            project.remove("imageCompression");
+            QCOMPARE(estimator.estimate(project).animations, raw);
+        }
+    }
+
     void ownershipAfterQuantization() {
         FlashEstimator estimator;
         auto project = scene({});

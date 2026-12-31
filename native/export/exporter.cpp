@@ -1,4 +1,5 @@
 #include "exporter.h"
+#include "image_storage.h"
 #include "c_literals.h"
 #include "dictionary.h"
 #include "font_export.h"
@@ -137,7 +138,7 @@ QString pixelLayout(firmware::Pixels pixels, const firmware::ImageFormat &format
 }
 
 bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
-                 bool sequences, bool readImages, bool readAhead, bool inPlace, bool diagnostics,
+                 bool sequences, bool readImages, bool readAhead, bool inPlace, bool compressed, bool diagnostics,
                  const DataUse &data, const QByteArray &video, const firmware::ImageFormat &format,
                  int glyphBits, QString *error) {
     for (const QString path :
@@ -238,6 +239,11 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
             flags += "#define STUDIO_IMAGE_SWAP16 1\n";
         if (readImages)
             flags += "#define STUDIO_IMAGE_READ 1\n";
+        if (readImages && compressed) {
+            flags += "#define STUDIO_ASSET_PACKED 1\n";
+            if (!installTemplate(files, "components/widget_unpack.h", "widget_unpack.h", error))
+                return false;
+        }
         if (readImages && inPlace)
             flags += "#define STUDIO_IMAGE_INPLACE 1\n";
         if (sequences)
@@ -458,19 +464,22 @@ QByteArray pageName(const QString &id, QSet<QByteArray> &used) {
 struct Asset {
     QByteArray symbol, bytes;
     bool animation;
+    QList<quint32> offsets;
 };
 
 class Images {
 public:
     // Read mode: the pixels are not addressable on the board. They go into
     // one binary file, and a page refers to an image by its offset there.
-    explicit Images(bool readMode) : read(readMode) {}
+    explicit Images(const ProjectSettings &s) : read(s.readsImages()), compressed(s.imageCompression == "lz4") {}
 
     // The expression a page stores in widget_t.data.
-    QByteArray intern(const QByteArray &packed, bool animation) {
+    QByteArray intern(const QByteArray &packed, int frames) {
+        const bool animation = frames > 1;
+        const auto key = qMakePair(packed, compressed ? frames : 0);
         if (packed.isEmpty())
             return {};
-        const auto existing = index.constFind(packed);
+        const auto existing = index.constFind(key);
         if (existing != index.cend())
             return reference(data.at(existing.value()).symbol);
         const auto digest = QCryptographicHash::hash(packed, QCryptographicHash::Sha256).toHex();
@@ -479,11 +488,20 @@ public:
         for (int i = 2; symbols.contains(symbol); ++i)
             symbol = base + "_" + QByteArray::number(i);
         symbols.insert(symbol);
-        index.insert(packed, data.size());
-        data.append({symbol, packed, animation});
+        index.insert(key, data.size());
+        if (compressed) {
+            auto stored = firmware::storeFrames(packed, frames);
+            if (stored.bytes.isEmpty())
+                return {};
+            margin = qMax(margin, stored.margin);
+            data.append({symbol, stored.bytes, animation, stored.offsets});
+        } else {
+            data.append({symbol, packed, animation, {}});
+        }
         return reference(symbol);
     }
 
+    quint32 frameMargin() const { return margin; }
     qint64 fileBytes() const { return read && !data.isEmpty() ? layout().size : 0; }
 
     // Both builds use identical packed pixels. The interactive simulator alone
@@ -509,6 +527,8 @@ public:
             for (int i = 0; i < file.size(); ++i)
                 header += (i ? ", " : "") + QByteArray::number(uchar(file.at(i)));
             header += "}\n\n/* Offset of each image in the file. */\n";
+            if (compressed)
+                header += "#define STUDIO_ASSET_MARGIN " + QByteArray::number(margin) + "u\n";
             // The simulator links the same file into its own image, so the
             // code that runs on the board runs there too.
             auto put = [&](const QByteArray &bytes) {
@@ -525,8 +545,16 @@ public:
             for (qsizetype i = 0; i < data.size(); ++i) {
                 const auto &asset = data.at(i);
                 const auto offset = plan.offsets.at(i);
-                header += "extern const uint32_t " + asset.symbol + ";\n";
-                offsets += "const uint32_t " + asset.symbol + " = " + QByteArray::number(offset) + "u;\n";
+                if (compressed) {
+                    header += "extern const uint32_t " + asset.symbol + "[];\n";
+                    offsets += "const uint32_t " + asset.symbol + "[] = {";
+                    for (const auto at : asset.offsets)
+                        offsets += QByteArray::number(offset + at) + "u, ";
+                    offsets += "};\n";
+                } else {
+                    header += "extern const uint32_t " + asset.symbol + ";\n";
+                    offsets += "const uint32_t " + asset.symbol + " = " + QByteArray::number(offset) + "u;\n";
+                }
                 if (!put(QByteArray(offset - written, '\0')) || !put(asset.bytes))
                     return fail(error, simulator->errorString());
                 written = offset + asset.bytes.size();
@@ -587,7 +615,7 @@ private:
         qint64 size = 0;
     };
 
-    QByteArray reference(const QByteArray &symbol) const { return read ? "&" + symbol : symbol; }
+    QByteArray reference(const QByteArray &symbol) const { return read && !compressed ? "&" + symbol : symbol; }
 
     // Every image starts on a 4-byte boundary after the file header.
     Layout layout() const {
@@ -605,17 +633,23 @@ private:
     // both little-endian. A file of another export fails the comparison.
     QByteArray fileHeader(qint64 size) const {
         QCryptographicHash pixels(QCryptographicHash::Sha256);
-        for (const auto &asset : data)
+        for (const auto &asset : data) {
+            for (const auto at : asset.offsets) {
+                const auto little = qToLittleEndian(at);
+                pixels.addData(QByteArrayView(reinterpret_cast<const char *>(&little), sizeof little));
+            }
             pixels.addData(asset.bytes);
-        QByteArray out("LVSTUDIO");
+        }
+        QByteArray out(compressed ? "LVSTUD02" : "LVSTUDIO");
         out.resize(headerBytes);
         qToLittleEndian(quint32(size), out.data() + 8);
         std::memcpy(out.data() + 12, pixels.result().constData(), 4);
         return out;
     }
 
-    const bool read;
-    QHash<QByteArray, int> index;
+    const bool read, compressed;
+    quint32 margin = 0;
+    QHash<QPair<QByteArray, int>, int> index;
     QSet<QByteArray> symbols;
     QList<Asset> data;
 };
@@ -645,6 +679,8 @@ QString displayFilename(QString value) {
 struct MediaInfo {
     bool images = false;
     firmware::ImageFormat format;
+    bool compressed = false;
+    quint32 margin = 0;
     qint64 assetFile = 0;   // size of the image file of a project that reads its images
     bool readAhead = false; // its animations have their next frame read by another task
     bool inPlace = false;   // frames are read over the pixels on screen, with no staging buffer
@@ -841,7 +877,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 return i;
         return -1;
     };
-    Images images(settings.readsImages());
+    Images images(settings);
     bool labels = false;
     CharacterSets sets;
     // Reserve public identifiers, the page ID header guard, runtime symbols
@@ -958,7 +994,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             if (image && (settings.readsImages() || !w["videoId"].toString().isEmpty()))
                 media.largestBlock =
                     qMax(media.largestBlock, qint64(packed.bytes.size() / (w["frames"].toArray().size() + 1)));
-            const auto payload = image ? images.intern(packed.bytes, !w["frames"].toArray().isEmpty())
+            const auto payload = image ? images.intern(packed.bytes, 1 + int(w["frames"].toArray().size()))
                                        : strings.reference(text);
             if (payload.isEmpty())
                 return fail(error, QStringLiteral("页面 %1 的图片 %2 缺少有效 RGBA 像素。").arg(id, name));
@@ -1110,6 +1146,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     strings.write(files, ids);
     files.insert("firmware/pages/studio_pages.h", ids + "#endif\n");
     media.assetFile = images.fileBytes();
+    media.compressed = media.assetFile > 0 && settings.imageCompression == "lz4";
+    media.margin = images.frameMargin();
+    media.largestBlock += media.margin;
     media.readAhead = readAhead && media.assetFile > 0;
     media.inPlace = inPlace && media.assetFile > 0;
     // Text of any kind needs the project font. Where no glyph is exported
@@ -1118,7 +1157,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     const bool fonts = labels || !controls.isEmpty();
     media.glyphBits = fonts && !sets.isEmpty() ? firmware::glyphBits(project) : 0;
     if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, media.assetFile > 0,
-                     media.readAhead, inPlace, media.diagnostics, use, video, media.format, media.glyphBits,
+                     media.readAhead, inPlace, media.compressed, media.diagnostics, use, video, media.format, media.glyphBits,
                      error))
         return false;
     auto compat = load("studio_lvgl.h.in");
@@ -1335,6 +1374,10 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                      : QStringLiteral("，编辑器的预览和逐页核对按同样的 16 级显示。"
                                       "要改回 8 位，在页面属性的“字库灰度”里选择。\n");
     }
+    if (media.compressed)
+        notes += QStringLiteral("\n图片压缩已启用（LZ4）。每帧节省不足 1/8 时保留原始像素。"
+                                "每个解码缓冲预留 %1 字节。请同时更新偏移表和资源文件，读取接口不变。\n")
+                     .arg(media.margin);
     if (media.assetFile > 0)
         notes +=
             QStringLiteral(

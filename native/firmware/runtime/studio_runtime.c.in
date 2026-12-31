@@ -540,6 +540,49 @@ bool studio_read_asset(uint32_t offset, void *buffer, uint32_t size)
     return asset_read(&studio_ctx.port, offset, buffer, size);
 }
 
+#ifdef STUDIO_ASSET_PACKED
+#include "components/widget_unpack.h"
+
+static bool decode_frame(const studio_port_t *port, uint32_t offset, const uint8_t *bytes, uint32_t stored,
+                         uint8_t *dest, uint32_t size, bool staged)
+{
+    if (stored == size) {
+        if (bytes != dest) memcpy(dest, bytes, size);
+        return true;
+    }
+    /* Never overwrite a visible frame before all lengths and references
+       have been validated. A spare or newly allocated frame needs one pass. */
+    if ((!staged || studio_unpack(bytes, stored, NULL, size, STUDIO_ASSET_MARGIN, NULL)) &&
+        studio_unpack(bytes, stored, dest, size, STUDIO_ASSET_MARGIN, NULL)) return true;
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_read_failed(port, DIAG_READ, offset, stored, false);
+#else
+    (void)port;
+    (void)offset;
+#endif
+    return false;
+}
+
+bool studio_put_frame(uint32_t offset, const uint8_t *bytes, uint32_t stored, uint8_t *dest, uint32_t size)
+{
+    return decode_frame(&studio_ctx.port, offset, bytes, stored, dest, size, true);
+}
+
+static uint8_t *asset_tail(uint8_t *dest, uint32_t stored, uint32_t size)
+{
+    return stored < size ? dest + size + STUDIO_ASSET_MARGIN - stored : dest;
+}
+
+bool studio_read_frame(const uint32_t *source, uint32_t frame, uint8_t *dest, uint32_t size)
+{
+    const uint32_t stored = source[frame + 1u] - source[frame];
+    if (!stored || stored > size) return false;
+    uint8_t *const tail = asset_tail(dest, stored, size);
+    return studio_read_asset(source[frame], tail, stored) &&
+           decode_frame(&studio_ctx.port, source[frame], tail, stored, dest, size, false);
+}
+#endif
+
 /* Pixels of another export would be drawn without any error. */
 static bool asset_file_matches(void)
 {
@@ -562,6 +605,9 @@ static struct {
     uint8_t *result; /* state byte of the animation that asked */
     void *buffer, *block;
     uint32_t offset, size;
+#ifdef STUDIO_ASSET_PACKED
+    uint32_t stored;
+#endif
     uint8_t state;
     bool open; /* between start and stop */
 } ahead;
@@ -588,9 +634,15 @@ static void ahead_collect(void)
 #endif
 }
 
+#ifdef STUDIO_ASSET_PACKED
+bool studio_ahead_post(uint8_t *state, uint32_t offset, uint32_t stored, void *buffer, uint32_t size)
+{
+    if (offset > STUDIO_ASSET_BYTES || stored > STUDIO_ASSET_BYTES - offset || stored > size) return false;
+#else
 bool studio_ahead_post(uint8_t *state, uint32_t offset, void *buffer, uint32_t size)
 {
     if (offset > STUDIO_ASSET_BYTES || size > STUDIO_ASSET_BYTES - offset) return false;
+#endif
     ahead_collect();
     ahead_lock();
     const bool taken = ahead.state == AHEAD_FREE;
@@ -599,6 +651,9 @@ bool studio_ahead_post(uint8_t *state, uint32_t offset, void *buffer, uint32_t s
         ahead.buffer = buffer;
         ahead.offset = offset;
         ahead.size = size;
+#ifdef STUDIO_ASSET_PACKED
+        ahead.stored = stored;
+#endif
         ahead.state = AHEAD_ASKED;
         *state = STUDIO_AHEAD_ASKED;
     }
@@ -643,10 +698,20 @@ bool studio_asset_service(void)
     const bool waiting = ahead.open && ahead.state == AHEAD_ASKED;
     void *const buffer = ahead.buffer;
     const uint32_t offset = ahead.offset, size = ahead.size;
+#ifdef STUDIO_ASSET_PACKED
+    const uint32_t stored = ahead.stored;
+#endif
     if (waiting) ahead.state = AHEAD_READING;
     port.unlock(port.context);
     if (!waiting) return false;
+#ifdef STUDIO_ASSET_PACKED
+    /* The reader task unpacks as well: the spare frame is its own until it reports. */
+    uint8_t *const tail = asset_tail((uint8_t *)buffer, stored, size);
+    const bool ok = asset_read(&port, offset, tail, stored) &&
+                    (tail == buffer || decode_frame(&port, offset, tail, stored, buffer, size, false));
+#else
     const bool ok = asset_read(&port, offset, buffer, size);
+#endif
     port.lock(port.context);
     if (ahead.state == AHEAD_READING) {
         *ahead.result = ok ? STUDIO_AHEAD_READY : STUDIO_AHEAD_FAILED;

@@ -515,6 +515,10 @@ void Window::setupPageInspector() {
         "片内 Flash 只放代码和字库。页面创建时把图片读入 RAM，动图逐帧读取，设备 RAM 估算随之变化。\n"
         "“动图后台预读”由另一个任务提前读好下一帧，播放动图时界面不等存储，每个动图多占一帧 RAM，"
         "需要 RTOS");
+    imageCompression = choices({{"不压缩", "none"}, {"LZ4 无损压缩", "lz4"}});
+    imageCompression->setObjectName("imageCompression");
+    imageCompression->setToolTip("仅用于读入 RAM。图片、动图各帧和视频封面独立压缩，节省不足 1/8 的帧保留原样。");
+    form->addRow("图片压缩", imageCompression);
     imageSwap = choices({{"先读完再替换（不花屏）", "staged"}, {"原地读取（最省 RAM）", "inplace"}});
     imageSwap->setObjectName("imageSwap");
     form->addRow("换帧方式", imageSwap);
@@ -575,6 +579,13 @@ void Window::setupPageInspector() {
         const auto value = imageAccess->currentData().toString();
         if (value != doc.shownProject()["imageAccess"].toString("direct") &&
             !doc.changeProject({{"imageAccess", value}}))
+            refreshPageInspector();
+    });
+    connect(imageCompression, &QComboBox::activated, this, [this] {
+        const auto value = imageCompression->currentData().toString();
+        if (!updating && value != readSettings(doc.shownProject()).imageCompression &&
+            !doc.changeProject({{"imageCompression", value == "none" ? QJsonValue(QJsonValue::Null)
+                                                                    : QJsonValue(value)}}))
             refreshPageInspector();
     });
     connect(imageSwap, &QComboBox::activated, this, [this] {
@@ -651,6 +662,8 @@ void Window::refreshPageInspector() {
     choose(imageFormat, format.id);
     imageFormat->setEnabled(formats.size() > 1);
     choose(imageAccess, settings.imageAccess);
+    choose(imageCompression, settings.imageCompression);
+    imageCompression->setEnabled(settings.readsImages());
     choose(imageSwap, settings.imageSwap);
     // Pixels that the display reads straight from Flash are never replaced.
     imageSwap->setEnabled(imageAccess->currentData() != "direct");

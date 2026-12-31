@@ -11,6 +11,15 @@ if(CMAKE_HOST_UNIX)
   # GCC on ELF hosts needs libm after the static LVGL archive.
   list(APPEND libraries -lm)
 endif()
+# Fail only the staging allocation in the compressed sequence test.
+if(RUNNER MATCHES "/studio_lz4_(84|95)([.]exe)?$")
+  list(APPEND OPTIONS -DTEST_STUDIO_STAGING=1 -DSTUDIO_DIAGNOSTICS=1)
+  if("-DPREVIEW_LVGL8=1" IN_LIST OPTIONS)
+    list(APPEND libraries -Wl,--wrap=lv_mem_alloc)
+  else()
+    list(APPEND libraries -Wl,--wrap=lv_malloc)
+  endif()
+endif()
 # The examples are not part of the UI, and must still follow it: every one
 # that an export writes compiles as it is. Strict C99, as the UI itself.
 set(examples "${RUNNER}.examples")

@@ -223,6 +223,7 @@ const QList<TargetField> &targetFields() {
          {"不核对", "8 位", "16 位", "24 位", "32 位"}, true},
         {"swap16", "RGB565 字节交换", D::Target, {"false", "true"}, {"否", "是"}},
         {"fontBpp", "字库灰度", D::Project, {"8", "4"}, {"跟随工程", "8 位", "4 位"}, true},
+        {"imageCompression", "图片压缩", D::Project, {"none", "lz4"}, {"跟随工程", "不压缩", "LZ4 无损"}},
         {"imageSwap", "换帧方式", D::Project, {"staged", "inplace"}}};
     return fields;
 }
@@ -246,6 +247,7 @@ ProjectSettings readSettings(const QJsonObject &project) {
     return {lvglMajor(version), version, project["width"].toInt(), project["height"].toInt(),
             project["keepParents"].toInt(1), project["imageFormat"].toString(),
             project["imageAccess"].toString("direct"), project["imageSwap"].toString("staged"),
+            project["imageCompression"].toString("none"),
             project["fontBpp"].toInt() == 4 ? 4 : 8, project["diagnostics"].toBool(),
             project["dictionary"].toBool(), target["colorDepth"].toInt(), target["swap16"].toBool(),
             target["name"].toString()};
@@ -258,6 +260,12 @@ static bool validOption(const QString &key, const QJsonValue &v) {
     if (field->numeric)
         return v.isDouble() && field->values.contains(QString::number(v.toInt()));
     return field->values.contains(v.toString());
+}
+
+static QString compressionError(const QString &compression, const QString &access) {
+    if (compression == "lz4" && access == "direct")
+        return "LZ4 图片压缩需要读入 RAM 或后台预读，直接寻址 Flash 无法解压。";
+    return {};
 }
 
 QString settingsError(const QJsonObject &p, Contract contract) {
@@ -279,6 +287,10 @@ QString settingsError(const QJsonObject &p, Contract contract) {
         return "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。";
     if (!validOption("imageSwap", p["imageSwap"]))
         return "换帧方式 imageSwap 应为 staged 或 inplace。";
+    if (!validOption("imageCompression", p["imageCompression"]))
+        return "图片压缩 imageCompression 应为 none 或 lz4。";
+    if (const auto issue = compressionError(s.imageCompression, s.imageAccess); !issue.isEmpty())
+        return issue;
     const bool badDiagnostics = p.contains("diagnostics") && !p["diagnostics"].isBool();
     const bool badFont = !validOption("fontBpp", p["fontBpp"]);
     if (badDiagnostics && (editing || !badFont))
@@ -417,6 +429,11 @@ QString targetsError(const QJsonObject &project) {
         const auto issue = targetError(row, name, project["lvgl"]);
         if (!issue.isEmpty())
             return issue;
+        const auto combo = compressionError(
+            row["imageCompression"].toString(project["imageCompression"].toString("none")),
+            row["imageAccess"].toString(project["imageAccess"].toString("direct")));
+        if (!combo.isEmpty())
+            return "导出目标 " + name + "：" + combo;
     }
     return {};
 }

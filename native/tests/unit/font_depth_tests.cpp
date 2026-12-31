@@ -64,6 +64,31 @@ private slots:
         QCoreApplication::setOrganizationName("Test");
         QCoreApplication::setApplicationName("StudioFontDepth");
     }
+    void compressionInspector() {
+        Window window;
+        window.show();
+        auto &doc = window.doc;
+        QVERIFY(doc.select({}));
+        auto *box = window.findChild<QComboBox *>("imageCompression");
+        QVERIFY(box && !box->isEnabled());
+        QVERIFY(doc.changeProject({{"imageAccess", "read"}}));
+        const auto before = doc.project();
+        QVERIFY(box->isEnabled());
+        box->setCurrentIndex(box->findData("lz4"));
+        emit box->activated(box->currentIndex());
+        const auto after = doc.project();
+        QCOMPARE(after["imageCompression"].toString(), "lz4");
+        doc.undo.undo();
+        QCOMPARE(doc.project(), before);
+        QCOMPARE(box->currentData().toString(), "none");
+        doc.undo.redo();
+        QCOMPARE(doc.project(), after);
+        QCOMPARE(box->currentData().toString(), "lz4");
+        box->setCurrentIndex(box->findData("none"));
+        emit box->activated(box->currentIndex());
+        QCOMPARE(doc.project(), before);
+    }
+
     void pageInspector() {
         Window window;
         window.show();
@@ -170,7 +195,8 @@ private slots:
             return qobject_cast<QComboBox *>(table->cellWidget(row, column));
         };
         QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *add) {
-            QCOMPARE(table->columnCount(), column + 1);
+            QCOMPARE(table->columnCount(), column + 2);
+            QCOMPARE(table->horizontalHeaderItem(column + 1)->text(), QString("图片压缩"));
             QCOMPARE(table->horizontalHeaderItem(column)->text(), QString("字库灰度"));
             QVERIFY(!table->horizontalHeaderItem(column)->toolTip().isEmpty());
             for (const auto name : {"fine", "half", "same"}) {
@@ -178,6 +204,10 @@ private slots:
                 table->item(table->rowCount() - 1, 0)->setText(name);
             }
             QVERIFY(box(table, 0) && box(table, 0)->count() == 3);
+            auto *compression = qobject_cast<QComboBox *>(table->cellWidget(0, column + 1));
+            QVERIFY(compression && compression->count() == 3);
+            QCOMPARE(compression->currentText(), QString("跟随工程"));
+            QCOMPARE(compression->itemData(2).toString(), QString("lz4"));
             QCOMPARE(box(table, 0)->currentText(), QString("跟随工程"));
             box(table, 0)->setCurrentIndex(box(table, 0)->findData("8"));
             box(table, 1)->setCurrentIndex(box(table, 1)->findData("4"));
