@@ -5,6 +5,9 @@
 #include "catalog.h"
 #include "appearance.h"
 #include "media.h"
+#include <QAbstractItemDelegate>
+#include <QPainter>
+#include <QStyleOptionViewItem>
 #include <QTabBar>
 #include <QToolBar>
 #include <QApplication>
@@ -34,6 +37,63 @@ using namespace studio;
 class StudioTests : public QObject {
     Q_OBJECT
     QTemporaryDir home;
+
+    void checkGalleryCoverage(const Document &doc, QListWidget *library) {
+        // The gallery is exported and verified on both LVGL versions. A
+        // newly declared type must participate in that same round trip.
+        QVERIFY(!widgetType("container"));
+        QVERIFY(!widgetType("unknown"));
+        const auto scene = doc.resolvedProject();
+        const auto pages = scene["pages"].toArray();
+        FlashEstimator estimator;
+        const auto flash = estimator.estimate(scene);
+        QVERIFY2(flash.error.isEmpty(), qPrintable(flash.error));
+        const auto ram = estimateRam(scene, {doc.pageId()}, {}, true, &flash);
+        QCOMPARE(flash.pages.size(), pages.size());
+        QCOMPARE(ram.pages.size(), pages.size());
+        QSet<QString> measured;
+        for (int i = 0; i < pages.size(); ++i) {
+            const auto widgets = pages[i].toObject()["widgets"].toArray();
+            QCOMPARE(flash.pages[i].widgets.size(), widgets.size());
+            QCOMPARE(ram.pages[i].widgets.size(), widgets.size());
+            for (int j = 0; j < widgets.size(); ++j) {
+                const auto kind = widgets[j].toObject()["type"].toString();
+                QVERIFY2(flash.pages[i].widgets[j].bytes > 0, qPrintable(kind));
+                QVERIFY2(ram.pages[i].widgets[j].bytes > 0, qPrintable(kind));
+                measured.insert(kind);
+            }
+        }
+        const QSet<QString> basic{"label", "button", "box"};
+        const QSet<QString> indexed{"dropdown", "roller", "list", "tabview", "tileview"};
+        const auto multiline = indexed | QSet<QString>{"table", "chart", "textarea", "spangroup"};
+        QStyleOptionViewItem style;
+        style.rect = QRect(0, 0, 175, 34);
+        style.palette = library->palette();
+        for (const auto &type : widgetTypes()) {
+            QCOMPARE(widgetType(type.name), &type);
+            QCOMPARE(type.basic, basic.contains(type.name));
+            QCOMPARE(type.indexed, indexed.contains(type.name));
+            QCOMPARE(type.multiline, multiline.contains(type.name));
+            QCOMPARE(newControl(type.name, "test")["type"].toString(), type.name);
+            QVERIFY2(measured.contains(type.name), qPrintable(type.name));
+            const auto matches = library->model()->match(library->model()->index(0, 0), Qt::UserRole,
+                                                         type.name, 2, Qt::MatchExactly);
+            QCOMPARE(matches.size(), 1);
+            // The palette paints its own icons. Inspect only the icon area,
+            // excluding the text, margins and rounded edges of the item.
+            QImage cell(style.rect.size(), QImage::Format_ARGB32_Premultiplied);
+            cell.fill(Qt::transparent);
+            QPainter painter(&cell);
+            library->itemDelegate()->paint(&painter, style, matches.first());
+            painter.end();
+            bool hasInk = false;
+            for (int y = 9; y < 25; ++y)
+                for (int x = 8; x < 24; ++x)
+                    hasInk |= cell.pixel(x, y) != cell.pixel(5, y);
+            QVERIFY2(hasInk, qPrintable(type.name));
+        }
+    }
+
 private slots:
     void initTestCase() {
         QVERIFY(home.isValid());
@@ -1503,6 +1563,7 @@ private slots:
         auto query = window.findChild<QLineEdit *>("catalogSearch");
         QVERIFY(query);
         tabs->setCurrentIndex(1);
+        checkGalleryCoverage(doc, library);
         for (auto page : project["pages"].toArray()) {
             auto id = page.toObject()["id"].toString();
             QVERIFY(doc.switchPage(id));
