@@ -632,6 +632,7 @@ void Window::refreshPageInspector() {
     depth->setValue(doc.project()["keepParents"].toInt());
     // What is shown: an export target can have image settings of its own.
     const auto &project = doc.shownProject();
+    const auto settings = readSettings(project);
     // An older project can have a layout that is no longer offered.
     auto formats = firmware::imageFormats(doc.version());
     const auto format = firmware::imageFormat(project);
@@ -649,11 +650,11 @@ void Window::refreshPageInspector() {
     }
     choose(imageFormat, format.id);
     imageFormat->setEnabled(formats.size() > 1);
-    choose(imageAccess, project["imageAccess"].toString("direct"));
-    choose(imageSwap, project["imageSwap"].toString("staged"));
+    choose(imageAccess, settings.imageAccess);
+    choose(imageSwap, settings.imageSwap);
     // Pixels that the display reads straight from Flash are never replaced.
     imageSwap->setEnabled(imageAccess->currentData() != "direct");
-    choose(fontBpp, QString::number(firmware::glyphBits(project)));
-    diagnostics->setChecked(project["diagnostics"].toBool());
+    choose(fontBpp, QString::number(settings.fontBpp));
+    diagnostics->setChecked(settings.diagnostics);
 }
 } // namespace studio

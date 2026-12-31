@@ -318,7 +318,7 @@ void Window::editDataPoints() {
         "串口、蓝牙、HTTP 等链路上代表这个数据点的数值，1 至 65535，工程内不能重复，留空表示没有。"
         "对端按编号收发，所以分配后不要改动，也不要把删掉的编号给别的数据点用");
     auto rowsHint = QStringLiteral("按需列表的最大值为总行数上限，长度为每行 UTF-8 字节数。实时数据填总行数。");
-    if (doc.project()["lvgl"] == "8.4.0")
+    if (studio::lvglMajor(doc.project()["lvgl"].toString()) == studio::LvglMajor::V8)
         rowsHint += QString(" LVGL 8.4 上限为 32767 ÷ 行距，16 像素字体最多 %1 行。").arg(rowLimit(16, true));
     auto *rowsNote = new QLabel(rowsHint);
     rowsNote->setWordWrap(true);
@@ -534,11 +534,14 @@ void Window::editTargets() {
     intro->setWordWrap(true);
     intro->setProperty("muted", true);
     layout->addWidget(intro);
-    enum { Name, Width, Height, Layout, Lvgl, Format, Access, Depth, Swap, Glyphs, Columns };
-    auto table = new QTableWidget(0, Columns);
+    enum { Name, Width, Height, Layout, Lvgl, Format, Access, Depth, Swap, Glyphs };
+    QStringList headers;
+    for (const auto &field : targetFields())
+        if (field.values.isEmpty() || !field.labels.isEmpty())
+            headers.append(field.title);
+    auto table = new QTableWidget(0, int(headers.size()));
     table->setObjectName("targetTable");
-    table->setHorizontalHeaderLabels({"名称", "宽度", "高度", "布局", "LVGL", "图片格式", "图片读取",
-                                      "屏幕色深", "RGB565 字节交换", "字库灰度"});
+    table->setHorizontalHeaderLabels(headers);
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -553,8 +556,7 @@ void Window::editTargets() {
     table->horizontalHeaderItem(Glyphs)->setToolTip(
         "字形每个像素占多少位。4 位的字库约为 8 位的一半，文字边缘的过渡略粗");
     layout->addWidget(table, 1);
-    const QString follow = "跟随工程";
-    auto append = [table, follow](const QJsonObject &row) {
+    auto append = [table](const QJsonObject &row) {
         const int at = table->rowCount();
         table->insertRow(at);
         auto name = new QTableWidgetItem(row["name"].toString());
@@ -566,27 +568,16 @@ void Window::editTargets() {
                            new QTableWidgetItem(row[cell.second].isDouble()
                                                     ? QString::number(row[cell.second].toInt())
                                                     : QString()));
-        auto combo = [&](int column, const char *key, std::initializer_list<QPair<QString, QString>> list) {
-            auto box = choices(list);
-            const auto value = row[key];
-            choose(box, value.isBool()     ? QString(value.toBool() ? "true" : "")
-                        : value.isDouble() ? QString::number(value.toInt())
-                                           : value.toString());
+        for (int column = Layout; column < table->columnCount(); ++column) {
+            const auto &field = targetFields().at(column);
+            auto *box = new QComboBox;
+            const int extra = int(field.labels.size() - field.values.size());
+            for (int i = 0; i < field.labels.size(); ++i)
+                box->addItem(field.labels[i], i == 0 ? QString() : field.values[i - extra]);
+            const auto value = row[field.key];
+            choose(box, value.isBool() ? QString(value.toBool() ? "true" : "") : value.toVariant().toString());
             table->setCellWidget(at, column, box);
-        };
-        combo(Layout, "layout", {{"按比例缩放", ""}, {"保持原样", "keep"}});
-        combo(Lvgl, "lvgl", {{follow, ""}, {"8.4.0", "8.4.0"}, {"9.5.0", "9.5.0"}});
-        combo(Format, "imageFormat",
-              {{follow, ""},
-               {"RGB565", "rgb565"},
-               {"RGB565（透明图 ARGB8888）", "rgb565-argb8888"},
-               {"RGB888", "rgb888"},
-               {"ARGB8888", "argb8888"}});
-        combo(Access, "imageAccess",
-              {{follow, ""}, {"直接寻址 Flash", "direct"}, {"读入 RAM", "read"}, {"读入 RAM，后台预读", "readahead"}});
-        combo(Depth, "colorDepth", {{"不核对", ""}, {"8 位", "8"}, {"16 位", "16"}, {"24 位", "24"}, {"32 位", "32"}});
-        combo(Swap, "swap16", {{"否", ""}, {"是", "true"}});
-        combo(Glyphs, "fontBpp", {{follow, ""}, {"8 位", "8"}, {"4 位", "4"}});
+        }
     };
     for (const auto item : doc.project()["targets"].toArray())
         append(item.toObject());
@@ -646,26 +637,18 @@ void Window::editTargets() {
             auto chosen = [&](int column) {
                 return qobject_cast<QComboBox *>(table->cellWidget(row, column))->currentData().toString();
             };
-            for (const auto &cell : {qMakePair(int(Layout), "layout"), qMakePair(int(Lvgl), "lvgl"),
-                                     qMakePair(int(Format), "imageFormat"),
-                                     qMakePair(int(Access), "imageAccess")}) {
-                if (chosen(cell.first).isEmpty())
-                    target.remove(cell.second);
+            for (int column = Layout; column < table->columnCount(); ++column) {
+                const auto &field = targetFields().at(column);
+                const auto value = chosen(column);
+                if (value.isEmpty())
+                    target.remove(field.key);
+                else if (field.numeric)
+                    target[field.key] = value.toInt();
+                else if (field.key == "swap16")
+                    target[field.key] = true;
                 else
-                    target[cell.second] = chosen(cell.first);
+                    target[field.key] = value;
             }
-            if (chosen(Depth).isEmpty())
-                target.remove("colorDepth");
-            else
-                target["colorDepth"] = chosen(Depth).toInt();
-            if (chosen(Swap).isEmpty())
-                target.remove("swap16");
-            else
-                target["swap16"] = true;
-            if (chosen(Glyphs).isEmpty())
-                target.remove("fontBpp");
-            else
-                target["fontBpp"] = chosen(Glyphs).toInt();
             rows.append(target);
         }
         auto next = doc.project();

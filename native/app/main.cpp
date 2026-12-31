@@ -1,3 +1,4 @@
+#include "scene.h"
 #include "window.h"
 #include "commands.h"
 #include "logging.h"
@@ -152,7 +153,7 @@ int main(int argc, char **argv) {
                 app.exit(5);
                 return;
             }
-            if (window.preview.version() == "9.5.0")
+            if (studio::lvglMajor(window.preview.version()) == studio::LvglMajor::V9)
                 QTimer::singleShot(0, &window, [&] { window.doc.changeProject({{"lvgl", "8.4.0"}}); });
             else
                 app.exit(0);
