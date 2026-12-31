@@ -262,7 +262,8 @@ static inline lv_obj_t *studio_show_image(lv_obj_t *parent, int x, int y, int w,
     }
 #if LVGL_VERSION_MAJOR == 8
     lv_img_set_src(obj, img);
-    lv_obj_set_style_img_opa(obj, (lv_opa_t)opacity, 0);
+    if (opacity != LV_OPA_COVER)
+        lv_obj_set_style_img_opa(obj, (lv_opa_t)opacity, 0);
     /* 8.4's mosaic loop compares the start coordinate against the inclusive
        end with '<'. Extend its limit by one only on degenerate axes so it
        draws exactly one tile, without changing the frame or source pixels. */
@@ -272,7 +273,8 @@ static inline lv_obj_t *studio_show_image(lv_obj_t *parent, int x, int y, int w,
         lv_obj_set_style_pad_bottom(obj, -1, 0);
 #else
     lv_image_set_src(obj, img);
-    lv_obj_set_style_image_opa(obj, (lv_opa_t)opacity, 0);
+    if (opacity != LV_OPA_COVER)
+        lv_obj_set_style_image_opa(obj, (lv_opa_t)opacity, 0);
 #endif
     lv_obj_set_pos(obj, x, y);
     lv_obj_set_size(obj, w, h);

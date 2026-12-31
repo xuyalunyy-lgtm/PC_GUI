@@ -30,15 +30,20 @@ static lv_obj_t *create_basic(lv_obj_t *root, const widget_t *w)
     lv_obj_clear_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_set_pos(obj, w->x, w->y);
     lv_obj_set_size(obj, w->width, w->height);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(w->bg), 0);
-    lv_obj_set_style_bg_opa(obj, w->opacity, 0);
-    lv_obj_set_style_radius(obj, w->radius, 0);
+    /* With styles removed, LVGL already supplies a transparent square background. */
+    if (w->opacity) {
+        lv_obj_set_style_bg_color(obj, lv_color_hex(w->bg), 0);
+        lv_obj_set_style_bg_opa(obj, w->opacity, 0);
+    }
+    if (w->radius) lv_obj_set_style_radius(obj, w->radius, 0);
 #ifdef STUDIO_HAS_BUTTON
     if (w->flags & BUTTON) {
-        lv_color_t pressed = lv_color_make((uint8_t)(((w->bg >> 16) & 255) * 3 / 4),
-                                           (uint8_t)(((w->bg >> 8) & 255) * 3 / 4),
-                                           (uint8_t)((w->bg & 255) * 3 / 4));
-        lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
+        if (w->opacity) {
+            lv_color_t pressed = lv_color_make((uint8_t)(((w->bg >> 16) & 255) * 3 / 4),
+                                               (uint8_t)(((w->bg >> 8) & 255) * 3 / 4),
+                                               (uint8_t)((w->bg & 255) * 3 / 4));
+            lv_obj_set_style_bg_color(obj, pressed, LV_STATE_PRESSED);
+        }
         /* LVGL carries user data as void *. studio_clicked reads it back as
            const widget_t * and never writes through it. */
         if (w->action != NO_ACTION || w->event)
@@ -57,9 +62,9 @@ static lv_obj_t *create_basic(lv_obj_t *root, const widget_t *w)
         lv_obj_set_style_text_color(label, lv_color_hex(w->fg), 0);
         lv_obj_set_style_text_align(label, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(label, LV_LABEL_LONG_CLIP);
-        lv_obj_set_size(label, w->width, LV_SIZE_CONTENT);
+        lv_obj_set_width(label, w->width);
         lv_label_set_text_static(label, text);
-        lv_obj_center(label);
+        lv_obj_set_align(label, LV_ALIGN_CENTER);
     }
 #endif
     return obj;

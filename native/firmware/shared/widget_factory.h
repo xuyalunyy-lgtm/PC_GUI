@@ -111,6 +111,11 @@ static inline lv_obj_t *studio_make_line(lv_obj_t *parent, int w, int h) {
 }
 #endif
 
+static inline void studio_fill_part(lv_obj_t *obj, lv_color_t color, lv_opa_t opacity, uint32_t part) {
+    lv_obj_set_style_bg_color(obj, color, part);
+    lv_obj_set_style_bg_opa(obj, opacity, part);
+}
+
 static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x, int y, int w, int h,
                                               uint32_t bg, uint32_t fg, int radius, int opacity,
                                               const lv_font_t *font, const char *text, int value, int minimum,
@@ -200,26 +205,30 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
     lv_obj_remove_style_all(obj);
     lv_obj_set_pos(obj, x, y);
     lv_obj_set_size(obj, w, h);
-    lv_obj_set_style_bg_color(obj, lv_color_hex(bg), 0);
-    lv_obj_set_style_bg_opa(obj, (lv_opa_t)opacity, 0);
-    lv_obj_set_style_radius(obj, radius, 0);
-    lv_obj_set_style_text_color(obj, lv_color_hex(fg), 0);
-    lv_obj_set_style_text_font(obj, font ? font : LV_FONT_DEFAULT, 0);
+    if (opacity)
+        studio_fill_part(obj, lv_color_hex(bg), (lv_opa_t)opacity, 0);
+    if (radius)
+        lv_obj_set_style_radius(obj, radius, 0);
+    const lv_color_t ink = lv_color_hex(fg);
+    if (kind == STUDIO_WIDGET_CHECKBOX || kind == STUDIO_WIDGET_SPINBOX || kind == STUDIO_WIDGET_TEXTAREA ||
+        kind == STUDIO_WIDGET_DROPDOWN || kind == STUDIO_WIDGET_ROLLER) {
+        lv_obj_set_style_text_color(obj, ink, 0);
+        lv_obj_set_style_text_font(obj, font ? font : LV_FONT_DEFAULT, 0);
+    }
     switch (kind) {
 #if STUDIO_USE_ALL || STUDIO_USE_BAR || STUDIO_USE_SLIDER
     case STUDIO_WIDGET_SLIDER:
     case STUDIO_WIDGET_BAR:
 #if STUDIO_USE_ALL || STUDIO_USE_SLIDER
         if (kind == STUDIO_WIDGET_SLIDER) {
-            lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_KNOB);
-            lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_KNOB);
+            studio_fill_part(obj, ink, LV_OPA_COVER, LV_PART_KNOB);
             lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_KNOB);
             lv_obj_set_style_pad_all(obj, 2, LV_PART_KNOB);
         }
 #endif
-        lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_INDICATOR);
-        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_INDICATOR);
-        lv_obj_set_style_radius(obj, radius, LV_PART_INDICATOR);
+        studio_fill_part(obj, ink, LV_OPA_COVER, LV_PART_INDICATOR);
+        if (radius)
+            lv_obj_set_style_radius(obj, radius, LV_PART_INDICATOR);
         lv_bar_set_range(obj, minimum, maximum);
         lv_bar_set_value(obj, bounded, LV_ANIM_OFF);
         break;
@@ -228,10 +237,8 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
     case STUDIO_WIDGET_SWITCH:
         lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_bg_color(obj, lv_color_hex(0xffffff), LV_PART_KNOB);
-        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_KNOB);
+        studio_fill_part(obj, ink, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        studio_fill_part(obj, lv_color_hex(0xffffff), LV_OPA_COVER, LV_PART_KNOB);
         lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_KNOB);
         lv_obj_set_style_pad_all(obj, h > 6 ? -2 : 0, LV_PART_KNOB);
         if (value)
@@ -242,10 +249,9 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
     case STUDIO_WIDGET_CHECKBOX:
         lv_obj_set_style_pad_column(obj, 6, 0);
         lv_obj_set_style_border_width(obj, 2, LV_PART_INDICATOR);
-        lv_obj_set_style_border_color(obj, lv_color_hex(fg), LV_PART_INDICATOR);
+        lv_obj_set_style_border_color(obj, ink, LV_PART_INDICATOR);
         lv_obj_set_style_radius(obj, 3, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
+        studio_fill_part(obj, ink, LV_OPA_COVER, LV_PART_INDICATOR | LV_STATE_CHECKED);
         lv_checkbox_set_text(obj, text);
         if (value)
             lv_obj_add_state(obj, LV_STATE_CHECKED);
@@ -261,7 +267,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
         lv_obj_set_style_arc_width(obj, stroke, LV_PART_INDICATOR);
         lv_obj_set_style_arc_color(obj, lv_color_hex(bg), 0);
         lv_obj_set_style_arc_opa(obj, (lv_opa_t)opacity, 0);
-        lv_obj_set_style_arc_color(obj, lv_color_hex(fg), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(obj, ink, LV_PART_INDICATOR);
         lv_obj_set_style_arc_rounded(obj, true, LV_PART_INDICATOR);
 #if STUDIO_USE_ALL || STUDIO_USE_ARC
         if (kind == STUDIO_WIDGET_ARC) {
@@ -275,7 +281,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
 #if STUDIO_USE_ALL || STUDIO_USE_LED
     case STUDIO_WIDGET_LED:
         lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, 0);
-        lv_led_set_color(obj, lv_color_hex(fg));
+        lv_led_set_color(obj, ink);
         lv_led_set_brightness(obj, (uint8_t)(LV_LED_BRIGHT_MIN + (int32_t)(bounded - minimum) *
                                                                      (LV_LED_BRIGHT_MAX - LV_LED_BRIGHT_MIN) /
                                                                      (maximum - minimum)));
@@ -294,15 +300,14 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
         lv_spinbox_set_range(obj, minimum, maximum);
         lv_spinbox_set_value(obj, bounded);
         lv_obj_set_style_pad_all(obj, 3, 0);
-        lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_CURSOR);
-        lv_obj_set_style_bg_opa(obj, LV_OPA_30, LV_PART_CURSOR);
+        studio_fill_part(obj, ink, LV_OPA_30, LV_PART_CURSOR);
         break;
     }
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_TEXTAREA
     case STUDIO_WIDGET_TEXTAREA:
         lv_obj_set_style_pad_all(obj, 3, 0);
-        lv_obj_set_style_border_color(obj, lv_color_hex(fg), LV_PART_CURSOR);
+        lv_obj_set_style_border_color(obj, ink, LV_PART_CURSOR);
         lv_obj_set_style_border_width(obj, 1, LV_PART_CURSOR | LV_STATE_FOCUSED);
         lv_obj_set_style_border_side(obj, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR);
         lv_textarea_set_text(obj, text);
@@ -323,20 +328,17 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
             lv_obj_set_style_pad_hor(obj, 5, 0);
             lv_obj_set_style_text_font(obj, LV_FONT_DEFAULT, LV_PART_INDICATOR);
             lv_obj_t *popup = lv_dropdown_get_list(obj);
-            lv_obj_set_style_bg_color(popup, lv_color_hex(bg), 0);
-            lv_obj_set_style_bg_opa(popup, LV_OPA_COVER, 0);
-            lv_obj_set_style_text_color(popup, lv_color_hex(fg), 0);
+            studio_fill_part(popup, lv_color_hex(bg), LV_OPA_COVER, 0);
+            lv_obj_set_style_text_color(popup, ink, 0);
             lv_obj_set_style_text_font(popup, font ? font : LV_FONT_DEFAULT, 0);
             lv_obj_set_style_text_line_space(popup, 6, 0);
-            lv_obj_set_style_bg_color(popup, lv_color_hex(fg), LV_PART_SELECTED);
-            lv_obj_set_style_bg_opa(popup, LV_OPA_20, LV_PART_SELECTED);
+            studio_fill_part(popup, ink, LV_OPA_20, LV_PART_SELECTED);
         }
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_ROLLER
         if (kind == STUDIO_WIDGET_ROLLER) {
             lv_obj_set_style_text_line_space(obj, 4, 0);
-            lv_obj_set_style_bg_color(obj, lv_color_hex(fg), LV_PART_SELECTED);
-            lv_obj_set_style_bg_opa(obj, LV_OPA_20, LV_PART_SELECTED);
+            studio_fill_part(obj, ink, LV_OPA_20, LV_PART_SELECTED);
             lv_roller_set_options(obj, *text ? text : " ", LV_ROLLER_MODE_NORMAL);
             lv_roller_set_selected(obj, (studio_index_t)index, LV_ANIM_OFF);
         }
@@ -347,7 +349,7 @@ static inline lv_obj_t *studio_create_control(lv_obj_t *parent, int kind, int x,
 #if STUDIO_USE_ALL || STUDIO_USE_LINE
     case STUDIO_WIDGET_LINE:
         lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_line_color(obj, lv_color_hex(fg), 0);
+        lv_obj_set_style_line_color(obj, ink, 0);
         lv_obj_set_style_line_width(obj, w < 2 || h < 2 ? 1 : 2, 0);
         break;
 #endif
