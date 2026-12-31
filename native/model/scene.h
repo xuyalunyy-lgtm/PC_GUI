@@ -6,6 +6,35 @@
 #include <QStringList>
 
 namespace studio {
+enum class LvglMajor { Invalid, V8, V9 };
+enum class Contract { Document, Export };
+struct ProjectSettings {
+    LvglMajor lvgl;
+    QString version;
+    int width, height, keepParents;
+    QString imageFormat, imageAccess, imageSwap;
+    int fontBpp;
+    bool diagnostics, dictionary;
+    int colorDepth;
+    bool swap16;
+    QString target;
+    bool readsImages() const { return imageAccess == "read" || imageAccess == "readahead"; }
+};
+enum class Destination { Project, Target, Layout };
+struct TargetField {
+    QString key, title;
+    Destination destination;
+    QStringList values = {}, labels = {};
+    bool numeric = false;
+};
+const QList<TargetField> &targetFields();
+LvglMajor lvglMajor(const QString &version);
+ProjectSettings readSettings(const QJsonObject &project);
+QString settingsError(const QJsonObject &project, Contract contract);
+QString displayError(const ProjectSettings &settings, bool hasImages);
+bool validColor(const QString &value);
+bool validAction(const QString &type, const QString &action);
+
 struct WidgetType {
     QString name;
     bool basic, range, value, content, event, multiline, indexed;
@@ -83,6 +112,8 @@ private:
     Images images;
     friend QJsonObject resolveProject(const QJsonObject &, QString *, SceneImageCache *);
 };
+
+QString validateAndResolve(const QJsonObject &project, QJsonObject *expanded, SceneImageCache *cache = nullptr);
 
 // A resolved page only contains display primitives. Its order and coordinates
 // are shared between selection, simulation and the firmware emitter.

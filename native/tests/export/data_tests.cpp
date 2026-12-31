@@ -589,6 +589,31 @@ int main(int argc, char **argv) {
     const QString font = STUDIO_TEST_FONT;
     for (const QString &version : {QString("8.4.0"), QString("9.5.0")}) {
         const auto dir = QDir(app.arguments()[1]).filePath(version);
+        {
+            auto draft = project(version);
+            draft.remove("keepParents");
+            draft["format"] = 2;
+            draft["imageStorage"] = "unsupported";
+            draft["imageAccess"] = "unknown";
+            draft["imageFormat"] = "bad";
+            draft["fontBpp"] = 6;
+            draft["diagnostics"] = 1;
+            auto refused = [&](const char *key, const QString &reason) {
+                QString message;
+                check(!studio::exportFirmware(draft, dir, &message, font) && message == reason,
+                      QString("Unexpected error at %1: %2").arg(key, message));
+                draft.remove(key);
+            };
+            refused("format", "仅支持格式 1 和 LVGL 8.4.0 或 9.5.0。");
+            draft["format"] = 1;
+            refused("imageStorage", "图片存储格式 imageStorage 应为 native 或 rgb565。");
+            refused("imageFormat", "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。");
+            refused("imageAccess", "图片读取方式 imageAccess 应为 direct、read 或 readahead。");
+            refused("fontBpp", "字库灰度 fontBpp 应为 4 或 8。");
+            refused("diagnostics", "诊断信息 diagnostics 应为 true 或 false。");
+            draft["initialPage"] = "missing";
+            refused("initialPage", "起始页面不存在。");
+        }
         auto demand = QJsonDocument::fromJson(R"({
           "format":1,"width":320,"height":240,"initialPage":"home","keepParents":1,
           "dictionary":true,"diagnostics":true,

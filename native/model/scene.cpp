@@ -207,42 +207,137 @@ QString dataError(const QJsonObject &project) {
     return {};
 }
 
+// Column order is also the order in the target editor. The first
+// choice represents an omitted override, never a value copied from the parent.
+const QList<TargetField> &targetFields() {
+    using D = Destination;
+    static const QList<TargetField> fields{
+        {"name", "名称", D::Target}, {"width", "宽度", D::Project}, {"height", "高度", D::Project},
+        {"layout", "布局", D::Layout, {"scale", "keep"}, {"按比例缩放", "保持原样"}},
+        {"lvgl", "LVGL", D::Project, {"8.4.0", "9.5.0"}, {"跟随工程", "8.4.0", "9.5.0"}},
+        {"imageFormat", "图片格式", D::Project, {"rgb565", "rgb565-argb8888", "rgb888", "argb8888"},
+         {"跟随工程", "RGB565", "RGB565（透明图 ARGB8888）", "RGB888", "ARGB8888"}},
+        {"imageAccess", "图片读取", D::Project, {"direct", "read", "readahead"},
+         {"跟随工程", "直接寻址 Flash", "读入 RAM", "读入 RAM，后台预读"}},
+        {"colorDepth", "屏幕色深", D::Target, {"8", "16", "24", "32"},
+         {"不核对", "8 位", "16 位", "24 位", "32 位"}, true},
+        {"swap16", "RGB565 字节交换", D::Target, {"false", "true"}, {"否", "是"}},
+        {"fontBpp", "字库灰度", D::Project, {"8", "4"}, {"跟随工程", "8 位", "4 位"}, true},
+        {"imageSwap", "换帧方式", D::Project, {"staged", "inplace"}}};
+    return fields;
+}
+
+static const TargetField *fieldFor(const QString &key) {
+    for (const auto &field : targetFields())
+        if (field.key == key)
+            return &field;
+    return nullptr;
+}
+
+LvglMajor lvglMajor(const QString &version) {
+    const auto &versions = fieldFor("lvgl")->values;
+    return version == versions.first() ? LvglMajor::V8
+         : version == versions.last()  ? LvglMajor::V9 : LvglMajor::Invalid;
+}
+
+ProjectSettings readSettings(const QJsonObject &project) {
+    const auto version = project["lvgl"].toString();
+    const auto target = project["target"].toObject();
+    return {lvglMajor(version), version, project["width"].toInt(), project["height"].toInt(),
+            project["keepParents"].toInt(1), project["imageFormat"].toString(),
+            project["imageAccess"].toString("direct"), project["imageSwap"].toString("staged"),
+            project["fontBpp"].toInt() == 4 ? 4 : 8, project["diagnostics"].toBool(),
+            project["dictionary"].toBool(), target["colorDepth"].toInt(), target["swap16"].toBool(),
+            target["name"].toString()};
+}
+
+static bool validOption(const QString &key, const QJsonValue &v) {
+    if (v.isUndefined())
+        return true;
+    const auto *field = fieldFor(key);
+    if (field->numeric)
+        return v.isDouble() && field->values.contains(QString::number(v.toInt()));
+    return field->values.contains(v.toString());
+}
+
+QString settingsError(const QJsonObject &p, Contract contract) {
+    const bool editing = contract == Contract::Document;
+    const auto s = readSettings(p);
+    if (p["format"] != 1 || s.lvgl == LvglMajor::Invalid)
+        return editing ? "请选择原生版格式 1 的 LVGL 8.4.0 或 9.5.0 工程。" : "仅支持格式 1 和 LVGL 8.4.0 或 9.5.0。";
+    if (editing && (!wholeNumber(p["width"], 1, 2048) || !wholeNumber(p["height"], 1, 2048) ||
+                    !wholeNumber(p["keepParents"], 0, 16)))
+        return "屏幕尺寸或父页保留深度无效。";
+    if (!editing && p.contains("imageStorage") && p["imageStorage"] != "native" && p["imageStorage"] != "rgb565")
+        return "图片存储格式 imageStorage 应为 native 或 rgb565。";
+    // Historical first-error order differs between the two public contracts.
+    const bool badAccess = !validOption("imageAccess", p["imageAccess"]);
+    const bool badFormat = !validOption("imageFormat", p["imageFormat"]);
+    if (badAccess && (editing || !badFormat))
+        return "图片读取方式 imageAccess 应为 direct、read 或 readahead。";
+    if (badFormat)
+        return "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。";
+    if (!validOption("imageSwap", p["imageSwap"]))
+        return "换帧方式 imageSwap 应为 staged 或 inplace。";
+    const bool badDiagnostics = p.contains("diagnostics") && !p["diagnostics"].isBool();
+    const bool badFont = !validOption("fontBpp", p["fontBpp"]);
+    if (badDiagnostics && (editing || !badFont))
+        return "诊断信息 diagnostics 应为 true 或 false。";
+    if (badFont)
+        return "字库灰度 fontBpp 应为 4 或 8。";
+    if (!editing && (s.width < 1 || s.height < 1 || s.width > 32767 || s.height > 32767 ||
+                     s.keepParents < 0 || s.keepParents > 65534 || p["pages"].toArray().isEmpty() ||
+                     p["pages"].toArray().size() >= 65535))
+        return "画布尺寸、父页保留层数或页数无效。";
+    return {};
+}
+
+QString displayError(const ProjectSettings &s, bool hasImages) {
+    if (s.lvgl == LvglMajor::V8 && s.colorDepth == 24)
+        return "LVGL 8 不支持 24 位色深，请修改导出目标的 colorDepth。";
+    if (s.lvgl == LvglMajor::V8 && hasImages && s.colorDepth && s.colorDepth != 16)
+        return "LVGL 8 的图像、动图或视频需要 16 位色深，请将导出目标的 colorDepth 设为 16。";
+    return {};
+}
+
+bool validAction(const QString &type, const QString &action) {
+    return action.isEmpty() || (type == "button" && (action == "push" || action == "back" || action == "confirm"));
+}
+
+bool validColor(const QString &value) {
+    static const QRegularExpression rx("\\A#[0-9a-fA-F]{6}\\z");
+    return rx.match(value).hasMatch();
+}
+
 namespace {
 // One export target, or what targetProject() leaves under "target".
 QString targetError(const QJsonObject &row, const QString &name, const QJsonValue &projectLvgl) {
-    static const QSet<QString> known{"name",       "width",       "height",      "layout",
-                                     "lvgl",       "imageFormat", "imageAccess", "imageSwap",
-                                     "colorDepth", "swap16",      "fontBpp"};
     for (auto it = row.begin(); it != row.end(); ++it)
-        if (!known.contains(it.key()))
+        if (!fieldFor(it.key()))
             return "导出目标 " + name + " 含有不支持的设置 " + it.key().left(40);
     for (const auto key : {"width", "height"})
         if (!row[key].isUndefined() && !wholeNumber(row[key], 1, 2048))
             return "导出目标 " + name + " 的屏幕宽高须为 1 至 2048 的整数";
     const auto lvgl = row["lvgl"].isUndefined() ? projectLvgl : row["lvgl"];
-    if (lvgl != "8.4.0" && lvgl != "9.5.0")
+    if (lvglMajor(lvgl.toString()) == LvglMajor::Invalid)
         return "导出目标 " + name + " 的 lvgl 应为 8.4.0 或 9.5.0";
-    const std::initializer_list<QPair<const char *, QStringList>> choices{
-        {"layout", {"scale", "keep"}},
-        {"imageFormat", {"rgb565", "rgb565-argb8888", "rgb888", "argb8888"}},
-        {"imageAccess", {"direct", "read", "readahead"}},
-        {"imageSwap", {"staged", "inplace"}}};
-    for (const auto &choice : choices) {
-        const auto chosen = row[choice.first];
-        if (!chosen.isUndefined() && (!chosen.isString() || !choice.second.contains(chosen.toString())))
-            return "导出目标 " + name + " 的 " + choice.first + " 应为 " + choice.second.join("、");
+    for (const auto &field : targetFields()) {
+        if (field.values.isEmpty() || field.numeric || field.key == "lvgl" || field.key == "swap16")
+            continue;
+        if (!validOption(field.key, row[field.key]))
+            return "导出目标 " + name + " 的 " + field.key + " 应为 " + field.values.join("、");
     }
     const auto depth = row["colorDepth"];
-    if (!depth.isUndefined() && depth != 8 && depth != 16 && depth != 24 && depth != 32)
+    if (!validOption("colorDepth", depth))
         return "导出目标 " + name + " 的色深 colorDepth 应为 8、16、24 或 32";
     const auto swap = row["swap16"];
     if (!swap.isUndefined() && !swap.isBool())
         return "导出目标 " + name + " 的 swap16 应为 true 或 false";
-    if (swap.toBool() && (lvgl != "8.4.0" || (!depth.isUndefined() && depth != 16)))
+    if (swap.toBool() && (lvglMajor(lvgl.toString()) != LvglMajor::V8 || (!depth.isUndefined() && depth != 16)))
         return "导出目标 " + name +
                " 的字节交换 swap16 只用于 LVGL 8 的 16 位屏。LVGL 9 的字节交换由显示驱动处理，这里不用设置";
     const auto glyphs = row["fontBpp"];
-    if (!glyphs.isUndefined() && glyphs != 4 && glyphs != 8)
+    if (!validOption("fontBpp", glyphs))
         return "导出目标 " + name + " 的字库灰度 fontBpp 应为 4 或 8";
     return {};
 }
@@ -294,10 +389,11 @@ QString targetsError(const QJsonObject &project) {
     const auto single = project["target"];
     if (!single.isUndefined()) {
         const auto row = single.toObject();
-        if (!single.isObject() || row.contains("width") || row.contains("height") || row.contains("lvgl") ||
-            row.contains("layout") || row.contains("imageFormat") || row.contains("imageAccess") ||
-            row.contains("imageSwap") || row.contains("fontBpp"))
+        if (!single.isObject())
             return "导出目标 target 无效";
+        for (const auto &field : targetFields())
+            if (field.destination != Destination::Target && row.contains(field.key))
+                return "导出目标 target 无效";
         const auto issue = targetError(row, row["name"].toString().left(40), project["lvgl"]);
         if (!issue.isEmpty())
             return issue;
@@ -340,10 +436,9 @@ QJsonObject targetProject(const QJsonObject &project, const QString &name) {
         auto next = project;
         next.remove("targets");
         const int fromW = project["width"].toInt(), fromH = project["height"].toInt();
-        for (const auto key :
-             {"width", "height", "lvgl", "imageFormat", "imageAccess", "imageSwap", "fontBpp"})
-            if (!row[key].isUndefined())
-                next[key] = row[key];
+        for (const auto &field : targetFields())
+            if (field.destination == Destination::Project && row.contains(field.key))
+                next[field.key] = row[field.key];
         const int toW = next["width"].toInt(), toH = next["height"].toInt();
         if (row["layout"].toString("scale") == "scale" && fromW > 0 && fromH > 0 &&
             (toW != fromW || toH != fromH)) {
@@ -352,10 +447,10 @@ QJsonObject targetProject(const QJsonObject &project, const QString &name) {
                 if (next.contains(key))
                     next[key] = scaled(next[key], sx, sy);
         }
-        QJsonObject target{{"name", name}};
-        for (const auto key : {"colorDepth", "swap16"})
-            if (!row[key].isUndefined())
-                target[key] = row[key];
+        QJsonObject target;
+        for (const auto &field : targetFields())
+            if (field.destination == Destination::Target && row.contains(field.key))
+                target[field.key] = row[field.key];
         next["target"] = target;
         return next;
     }
@@ -574,9 +669,8 @@ QString stateError(const QJsonObject &w, const QList<DataPoint> &points) {
                     return "颜色状态表每行至少填写一种颜色";
                 if (type == "led" && row.contains("bg"))
                     return "指示灯仅支持前景色";
-                static const QRegularExpression rgb("\\A#[0-9A-Fa-f]{6}\\z");
                 for (auto role : {"fg", "bg"})
-                    if (row.contains(role) && !rgb.match(row[role].toString()).hasMatch())
+                    if (row.contains(role) && !validColor(row[role].toString()))
                         return "状态颜色须为 #RRGGBB";
             }
         }
@@ -1064,6 +1158,94 @@ struct Resolver {
 };
 } // namespace
 
+static bool validId(const QString &id) {
+    static const QRegularExpression rx("^[a-zA-Z_][a-zA-Z_0-9]{0,62}\\z");
+    return rx.match(id).hasMatch();
+}
+
+QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded, SceneImageCache *images) {
+    if (const auto problem = settingsError(doc, Contract::Document); !problem.isEmpty())
+        return problem;
+    const QJsonArray pages = doc["pages"].toArray();
+    if (doc.contains("simulation")) {
+        auto config = doc["simulation"].toObject();
+        auto groups = config["groups"].toArray();
+        if (!wholeNumber(config["interval"], 200, 3600000) || groups.size() < 2 || groups.size() > 64)
+            return "轮播间隔需为 200 至 3600000 毫秒，模拟数据需有 2 至 64 组。";
+        for (auto group : groups) {
+            auto row = group.toObject();
+            if (!wholeNumber(row["temperature"], -200, 1000) ||
+                (row.contains("alarm") && !row["alarm"].isBool()) ||
+                (row.contains("door") && !row["door"].isBool()))
+                return "模拟数据中的温度、告警或门状态无效。";
+        }
+    }
+    QSet<QString> pageIds;
+    for (const auto &p : pages) {
+        auto obj = p.toObject();
+        QString id = obj["id"].toString();
+        if (!validId(id) || pageIds.contains(id) || !obj["widgets"].isArray() || !validColor(obj["bg"].toString()) ||
+            obj["name"].toString().trimmed().isEmpty())
+            return "页面无效或重复：" + id;
+        pageIds.insert(id);
+    }
+    if (!pageIds.contains(doc["initialPage"].toString()))
+        return "找不到起始页。";
+    QString sceneError;
+    const auto compiled = resolveProject(doc, &sceneError, images);
+    if (!sceneError.isEmpty())
+        return sceneError;
+    const auto components = doc["components"].toArray();
+    auto checkWidgets = [&](auto &&self, const QJsonArray &widgets, const QString &path,
+                            bool definition) -> QString {
+        QSet<QString> ids;
+        for (const auto &item : widgets) {
+            const auto w = item.toObject();
+            const QString id = w["id"].toString(), action = w["action"].toString();
+            for (auto part : id.split('/'))
+                if (!validId(part))
+                    return "无效路径 " + id;
+            if (ids.contains(id) ||
+                (!widgetType(w["type"].toString()) && !(definition && isGroup(w["type"].toString()))) ||
+                !wholeNumber(w["x"], -32768, 32767) || !wholeNumber(w["y"], -32768, 32767) ||
+                !wholeNumber(w["w"], 1, 4096) || !wholeNumber(w["h"], 1, 4096) || !wholeNumber(w["fontSize"], 6, 128) ||
+                !wholeNumber(w["opacity"], 0, 255) || !wholeNumber(w["radius"], 0, 2048) || !validColor(w["fg"].toString()) ||
+                !validColor(w["bg"].toString()) || !w["text"].isString() || w["text"].toString().contains(QChar(0)) ||
+                !w["initialHidden"].isBool() || !w["canvasVisible"].isBool() ||
+                !validAction(w["type"].toString(), action) ||
+                (action == "push" && !pageIds.contains(w["target"].toString())))
+                return "控件定义、动作或引用无效：" + path + "/" + id;
+            if (definition && w.contains("widgets")) {
+                auto issue = self(self, w["widgets"].toArray(), path + "/" + id, true);
+                if (!issue.isEmpty())
+                    return issue;
+            }
+            ids.insert(id);
+        }
+        return {};
+    };
+    QSet<QString> names;
+    for (auto c : components) {
+        const auto def = c.toObject();
+        const auto name = def["name"].toString().trimmed();
+        if (!validId(def["id"].toString()) || name.isEmpty() || names.contains(name))
+            return "组件标识或名称无效，名称不能重复";
+        names.insert(name);
+        auto issue = checkWidgets(checkWidgets, def["widgets"].toArray(), name, true);
+        if (!issue.isEmpty())
+            return issue;
+    }
+    for (const auto &p : compiled["pages"].toArray()) {
+        const auto page = p.toObject();
+        auto issue = checkWidgets(checkWidgets, page["widgets"].toArray(), page["id"].toString(), false);
+        if (!issue.isEmpty())
+            return issue;
+    }
+    if (expanded)
+        *expanded = compiled;
+    return {};
+}
+
 QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImageCache *cache) {
     if (error)
         error->clear();
@@ -1084,7 +1266,7 @@ QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImag
     if (!targetIssue.isEmpty())
         return fail(targetIssue);
     resolver.points = dataPoints(project);
-    resolver.narrow = project["lvgl"].toString() == "8.4.0";
+    resolver.narrow = lvglMajor(project["lvgl"].toString()) == LvglMajor::V8;
     qint64 bytes = 0;
     for (auto item : project["videos"].toArray()) {
         const auto video = item.toObject();

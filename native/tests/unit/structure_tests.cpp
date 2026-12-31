@@ -68,6 +68,59 @@ private slots:
         release = version;
     }
 
+    void settingsDefaults() {
+        auto p = project();
+        p.remove("keepParents");
+        const auto s = readSettings(p);
+        QCOMPARE(s.keepParents, 1);
+        QCOMPARE(s.imageAccess, "direct");
+        QCOMPARE(s.imageSwap, "staged");
+        QCOMPARE(s.fontBpp, 8);
+        QVERIFY(settingsError(p, Contract::Export).isEmpty());
+        QVERIFY(!settingsError(p, Contract::Document).isEmpty());
+        QCOMPARE(s.lvgl, release == "8.4.0" ? LvglMajor::V8 : LvglMajor::V9);
+    }
+
+    void settingsContract() {
+        auto p = project();
+        const auto original = p;
+        p["format"] = 2;
+        p["width"] = 0;
+        p["imageFormat"] = "unknown";
+        p["imageAccess"] = "unknown";
+        p["imageSwap"] = false;
+        p["fontBpp"] = 2;
+        p["diagnostics"] = 1;
+        p["initialPage"] = "absent";
+        QCOMPARE(validate(p), "请选择原生版格式 1 的 LVGL 8.4.0 或 9.5.0 工程。");
+        p["format"] = 1;
+        QCOMPARE(validate(p), "屏幕尺寸或父页保留深度无效。");
+        p["width"] = 2048;
+        QCOMPARE(validate(p), "图片读取方式 imageAccess 应为 direct、read 或 readahead。");
+        p.remove("imageAccess");
+        QCOMPARE(validate(p), "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。");
+        p.remove("imageFormat");
+        QCOMPARE(validate(p), "换帧方式 imageSwap 应为 staged 或 inplace。");
+        p.remove("imageSwap");
+        QCOMPARE(validate(p), "诊断信息 diagnostics 应为 true 或 false。");
+        p.remove("diagnostics");
+        QCOMPARE(validate(p), "字库灰度 fontBpp 应为 4 或 8。");
+        p.remove("fontBpp");
+        QCOMPARE(validate(p), "找不到起始页。");
+        for (const auto key : {"width", "height", "keepParents"}) {
+            auto missing = original;
+            missing.remove(key);
+            QCOMPARE(validate(missing), "屏幕尺寸或父页保留深度无效。");
+        }
+        p = original;
+        p["imageStorage"] = "legacy";
+        QCOMPARE(validate(p), QString());
+        p["targets"] = QJsonArray{QJsonObject{{"name","small"}, {"imageAccess","invalid"}, {"colorDepth", 1}}};
+        QCOMPARE(validate(p), "导出目标 small 的 imageAccess 应为 direct、read、readahead");
+        p["target"] = QJsonObject{{"imageSwap", "inplace"}};
+        QCOMPARE(validate(p), "导出目标 target 无效");
+    }
+
     void controlCharacters() {
         Document doc;
         auto label = makeWidget("title", "label", {0, 0, 200, 40}, "第一行\r\n第二行\t标题");
