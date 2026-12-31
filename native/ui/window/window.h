@@ -1,6 +1,10 @@
 #pragma once
 #include "canvas.h"
-#include "verifier.h"
+#include "delivery.h"
+#include "live_panel.h"
+#include "page_inspector.h"
+#include "widget_inspector.h"
+#include "widget_library.h"
 #include <QMainWindow>
 #include <QElapsedTimer>
 #include <QPointer>
@@ -45,39 +49,27 @@ private:
     void configureProject();
     void setupNavigation();
     void setupEditing();
-    void setupLayerDelegate();
-    QListWidget *createCatalog();
-    void setupLibrary(QTabWidget *tabs);
     void setupStructureTools();
-    void updateLibrary();
-    void updateStructureTools();
-    void changeLayout(bool page);
-    void editControl();
-    void editStateMaps();
-    void makeComponent();
-    void editDefinition();
-    bool editingDefinition;
+    void editDefinition(const QString &id);
+
+    const bool editingDefinition;
+    bool updating = false;
+    WidgetLibrary library{this, doc};
+    WidgetInspector inspector{this, doc, updating, editingDefinition};
+    PageInspector pageInspector{doc, updating};
+    LivePanel device{doc, updating};
+
     bool replaceDesign(const QJsonObject &project, int zoom);
     bool openAlbum(bool chooseDirectory);
-    QListWidget *componentList;
-    QPushButton *contentButton, *layoutButton, *publishButton, *resetButton, *detachButton;
-    QLabel *instanceLabel;
-    QString propertyType;
     void configurePage();
     void setupProperties();
-    void setupPageInspector();
-    void refreshPageInspector();
-    void setupAdvanced();
-    void setupData();
-    void loadSamples();
-    void displaySample();
-    void applySample(int row);
+    void setupStatus();
+    void setupViewMenu();
+    void connectDocument();
     void refreshAll();
     void refreshSelection();
     void refreshMode();
     void refreshTitle();
-    void refreshDraft();
-    void filter();
     void simulation();
     void stopSimulation(bool stay);
     void restoreLayout();
@@ -89,56 +81,22 @@ private:
     void finishFiles();
     void showRecovery();
     DraftStore *recovery = nullptr;
-    void exportFiles();
     Q_SLOT void startExport(const QString &directory);
-    QAction *exportAction;
-    QPushButton *cancelClose;
-    bool exporting = false;
-    void expireVerification();
-    Verifier verifier;
+    QAction *verifyAction, *exportAction;
     QPointer<SimulatorWindow> simulator;
-    QAction *verifyAction;
-    QLabel *checkLabel;
-    QString checkResult = "尚未验证";
-    bool stale = false, checked = false;
-    QString draftKey() const;
     Canvas *canvas;
     QScrollArea *viewport;
     QListWidget *pages, *layers, *links;
     void updateLinks();
     QDockWidget *left, *right, *advanced, *live;
     QDockWidget *resources = nullptr;
-    QLabel *stateLabel, *frameLabel, *selectedName, *draftLabel, *confirmation;
+    QLabel *stateLabel, *frameLabel, *activePage;
     QStackedWidget *inspection;
-    QTabBar *propertyTabs;
-    QLabel *noResults, *activePage;
-    QPushButton *advancedButton;
-    QPushButton *stateMaps = nullptr;
     QWidget *layerPanel, *pageTools;
     QAction *projectSettings;
-    QLineEdit *pageName, *pageColor;
-    QSpinBox *pageWidth, *pageHeight;
-    QCheckBox *pageInitial;
     QLineEdit *pageFilter;
     int previousTab = 0;
     void filterPages();
-    QLabel *sessionPage, *sessionValue, *sessionRequest;
-    QLabel *valueCaption, *requestCaption;
-    QPushButton *editSample;
-    QProgressBar *videoProgress;
-    void updateMonitor();
-    QComboBox *signal = nullptr, *action, *draftSignal = nullptr, *draftAction, *draftTarget, *manualAlarm,
-              *manualDoor;
-    QComboBox *imageFormat, *imageAccess, *imageSwap, *imageCompression;
-    QComboBox *fontBpp;
-    QCheckBox *diagnostics;
-    // Data points of the project: the choices of every binding, the values
-    // of the simulated device, and the dialog that defines them.
-    QComboBox *textSource = nullptr, *valueSource = nullptr;
-    QTableWidget *dataValues = nullptr;
-    QJsonValue loadedData = QJsonValue::Null;
-    void refreshDataChoices();
-    void showDataValues();
     void editDataPoints();
     void editTargets();
     // Which export target the canvas, the preview and the measurements show.
@@ -151,34 +109,10 @@ private:
     // them later is read-only there without knowing about the view.
     QList<QWidget *> editors;
     void refreshViewTarget();
-    // Another view ends a verification without a change of the project, and
-    // is not reported as one.
-    void expireForView();
-    bool viewExpired = false;
-    QSpinBox *zoom, *depth, *manualTemp, *interval;
-    QWidget *properties;
-    QLineEdit *search;
-    QFormLayout *fields;
-    QHash<QString, QWidget *> inputs;
-    QHash<QString, QToolButton *> favorites;
-    QHash<QString, QPushButton *> sections;
-    QJsonObject loadedSimulation;
-    QSet<QString> pinned;
+    QSpinBox *zoom;
     QList<QAction *> designActions;
     QAction *runAction, *stopAction, *stayAction, *undoAction, *redoAction;
-    struct Draft {
-        QJsonObject patch;
-        quint64 revision;
-    };
-    QHash<QString, Draft> drafts;
-    QTimer cycle;
-    QTableWidget *samples;
-    QAbstractButton *play;
-    QStringList confirmations;
-    int sampleIndex = -1, remaining = -1;
-    bool updating = false;
     QPoint originScroll;
-    // Drains before the other members are destroyed, even on application quit.
-    QThreadPool exportPool;
+    Delivery delivery{this, doc, editingDefinition};
 };
 } // namespace studio

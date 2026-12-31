@@ -1,4 +1,5 @@
 #include "window.h"
+#include "control_list.h"
 #include "window_controls.h"
 
 #include <QDialogButtonBox>
@@ -106,10 +107,13 @@ void Window::setupNavigation() {
     layers = new QListWidget;
     layers->setObjectName("layers");
     layerLayout->addWidget(layers, 1);
-    setupLayerDelegate();
+    setupLayerDelegate(layers, doc);
     splitter->setSizes({260, 245});
     tabs->addTab(project, editingDefinition ? "图层" : "页面");
-    setupLibrary(tabs);
+    connect(&library, &WidgetLibrary::status, this, &Window::status);
+    connect(&library, &WidgetLibrary::inserted, this, [this] { canvas->setFocus(); });
+    connect(&library, &WidgetLibrary::editDefinition, this, &Window::editDefinition);
+    library.setup(tabs, editors, editingDefinition);
     connect(pages, &QListWidget::currentRowChanged, this, [this](int row) {
         if (!updating && row >= 0 && doc.mode() != Document::Running)
             doc.switchPage(pages->item(row)->data(Qt::UserRole).toString());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "appearance.h"
+#include "scene.h"
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDockWidget>
@@ -12,6 +13,10 @@
 #include <QSpinBox>
 
 namespace studio::controls {
+inline QString dataPointTitle(const DataPoint &point) {
+    return point.name.isEmpty() ? point.id : point.name + "（" + point.id + "）";
+}
+
 inline QDockWidget *dock(QMainWindow *w, const char *id, const QString &title, Qt::DockWidgetArea area,
                          QWidget *content) {
     auto *d = new QDockWidget(title, w);

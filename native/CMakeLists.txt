@@ -51,9 +51,12 @@ endif()
 # verification/compiler library so logic tests never pull in Qt Widgets.
 studio_module(studio_ui ui
   ui/appearance.cpp ui/resource_panel.cpp ui/canvas.cpp toolchain/simulator.cpp
-  ui/window/window.cpp ui/window/window_library.cpp ui/window/window_edit.cpp
-  ui/window/window_files.cpp ui/window/window_inspector.cpp ui/window/window_navigation.cpp
-  ui/window/window_toolbar.cpp ui/window/window_data.cpp)
+  ui/window/window.cpp ui/window/window_components.cpp ui/window/window_edit.cpp
+  ui/window/window_files.cpp ui/window/widget_inspector.cpp ui/window/window_navigation.cpp
+  ui/window/window_toolbar.cpp ui/window/window_data.cpp
+  ui/window/data_table.cpp ui/window/target_table.cpp ui/window/control_dialogs.cpp
+  ui/window/widget_library.cpp ui/window/control_list.cpp ui/window/page_inspector.cpp
+  ui/window/binding_inspector.cpp ui/window/live_panel.cpp ui/window/delivery.cpp)
 target_include_directories(studio_ui PUBLIC ui/window)
 target_link_libraries(studio_ui PUBLIC Qt6::Widgets studio_toolchain studio_resources studio_logging)
 qt_add_resources(studio_ui "studio_icons" PREFIX "/" BASE "ui" FILES ui/check.xpm ui/up.xpm ui/down.xpm)

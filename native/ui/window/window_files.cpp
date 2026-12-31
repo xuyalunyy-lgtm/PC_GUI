@@ -1,4 +1,7 @@
 #include "window.h"
+#include "media.h"
+#include "project_store.h"
+#include <QProgressDialog>
 #include "appearance.h"
 #include "draft_store.h"
 #include "logging.h"
@@ -89,10 +92,6 @@ void Window::setupHelp() {
         ->setObjectName("openLogFolder");
     connect(&preview, &Preview::fault, this,
             [](const QString &message) { qWarning().noquote() << "预览失败" << message; });
-    connect(&verifier, &Verifier::completed, this, [](bool ok, const QString &message) {
-        if (!ok)
-            qWarning().noquote() << "验证失败" << message;
-    });
 }
 
 void Window::finishFiles() {
@@ -160,9 +159,9 @@ void Window::showRecovery() {
             QMessageBox::warning(&dialog, "无法恢复草稿", error);
             return;
         }
-        drafts.clear();
+        inspector.clearDrafts();
         pageFilter->clear();
-        loadSamples();
+        device.loadSamples();
         refreshSelection();
         refreshTitle();
         status("已恢复未保存的副本，请另存为工程。");
@@ -207,17 +206,18 @@ bool Window::openPath(const QString &file) {
         return false;
     }
     remember(file);
-    drafts.clear();
+    inspector.clearDrafts();
     pageFilter->clear();
-    loadSamples();
+    device.loadSamples();
     refreshSelection();
     refreshTitle();
     return true;
 }
 bool Window::canReplace() {
-    if (!drafts.isEmpty() && QMessageBox::question(this, "未应用的配置", "仍有绑定或事件草稿。放弃这些草稿？",
-                                                   QMessageBox::Yes | QMessageBox::Cancel,
-                                                   QMessageBox::Cancel) != QMessageBox::Yes)
+    if (inspector.hasDrafts() &&
+        QMessageBox::question(this, "未应用的配置", "仍有绑定或事件草稿。放弃这些草稿？",
+                              QMessageBox::Yes | QMessageBox::Cancel,
+                              QMessageBox::Cancel) != QMessageBox::Yes)
         return false;
     if (!doc.dirty())
         return true;
@@ -255,7 +255,87 @@ bool Window::save(bool as) {
     }
     remember(path);
     refreshTitle();
-    status(drafts.isEmpty() ? "设计稿已保存" : "设计稿已保存，尚未应用的配置草稿除外。");
+    status(!inspector.hasDrafts() ? "设计稿已保存" : "设计稿已保存，尚未应用的配置草稿除外。");
+    return true;
+}
+
+bool Window::replaceDesign(const QJsonObject &project, int scale) {
+    if (!canReplace())
+        return false;
+    QString error;
+    if (!doc.load(project, &error)) {
+        QMessageBox::warning(this, "无法载入示例", error);
+        return false;
+    }
+    inspector.clearDrafts();
+    pageFilter->clear();
+    doc.setZoom(scale);
+    if (!doc.widgetById("warning").isEmpty())
+        doc.select("warning");
+    device.loadSamples();
+    refreshSelection();
+    refreshTitle();
+    return true;
+}
+bool Window::runAlbum() {
+    if (!openAlbum(false))
+        return false;
+    simulation();
+    return true;
+}
+bool Window::openAlbum(bool chooseDirectory) {
+    const auto base = QCoreApplication::applicationDirPath() + "/examples/album";
+    const auto path = QFileInfo::exists(base + ".lvgs") ? base + ".lvgs" : base + ".json";
+    auto showAlbum = [this](const QJsonObject &project) {
+        return replaceDesign(albumForAppearance(project, darkAppearance()),
+                             qMin(200, 64000 / qMax(1, project["width"].toInt())));
+    };
+    if (!chooseDirectory && QFileInfo::exists(path)) {
+        QJsonObject sample;
+        QString error;
+        if (!readProjectFile(path, sample, &error)) {
+            QMessageBox::warning(this, "无法打开影集", error);
+            return false;
+        }
+        // Load a copy without a filename. Saving edits must never overwrite the sample.
+        return showAlbum(sample);
+    }
+    auto folder =
+        QFileDialog::getExistingDirectory(this, "选择素材目录（作品名-素材名，支持图片、GIF 和 MP4）");
+    if (folder.isEmpty())
+        return false;
+    QProgressDialog progress("读取图片、动图和视频…", "取消", 0, 1, this);
+    progress.setWindowTitle("创建四级影集");
+    progress.setWindowModality(Qt::WindowModal);
+    progress.setMinimumDuration(0);
+    QString error;
+    const auto project = mediaProject(folder, &error, [&](int i, int count, const QString &name) {
+        progress.setMaximum(count);
+        progress.setValue(i);
+        progress.setLabelText(name);
+        return !progress.wasCanceled();
+    });
+    progress.close();
+    if (!error.isEmpty()) {
+        QMessageBox report(QMessageBox::Warning, project.isEmpty() ? "无法创建影集" : "部分素材未导入", {},
+                           QMessageBox::Ok, this);
+        report.setTextFormat(Qt::PlainText);
+        report.setText(project.isEmpty() ? "没有可导入的素材。" : "已保留可用素材，以下文件未导入。");
+        const auto count = error.count('\n') + 1;
+        if (count <= 5)
+            report.setInformativeText(error);
+        else {
+            report.setInformativeText(error.section('\n', 0, 2) +
+                                      QString("\n共 %1 个文件，展开详细信息查看全部。").arg(count));
+            report.setDetailedText(error);
+        }
+        report.exec();
+    }
+    if (project.isEmpty() || !showAlbum(project))
+        return false;
+    // An import has no saved revision, even after undoing its first edit.
+    doc.undo.resetClean();
+    refreshTitle();
     return true;
 }
 } // namespace studio

@@ -143,23 +143,11 @@ void Window::setupToolbar() {
     bar->widgetForAction(simulate)->setObjectName("openSimulator");
     simulate->setToolTip("编译当前工程的固件代码，在独立窗口中操作真实 LVGL 界面（Ctrl+F5）");
     fileMenu->addSeparator();
-    verifyAction = tool("逐页核对", QKeySequence("Ctrl+Shift+F5"), [this] {
-        if (verifier.busy()) {
-            verifier.cancel();
-            return;
-        }
-        checked = false;
-        stale = false;
-        checkResult = "验证进行中";
-        checkLabel->setText(checkResult);
-        verifyAction->setText("取消验证");
-        verifier.start(doc);
-    });
+    verifyAction = tool("逐页核对", QKeySequence("Ctrl+Shift+F5"), [this] { delivery.verify(); });
     verifyAction->setToolTip("后台比对生成代码与画布上每一页的首帧（Ctrl+Shift+F5）");
-    exportAction = tool("导出 C", QKeySequence("Ctrl+E"), [this] { exportFiles(); });
+    exportAction = tool("导出 C", QKeySequence("Ctrl+E"), [this] { delivery.exportFiles(); });
     exportAction->setObjectName("exportFirmware");
-    auto results = fileMenu->addAction(
-        "查看验证结果", this, [this] { QMessageBox::information(this, "独立原生验证", checkResult); });
+    auto results = fileMenu->addAction("查看验证结果", this, [this] { delivery.showResult(); });
     auto output = new QToolButton;
     output->setText("导出");
     output->setPopupMode(QToolButton::InstantPopup);
