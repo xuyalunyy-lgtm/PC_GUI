@@ -1,3 +1,4 @@
+#include "scene.h"
 #include "firmware_build.h"
 #include "executable.h"
 #include <QCoreApplication>
@@ -58,8 +59,8 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
         return fail("未指定编译命令的输出位置。");
     compiler->clear();
     args->clear();
-    const bool v8 = version == "8.4.0";
-    if (!v8 && version != "9.5.0")
+    const bool v8 = studio::lvglMajor(version) == studio::LvglMajor::V8;
+    if (studio::lvglMajor(version) == studio::LvglMajor::Invalid)
         return fail("请使用 LVGL 8.4.0 或 9.5.0 工程。");
     if (directory.isEmpty() || !QFileInfo(directory).isDir())
         return fail("找不到编译工作目录。请检查临时目录权限。");
