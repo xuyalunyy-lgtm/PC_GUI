@@ -393,11 +393,12 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
                       bool videoVisible, const FlashReport *flash) {
     RamReport result;
     result.settings = settings;
-    const bool v8 = scene["lvgl"] == "8.4.0";
+    const auto projectSettings = readSettings(scene);
+    const bool v8 = projectSettings.lvgl == LvglMajor::V8;
     const auto format = firmware::imageFormat(scene);
-    const bool ahead = scene["imageAccess"] == "readahead";
-    const bool read = ahead || scene["imageAccess"] == "read";
-    const bool inPlace = read && scene["imageSwap"] == "inplace";
+    const bool ahead = projectSettings.imageAccess == "readahead";
+    const bool read = projectSettings.readsImages();
+    const bool inPlace = read && projectSettings.imageSwap == "inplace";
     const Profile profile{v8,
                           format.separateOpaque,
                           settings.video,
@@ -406,7 +407,7 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
                           inPlace,
                           firmware::pixelBytes(format.opaque),
                           firmware::pixelBytes(format.alpha)};
-    const int keep = qBound(0, scene["keepParents"].toInt(1), 16);
+    const int keep = qBound(0, projectSettings.keepParents, 16);
     const auto pages = scene["pages"].toArray();
     QHash<QString, int> indices;
     QList<Route> routes;
@@ -499,7 +500,7 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     data = (data + 3 + 3) & ~qint64(3);
     result.staticBytes = 32 + (events ? 4 : 0) + 32 * 8 + 16 * 16 + 16 + data + (video ? 8 : 0);
     // Diagnostics: the counters, eight waiting reports and the log function.
-    if (scene["diagnostics"].toBool())
+    if (projectSettings.diagnostics)
         result.staticBytes += 320;
     result.lvglStatic = profile.lvglStatic(types);
     result.resident = result.lvglStatic + profile.bytes(3448, 6068); // initial LVGL heap, incl. TLSF
