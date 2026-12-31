@@ -65,7 +65,7 @@ target_compile_features(app PRIVATE c_std_99)
 | `rgb888` | RGB888，3 字节 | ARGB8888，4 字节 | 24 位或 32 位屏，保留 8 位颜色通道。仅 9.5 |
 | `argb8888` | ARGB8888，4 字节 | ARGB8888，4 字节 | 所有图片保留透明通道。仅 9.5 |
 
-- LVGL 8.4 的真彩色图片跟随 `LV_COLOR_DEPTH`，只有 `rgb565` 一种：小端 RGB565，透明图在每个像素后跟 1 字节透明度。需要 `LV_COLOR_DEPTH=16` 和 `LV_COLOR_16_SWAP=0`，否则 `widget_image.h` 以 `#error` 中止编译。工程里写了 9.5 才有的格式时，8.4 仍按 `rgb565` 导出。
+- LVGL 8.4 的真彩色图片使用 `rgb565`，需要 `LV_COLOR_DEPTH=16`。默认低字节在前，导出目标启用 `swap16` 时高字节在前。透明图在每个像素后跟 1 字节透明度。请将 `LV_COLOR_16_SWAP` 设为与该目标一致的 0 或 1，否则 `widget_image.h` 会中止编译。工程里写了 9.5 才有的格式时，8.4 仍按 `rgb565` 导出。
 - LVGL 9.5 的 RGB565 + A8 是 `LV_COLOR_FORMAT_RGB565A8`：先存整帧小端 RGB565，后面是整帧透明度，每像素 1 字节。RGB888 的字节顺序是 B、G、R，ARGB8888 是 B、G、R、A。
 - 9.5 用软件渲染时，用到的格式必须保持 `LV_DRAW_SW_SUPPORT_RGB565`（RGB565 和 RGB565 + A8 都用它）、`LV_DRAW_SW_SUPPORT_RGB888`、`LV_DRAW_SW_SUPPORT_ARGB8888` 为 1，否则 LVGL 不绘制该图片。生成的代码对此有 `#error` 检查，更新清单里列出本工程需要的几项。
 - 预览按所选格式绘制。RGB565 + A8 和 ARGB8888 的半透明像素混合结果略有不同，所以切换格式后预览里透明边缘可能变化几个色阶，“核对导出”仍然逐像素一致。在 16 位屏上，不透明图片用哪种格式显示结果都相同。
@@ -140,12 +140,13 @@ target_compile_features(app PRIVATE c_std_99)
 仅有视频引用的工程定义 `STUDIO_HAS_VIDEO` 和以下接口。平台回调结构与普通工程一致。
 
 - UI 任务在 `studio_process()` 后调用 `studio_video_get(&video)`。成功时获得不可变的 `id`、播放标识 `token`、目标尺寸 `width` 和 `height`，以及 `frame_bytes`。当前没有可见视频时返回 `STUDIO_INVALID`。应按 token 启停解码任务，解码结果保留接收请求时的 token。
-- 将已解码帧通过板端队列交还 UI 任务。UI 任务在 LVGL 回调之外调用 `studio_video_frame(token, pixels, bytes)`。帧的格式就是工程“图片格式”里带透明度的那一种，`studio_ui.h` 的注释和更新清单里写明：8.4 每像素 3 字节，低位在前的 RGB565 后跟透明度；9.5 的 ARGB8888 每像素 4 字节，依次为蓝、绿、红、透明度；9.5 的 RGB565 + A8 每像素 3 字节，先是整帧小端 RGB565，后面是整帧透明度。各行紧密排列，不透明视频的透明度填 255。
-- 若解码器直接提供不透明的小端 RGB565，可用 `studio_video_frame_rgb565(token, pixels, width * height * 2)`。两行之间无填充。该入口只接收每像素 2 字节的图像。`studio_video_get` 的 `frame_bytes` 始终描述原有的 `studio_video_frame` 输入格式。
+- 将已解码帧通过板端队列交还 UI 任务。UI 任务在 LVGL 回调之外调用 `studio_video_frame(token, pixels, bytes)`。帧的格式就是工程“图片格式”里带透明度的那一种，见 `studio_ui.h` 的注释和更新清单。8.4 每像素 3 字节，RGB565 后跟透明度，默认低字节在前，启用 `swap16` 时高字节在前。9.5 的 ARGB8888 每像素 4 字节，依次为蓝、绿、红、透明度。9.5 的 RGB565 + A8 每像素 3 字节，先是整帧小端 RGB565，后面是整帧透明度。各行紧密排列，不透明视频的透明度填 255。
+- 若解码器直接提供不透明的小端 RGB565，可用 `studio_video_frame_rgb565(token, pixels, width * height * 2)`。两行之间无填充。该入口始终接收低字节在前的 2 字节像素。目标启用 `swap16` 时，运行时在复制帧时交换字节，调用方无需预先交换。`studio_video_get` 的 `frame_bytes` 始终描述原有的 `studio_video_frame` 输入格式。
 - 工程有单独的不透明格式时，原接口收到全不透明画面且控件透明度为 255，会转成不透明格式保存（RGB565 每像素 2 字节，RGB888 每像素 3 字节）。带透明度时按原格式保存。9.5 需要保持 `LV_DRAW_SW_SUPPORT_RGB565` 为 1，供 `studio_video_frame_rgb565` 使用。两个接口都同步复制，函数返回后可归还解码器缓冲。相同格式重用原缓冲，切换格式时调用 LVGL 的内存重分配接口，这一过程的临时内存开销取决于分配器。内存不足会返回 `STUDIO_BUILD_FAILED`。长度错误返回 `STUDIO_INVALID`。旧 token 的延迟帧会返回 `STUDIO_STALE`，应丢弃。
 - 以 640 × 360 的不透明视频为例，UI 保留的单帧像素为 460,800 字节。8.4 采用带透明度格式时为 691,200 字节，9.5 为 921,600 字节。此处不含板端解码器、输入队列、显示缓冲或其他 LVGL 分配。
 - 图片读入 RAM 时，不大于封面的帧复用封面缓冲，更大的帧另行分配。若封面缓冲正用于显示，恢复时先把封面完整读到临时缓冲，随后再替换画面，选了“原地读取”时直接读回原缓冲。
-- 压入新页面时，先恢复当前页的视频封面，再创建新页面，两者的内存峰值不叠加。新页面创建失败时当前页保持不变，但视频已回到封面，旧 token 失效，重新查询后可继续播放。
+- 压入新页面时，先尝试恢复当前页的视频封面，再创建新页面。恢复成功后，视频帧和读回封面的临时缓冲已释放。此时若创建新页面失败，当前页仍显示封面，旧 token 失效，重新查询后可继续播放。
+- RAM 估算按封面读取成功计算。若先用 RGB565 帧覆盖封面，再切换到需要独立缓冲的透明帧，切页时读回封面失败会让保留的父页继续持有这块帧缓冲。此时实际峰值可能高于估算值。
 - 显式传入 `NULL, 0` 恢复封面。成功后旧 token 失效。内存不足或读取失败返回 `STUDIO_BUILD_FAILED`，画面保持最后一帧完整内容，可用原 token 重试。隐藏或离开页面时即使封面恢复失败，旧 token 也会失效，控件重新显示或返回该页面时会再读一次封面。重新进入后应重新查询 token。若需停留在封面，板端应等待下一次播放请求再启动解码。
 
 导出时，`更新清单.md` 会给出可直接接入 UI 任务的 `pump_video()` 示例。平台负责实现 `board_select`、`board_take_frame` 和 `board_release`，把请求按值送往解码任务，并在收到解码结果后传回原 token。不要从解码线程调用 LVGL。
@@ -371,7 +372,7 @@ studio_status_t status = studio_start(host, &port);
 | `layout` | 尺寸与工程不同时如何处理布局。缺省 `scale` 按比例缩放，`keep` 保持原坐标 |
 | `lvgl` | `8.4.0` 或 `9.5.0`，缺省沿用工程 |
 | `imageFormat`、`imageAccess`、`imageSwap` | 图片格式、读取方式和换帧方式，缺省沿用工程 |
-| `colorDepth` | 屏幕色深 8、16、24 或 32。填写后 `core/studio_check.h` 在编译时核对 `LV_COLOR_DEPTH` |
+| `colorDepth` | LVGL 9 支持 8、16、24 或 32 位。LVGL 8 支持 8、16 或 32 位，含静图、动图或视频时只支持 16 位。填写后 `core/studio_check.h` 在编译时核对 `LV_COLOR_DEPTH` |
 | `swap16` | 只用于 LVGL 8 且 `LV_COLOR_16_SWAP` 为 1 的屏：图片按交换后的字节顺序导出。LVGL 9 的字节交换由显示驱动处理 |
 
 - 按比例缩放时，位置和大小按宽、高各自的比例换算，相邻控件的边仍然对齐；字号、圆角和间距按两个比例中较小的一个。图片按新的控件尺寸重新采样。宽高比不同会改变控件的形状，导出后请在目标屏上看一遍。

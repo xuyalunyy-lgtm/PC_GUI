@@ -180,6 +180,14 @@ int main(int argc, char **argv) {
         const auto header = out + "/firmware/studio_ui.h";
         assert(!studio::exportFirmware(project, out, &error, tmp.filePath("absent.otf")));
         assert(!error.isEmpty() && !QFile::exists(source));
+        auto target = project;
+        target["target"] = QJsonObject{{"name", "display"}, {"colorDepth", 24}};
+        if (version == "8.4.0") {
+            assert(!studio::exportFirmware(target, out, &error, font));
+            assert(error.contains("colorDepth") && !QFile::exists(source));
+            target["target"] = QJsonObject{{"name", "display"}, {"colorDepth", 32}};
+        }
+        assert(studio::exportFirmware(target, tmp.filePath("display-" + version), &error, font));
         assert(studio::exportFirmware(project, out, &error, font));
         const auto c = readFile(source), h = readFile(header);
         assert(c.contains("INITIAL_HIDDEN") && !c.contains("@LAYOUT@"));

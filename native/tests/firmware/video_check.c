@@ -61,9 +61,17 @@ static void apply(studio_operation_t op, int32_t value) {
     assert(studio_process() == STUDIO_OK);
 }
 
+static uint16_t screen_color(uint16_t color) {
+#if LVGL_VERSION_MAJOR == 8 && LV_COLOR_16_SWAP
+    return (uint16_t)((color >> 8) | (color << 8));
+#else
+    return color;
+#endif
+}
+
 static void expect_color(uint16_t color) {
     lv_refr_now(NULL);
-    assert(screen[STUDIO_WIDTH + 9] == color);
+    assert(screen[STUDIO_WIDTH + 9] == screen_color(color));
 }
 
 static studio_video_t current(const char *id, uint16_t poster) {
@@ -84,8 +92,11 @@ static void show_blue(studio_video_t target) {
     }
 #else
     for (size_t i = 0; i < sizeof pixels; i += STUDIO_VIDEO_BYTES_PER_PIXEL) {
-        pixels[i] = STUDIO_VIDEO_BYTES_PER_PIXEL == 3 ? 31 : 254;
-#if LVGL_VERSION_MAJOR == 9
+#if LVGL_VERSION_MAJOR == 8
+        const uint16_t blue = screen_color(0x001f);
+        memcpy(pixels + i, &blue, sizeof blue);
+#else
+        pixels[i] = 254;
         pixels[i + 1] = 2;
         pixels[i + 2] = 3;
 #endif
@@ -168,6 +179,9 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
     memset(green, 0, sizeof green);
     expect_color(0x07e0);
     assert(image->data_size == 64);
+    const uint16_t expected_green = screen_color(0x07e0);
+    for (unsigned i = 0; i < sizeof green; i += 2)
+        assert(!memcmp(image->data + i, &expected_green, sizeof expected_green));
 #ifdef TEST_STUDIO_READ
     assert(image->data == poster);
 #endif
@@ -278,7 +292,7 @@ int main(void) {
     assert(reads == mark + 2 && studio_video_frame(a.token, NULL, 0) == STUDIO_STALE);
 #ifdef STUDIO_IMAGE_INPLACE
     a = current("clip1", 0xf800);
-    assert(screen[3 * STUDIO_WIDTH + 9] == 0x001f);
+    assert(screen[3 * STUDIO_WIDTH + 9] == screen_color(0x001f));
 #else
     a = current("clip1", 0x001f);
 #endif
@@ -290,7 +304,7 @@ int main(void) {
     apply(STUDIO_DOOR, 1);
     assert(reads == mark + 4 && !failing);
     a = current("clip1", 0xf800);
-    assert(screen[3 * STUDIO_WIDTH + 9] == 0xf800);
+    assert(screen[3 * STUDIO_WIDTH + 9] == screen_color(0xf800));
     show_blue(a);
 
     /* A push reads the poster back before it builds the next page, so the

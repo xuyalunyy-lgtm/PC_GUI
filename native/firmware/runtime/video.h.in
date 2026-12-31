@@ -19,6 +19,7 @@ studio_status_t studio_video_get(studio_video_t *out);
    Hiding the control or leaving the page always expires the old token.
    Late frames return STUDIO_STALE. */
 studio_status_t studio_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes);
-/* Same lifetime and thread rules. Opaque little-endian RGB565 only.
-   Supply width * height * 2 bytes. frame_bytes reports the original API. */
+/* Same lifetime and thread rules. Opaque little-endian RGB565 only, even
+   with LV_COLOR_16_SWAP. The UI swaps the bytes when needed. Supply
+   width * height * 2 bytes. frame_bytes reports the original API. */
 studio_status_t studio_video_frame_rgb565(uint32_t token, const uint8_t *pixels, uint32_t bytes);

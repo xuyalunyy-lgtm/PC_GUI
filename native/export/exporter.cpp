@@ -116,14 +116,15 @@ QByteArray pixelMacro(firmware::Pixels pixels) {
 }
 
 // How the update notes describe the bytes of one layout.
-QString pixelLayout(firmware::Pixels pixels, bool v8) {
+QString pixelLayout(firmware::Pixels pixels, const firmware::ImageFormat &format) {
     using firmware::Pixels;
     switch (pixels) {
     case Pixels::Rgb565:
-        return QStringLiteral("小端 RGB565");
+        return format.swap16 ? QStringLiteral("高字节在前的 RGB565") : QStringLiteral("小端 RGB565");
     case Pixels::Rgb565A8:
-        return v8 ? QStringLiteral("小端 RGB565 + A8（每个像素后跟 1 字节透明度）")
-                  : QStringLiteral("RGB565A8（先是整帧小端 RGB565，后面是整帧透明度，每像素 1 字节）");
+        if (format.v8)
+            return pixelLayout(Pixels::Rgb565, format) + QStringLiteral(" + A8（每个像素后跟 1 字节透明度）");
+        return QStringLiteral("RGB565A8（先是整帧小端 RGB565，后面是整帧透明度，每像素 1 字节）");
     case Pixels::Rgb888:
         return QStringLiteral("RGB888（字节顺序 B、G、R）");
     case Pixels::Argb8888:
@@ -675,6 +676,11 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         }
     }
     media.images = used.remove("image");
+    const auto colorDepth = project["target"].toObject()["colorDepth"].toInt();
+    if (media.format.v8 && colorDepth == 24)
+        return fail(error, QStringLiteral("LVGL 8 不支持 24 位色深，请修改导出目标的 colorDepth。"));
+    if (media.format.v8 && media.images && colorDepth && colorDepth != 16)
+        return fail(error, QStringLiteral("LVGL 8 的图像、动图或视频需要 16 位色深，请将导出目标的 colorDepth 设为 16。"));
     const bool buttons = used.contains("button");
     for (auto basic : {"box", "button", "label"})
         used.remove(basic);
@@ -832,17 +838,17 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         if (bg.isEmpty() || !page["widgets"].isArray() || widgets.size() >= 65535)
             return fail(error, QStringLiteral("页面 %1 的背景色或控件列表无效。").arg(id));
         QByteArray layout = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n";
+        // In the single-file build, a page called home_widgets must not
+        // collide with the private widget array of the page called home.
+        const auto &symbol = names.at(pi);
+        const auto widgetArray = "widgets_" + symbol;
+        const auto bindingArray = "bindings_" + symbol;
         bool needsAssets = false;
         if (!widgets.isEmpty())
             layout += "\nstatic const widget_t " + widgetArray + "[] = {\n";
         QSet<QString> seen;
         QByteArray bindings;
         for (qsizetype row = 0; row < widgets.size(); ++row) {
-        // In the single-file build, a page called home_widgets must not
-        // collide with the private widget array of the page called home.
-        const auto &symbol = names.at(pi);
-        const auto widgetArray = "widgets_" + symbol;
-        const auto bindingArray = "bindings_" + symbol;
             const auto w = widgets.at(row).toObject();
             const auto name = w["id"].toString(), type = w["type"].toString();
             const auto text = w["text"].toString(), action = w["action"].toString();
@@ -1015,7 +1021,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     files.insert("firmware/core/studio_check.h",
                  firmware::lvglCheck({version, controls, labels, buttons, media.images, !media.videos.isEmpty(),
                                       media.format},
-                                     media.largestBlock, project["target"].toObject()["colorDepth"].toInt()));
+                                     media.largestBlock, colorDepth));
     files.insert("firmware/core/studio_lv_conf.h",
                  firmware::lvglConfig({version, controls, labels, buttons, media.images,
                                        !media.videos.isEmpty(), media.format}));
@@ -1144,13 +1150,14 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
         if (format.separateOpaque)
             notes += QStringLiteral("\n全不透明的图片和动图使用%1，每像素 %2 字节。"
                                     "含透明像素或控件透明度低于 255 时使用%3，每像素 %4 字节。")
-                         .arg(pixelLayout(format.opaque, format.v8), bytes(format.opaque),
-                              pixelLayout(format.alpha, format.v8), bytes(format.alpha));
+                         .arg(pixelLayout(format.opaque, format), bytes(format.opaque),
+                              pixelLayout(format.alpha, format), bytes(format.alpha));
         else
             notes += QStringLiteral("\n本工程的所有图片、动图和常规接口提交的视频帧都使用%1，每像素 %2 字节。")
-                         .arg(pixelLayout(format.alpha, format.v8), bytes(format.alpha));
+                         .arg(pixelLayout(format.alpha, format), bytes(format.alpha));
         if (format.v8) {
-            notes += QStringLiteral("请在 lv_conf.h 设置 LV_COLOR_DEPTH 为 16、LV_COLOR_16_SWAP 为 0。\n");
+            notes += QStringLiteral("请在 lv_conf.h 设置 LV_COLOR_DEPTH 为 16、LV_COLOR_16_SWAP 为 %1。\n")
+                         .arg(format.swap16 ? 1 : 0);
         } else {
             QStringList support;
             for (const auto pixels : {format.opaque, format.alpha}) {
@@ -1242,14 +1249,14 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                                 "两种入口在 UI 任务中同步复制。直接提交 RGB565 时每像素保存 2 字节。\n");
         if (media.format.separateOpaque)
             notes += QStringLiteral("原接口提交全不透明画面且控件透明度为 255 时，转成%1保存，每像素 %2 字节。\n")
-                         .arg(pixelLayout(media.format.opaque, media.format.v8))
+                         .arg(pixelLayout(media.format.opaque, media.format))
                          .arg(firmware::pixelBytes(media.format.opaque));
         notes += QStringLiteral("\n在 UI 任务内，先调用 studio_process，再调用下例的 pump_video。"
                                 "解码器按报告的宽高输出逐行紧密排列的%1，字节数为 frame_bytes。"
                                 "解码帧应携带原始请求的 token，切页或隐藏后过期帧会被拒绝。"
                                 "三个 board_ 函数由板端实现。board_select 收到空 ID 时停止播放，"
                                 "board_take_frame 在没有可用帧时立即返回 NULL。\n\n")
-                     .arg(pixelLayout(media.format.alpha, media.format.v8));
+                         .arg(pixelLayout(media.format.alpha, media.format));
         notes += QStringLiteral(R"(~~~c
 #include "studio_ui.h"
 void board_select(const char *id, uint32_t token, uint16_t width, uint16_t height);

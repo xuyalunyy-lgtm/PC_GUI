@@ -83,6 +83,25 @@ int main(int argc, char **argv) {
             };
             const bool v8 = version == "8.4.0";
             chosen["imageFormat"] = "rgb565";
+            if (v8) {
+                const auto swapped = QDir(app.arguments()[1] + "-swap").filePath(version);
+                auto board = chosen;
+                board["target"] = QJsonObject{{"name", "swapped"}, {"swap16", true}, {"colorDepth", 16}};
+                check(studio::exportFirmware(board, swapped, &error), error);
+                QFile notes(swapped + "/更新清单.md");
+                check(notes.open(QIODevice::ReadOnly), notes.errorString());
+                const auto text = notes.readAll();
+                check(flags(swapped).contains("#define STUDIO_IMAGE_SWAP16 1\n") &&
+                          text.contains("LV_COLOR_16_SWAP 为 1") && text.contains("高字节在前的 RGB565 + A8") &&
+                          api(swapped).contains("high byte first + A8") &&
+                          api(swapped).contains("Opaque little-endian RGB565 only"),
+                      "Swapped target and decoder byte orders disagree");
+                for (int depth : {8, 24, 32}) {
+                    board["target"] = QJsonObject{{"name", "invalid"}, {"colorDepth", depth}};
+                    check(!studio::exportFirmware(board, swapped, &error) && error.contains("colorDepth"),
+                          "LVGL 8 accepted a non-16-bit image target");
+                }
+            }
             const auto planar = QDir(app.arguments()[1] + "-565a8").filePath(version);
             check(studio::exportFirmware(chosen, planar, &error), error);
             check(flags(planar).contains("#define STUDIO_IMAGE_OPAQUE STUDIO_PIXELS_RGB565\n"

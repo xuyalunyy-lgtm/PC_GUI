@@ -248,6 +248,16 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
             studio_ctx.busy = false;
             return STUDIO_BUILD_FAILED;
         }
+#if LVGL_VERSION_MAJOR == 8 && STUDIO_IMAGE_SWAP16
+        /* The RGB565 entry point always accepts low byte first. Only the
+           regular, alpha-bearing entry point takes target-native input. */
+        if (rgb565) {
+            for (uint32_t i = 0; i < stored; i += 2) {
+                dest[i] = pixels[i + 1];
+                dest[i + 1] = pixels[i];
+            }
+        } else
+#endif
 #if @COMPACT_VIDEO@
         if (compact) copy_opaque_frame(dest, pixels, count);
         else
