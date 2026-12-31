@@ -1,0 +1,407 @@
+studio::Window #LVGLStudio
+  QMenuBar
+    QAction 工程
+      QAction 新建
+      QAction 打开…
+      QAction 最近打开
+      QAction #recoverDraft 恢复草稿…
+      QAction 保存
+      QAction 另存为…
+      QAction 国漫影集
+      QAction 控件示例
+      QAction 温控器示例
+      QAction 从素材目录创建四级影集…
+      QAction #projectSettings 工程设置
+      QAction 实时数据
+      QAction 试运行
+      QAction 停止
+      QAction 留在本页
+      QAction #openSimulator 独立模拟器
+      QAction 逐页核对
+      QAction #exportFirmware 导出 C
+      QAction 查看验证结果
+    QAction 布局
+      QAction 页面布局…
+      QAction 选中容器的布局…
+      QAction 编组为自由容器
+      QAction 编组为横排
+      QAction 编组为纵排
+      QAction 编组为网格
+      QAction 顺序前移
+      QAction 顺序后移
+      QAction 将选区建为组件…
+      QAction 解除组件关联
+      QAction 取消选择
+    QAction 编辑
+      QAction 撤销
+      QAction 重做
+      QAction 复制控件
+      QAction 粘贴控件
+      QAction 就地复制
+    QAction 视图
+      QAction 外观
+        QAction #appearance_system 跟随系统
+        QAction #appearance_light 浅色
+        QAction #appearance_dark 深色
+      QAction 工程
+      QAction 控件属性
+      QAction 事件与数据配置
+      QAction 实时数据  ·  模拟设备
+      QAction 资源分析
+      QAction 召回实时数据窗口
+      QAction 重启预览进程
+    QAction 对齐
+      QAction 左对齐
+      QAction 水平居中
+      QAction 右对齐
+      QAction 顶部对齐
+      QAction 垂直居中
+      QAction 底部对齐
+    QAction 帮助
+      QAction #openLogFolder 打开日志目录
+  QToolBar #projectToolbar
+    QWidgetAction
+      QLabel
+    QWidgetAction
+      QLabel #brand LVGL Studio
+    QWidgetAction
+      QLabel #activePage  /  首页
+    QAction 保存
+      QToolButton 保存
+    QAction 撤销
+      QToolButton 撤销
+    QAction 重做
+      QToolButton 重做
+    QAction #projectSettings 工程设置
+      QToolButton 工程设置
+    QWidgetAction
+      QSpinBox
+    QAction 适应画布
+      QToolButton 适应画布
+    QWidgetAction
+      QComboBox #viewTarget 工程本身
+    QWidgetAction
+      QWidget
+    QAction 实时数据
+      QToolButton 实时数据
+    QAction 停止
+      QToolButton 停止
+    QAction 留在本页
+      QToolButton 留在本页
+    QAction 试运行
+      QToolButton #run 试运行
+    QAction #openSimulator 独立模拟器
+      QToolButton #openSimulator 独立模拟器
+    QWidgetAction
+      QToolButton #exportMenu 导出
+        QAction 逐页核对
+        QAction 查看验证结果
+        QAction #exportFirmware 导出 C
+  QScrollArea #workspace
+    studio::Canvas #designCanvas
+  QDockWidget #navigator 工程
+    QWidget #dockTitle
+      QLabel 工程
+      QToolButton #dockFloat 浮动
+      QToolButton #dockClose 关闭
+    QWidget
+      QTabWidget #navigatorTabs
+        QTabBar 页面 | 控件库 | 组件
+        QWidget
+          QSplitter
+            QWidget
+              QWidget
+                QLineEdit #pageFilter  [搜索页面]
+                QToolButton 添加页面
+                QToolButton 页面操作
+                  QAction 页面与屏幕设置…
+                  QAction 删除当前页
+              QListWidget #pages 首页 | 详情
+              QListWidget #simulationLinks
+            QWidget
+              QLabel 图层
+              QToolButton 删除选中控件
+              QListWidget #layers 查看详情 | 高温告警 | 36 °C | 设备温度
+        QWidget
+          QLineEdit #catalogSearch  [搜索控件]
+          QListWidget #catalog 文字 | 按钮 | 卡片 | 分隔线 | 图片 | 富文本 | 进度条 | 指示灯 | 圆弧 | 加载动画 | 刻度盘 | 指针仪表 | 开关 | 复选框 | 滑动条 | 下拉列表 | 滚轮选择 | 数值输入 | 文本输入 | 键盘 | 列表 | 表格 | 折线图 | 选项卡 | 平铺视图 | 容器 | 自定义容器
+          QPushButton 添加到画布
+        QWidget
+          QLabel 多选控件后创建组件。选中实例内的子项即可局部修改。
+          QListWidget #components
+          QPushButton 插入实例
+          QToolButton #componentActions
+            QAction 将选区建为组件
+            QAction #editDefinition 编辑组件定义…
+            QAction 查看所有实例
+            QAction 移除未使用的定义
+  QDockWidget #inspector 控件属性
+    QWidget #dockTitle
+      QLabel 控件属性
+      QToolButton #dockFloat 浮动
+      QToolButton #dockClose 关闭
+    QStackedWidget
+      QScrollArea #propertyScroll
+        QWidget #propertyPane
+          QLabel #documentName 高温告警
+          QLabel
+          QTabBar #propertyTabs 设计 | 数据 | 事件
+          QPushButton #editControl 编辑内容
+          QPushButton 容器布局
+          QPushButton 解除组件关联
+          QPushButton 更新定义
+          QPushButton 恢复默认值
+          QLineEdit #propertySearch  [搜索属性]
+          QCheckBox #favOnly 收藏
+          QLabel 画布可见
+          QWidget
+            QCheckBox #canvasVisible
+            QToolButton #favorite_canvasVisible
+          QLabel 初始隐藏
+          QWidget
+            QCheckBox #initialHidden
+            QToolButton #favorite_initialHidden
+          QLabel 文字
+          QWidget
+            QLineEdit #text 高温告警
+            QToolButton #favorite_text
+          QPushButton 外观
+          QLabel 背景色
+          QWidget
+            QLineEdit #bg #ffe8d9
+              QAction 选择背景色
+            QToolButton #favorite_bg
+          QLabel 前景色
+          QWidget
+            QLineEdit #fg #982d12
+              QAction 选择前景色
+            QToolButton #favorite_fg
+          QLabel 字号
+          QWidget
+            QSpinBox #fontSize
+            QToolButton #favorite_fontSize
+          QLabel 圆角
+          QWidget
+            QSpinBox #radius
+            QToolButton #favorite_radius
+          QLabel 背景透明度
+          QWidget
+            QSpinBox #opacity
+            QToolButton #favorite_opacity
+          QPushButton 位置与尺寸
+          QWidget
+            QWidget
+              QLabel X
+              QSpinBox #x
+              QToolButton #favorite_x
+            QWidget
+              QLabel Y
+              QSpinBox #y
+              QToolButton #favorite_y
+          QWidget
+            QWidget
+              QLabel W
+              QSpinBox #w
+              QToolButton #favorite_w
+            QWidget
+              QLabel H
+              QSpinBox #h
+              QToolButton #favorite_h
+          QLabel 横向锚点
+          QWidget
+            QComboBox #anchorX 左侧 | 水平居中 | 右侧
+            QToolButton #favorite_anchorX
+          QLabel 纵向锚点
+          QWidget
+            QComboBox #anchorY 顶部 | 垂直居中 | 底部
+            QToolButton #favorite_anchorY
+          QPushButton 弹性尺寸
+          QLabel 相对宽度
+          QWidget
+            QSpinBox #widthPercent
+            QToolButton #favorite_widthPercent
+          QLabel 相对高度
+          QWidget
+            QSpinBox #heightPercent
+            QToolButton #favorite_heightPercent
+          QLabel 伸展权重
+          QWidget
+            QSpinBox #grow
+            QToolButton #favorite_grow
+          QLabel 显示内容
+          QWidget
+            QComboBox #textSignal 设计文字 | 温度（temperature）
+            QToolButton #favorite_textSignal
+          QLabel 显示格式
+          QWidget
+            QLineEdit #textFormat  [{} 表示数值，例如 {} km/h]
+            QToolButton #favorite_textFormat
+          QLabel 小数位数
+          QWidget
+            QSpinBox #textDecimals
+            QToolButton #favorite_textDecimals
+          QLabel 数值来源
+          QWidget
+            QComboBox #valueSignal 设计数值 | 温度读数 | 高温告警 | 门开告警
+            QToolButton #favorite_valueSignal
+          QLabel 操作事件
+          QWidget
+            QLineEdit #event  [例如 volume，留空不上报]
+            QToolButton #favorite_event
+          QLabel 显隐信号
+          QWidget
+            QComboBox #visibleSignal 未绑定 | 高温告警 | 门开告警
+            QToolButton #favorite_visibleSignal
+          QLabel 点击动作
+          QWidget
+            QComboBox #action 无动作 | 进入页面 | 返回上页 | 请求确认告警
+            QToolButton #favorite_action
+          QLabel 目标页面
+          QWidget
+            QComboBox #target 首页 | 详情
+            QToolButton #favorite_target
+          QLabel
+          QPushButton #stateMaps 状态映射…
+          QPushButton #manageData 管理数据点…
+          QPushButton 展开事件与数据配置
+      QWidget
+        QLabel 当前页面
+        QLabel
+        QLabel 模拟输入
+        QLabel
+        QProgressBar #videoProgress
+        QLabel 设备请求
+        QLabel
+        QPushButton 修改模拟数据
+        QPushButton 暂停编辑    F5
+      QScrollArea
+        QWidget #pageInspector
+          QLabel #pageTitle 当前页面
+          QLabel 页面名称
+          QLineEdit #pageName 首页
+          QLabel 背景色
+          QLineEdit #pageColor #f7f9fd
+            QAction 选择页面背景色
+          QCheckBox #pageInitial 设为起始页
+          QLabel 所有页面
+          QLabel 屏幕宽度
+          QSpinBox #pageWidth
+          QLabel 屏幕高度
+          QSpinBox #pageHeight
+          QLabel 保留父页层数
+          QSpinBox #keepParents
+          QLabel 图片格式
+          QComboBox #imageFormat RGB565（透明图加 A8，最省） | RGB565（透明图用 ARGB8888） | RGB888（透明图用 ARGB8888） | ARGB8888（全部 4 字节）
+          QLabel 图片读取
+          QComboBox #imageAccess 直接寻址 Flash | 读入 RAM（SD 卡 / 外部 Flash） | 读入 RAM，动图后台预读
+          QLabel 图片压缩
+          QComboBox #imageCompression 不压缩 | LZ4 无损压缩
+          QLabel 换帧方式
+          QComboBox #imageSwap 先读完再替换（不花屏） | 原地读取（最省 RAM）
+          QLabel 字库灰度
+          QComboBox #fontBpp 8 位（256 级） | 4 位（16 级，字库约减半）
+          QLabel 诊断信息
+          QCheckBox #diagnostics 导出日志和运行统计
+          QPushButton #manageTargets 导出目标…
+          QLabel 点选画布上的控件可编辑属性，按住 Ctrl 可多选。
+  QDockWidget #configuration 事件与数据配置
+    QWidget #dockTitle
+      QLabel 事件与数据配置
+      QToolButton #dockFloat 浮动
+      QToolButton #dockClose 关闭
+    QWidget
+      QLabel 高温告警
+      QComboBox #draftSignal 未绑定 | 高温告警 | 门开告警
+      QComboBox #draftAction 无动作 | 进入页面 | 返回上页 | 请求确认告警
+      QComboBox 首页 | 详情
+      QPushButton 应用
+      QPushButton 放弃
+  QDockWidget #liveData 实时数据  ·  模拟设备
+    QWidget #dockTitle
+      QLabel 实时数据  ·  模拟设备
+      QToolButton #dockFloat 浮动
+      QToolButton #dockClose 关闭
+    QWidget
+      QLabel 温度
+      QSpinBox #temperature
+      QLabel 高温告警
+      QComboBox #alarm 无数据 | 关 | 开
+      QLabel 门开告警
+      QComboBox #door 无数据 | 关 | 开
+      QPushButton #reply 模拟确认回执
+      QLabel 等待界面事件
+      QTableWidget #dataValues 数据点 | 模拟值
+      QTableWidget #groups 温度 °C | 高温告警 | 门开告警
+      QPushButton + 添加当前组
+      QPushButton 移除选中组
+      QPushButton 保存到工程
+      QSpinBox #interval
+      QPushButton #play 自动轮播
+      QPushButton 下一组
+  studio::ResourcePanel #resourceAnalysis 资源分析
+    QWidget #dockTitle
+      QLabel 资源分析
+      QToolButton #dockFloat 浮动
+      QToolButton #dockClose 关闭
+    QWidget
+      QWidget #usageSummary
+        QLabel LVGL 9.5.0    正在估算…
+        QLabel 工程 Flash
+        QLabel #estimatedFlash —
+        QLabel UI 当前
+        QLabel #estimatedRam —
+        QLabel UI 峰值
+        QLabel #estimatedPeak —
+        QLabel 设备当前
+        QLabel #estimatedDevice —
+        QLabel 设备峰值
+        QLabel #estimatedDevicePeak —
+        QLabel #measuredSize 尚无编译实测
+        QToolButton #resourceCompile 逐页核对
+      QTabBar #resourceTabs 控件排行 | 页面排行 | 图片与字体 | 优化建议 | 用量明细 | 设备 RAM
+      QCheckBox #resourceCurrent 仅当前页
+      QLineEdit #resourceSearch  [搜索页面或控件]
+      QToolButton #resourceConfigure 设备参数
+      QStackedWidget
+        QTableView #resourceTable
+        QTextBrowser #usageDetails
+        QLabel #resourceEmpty 正在分析…
+      QLabel #resourceHint 正在更新资源预估
+  QStatusBar
+    QLabel #modeStatus 就绪
+    QLabel #viewTargetStatus
+    QLabel #verificationStatus
+    QLabel #previewStatus
+    QPushButton #cancelCloseAfterExport 取消关闭
+    QToolButton #resourceStatus 资源分析  ·  正在估算…
+QDialog #dataPoints 数据点
+  QLabel 数据点是业务层写给界面的值。界面只保留每个数据点的最新值，控件通过“显示内容”“数值来源”“显隐信号”绑定它。temperature、alarm、door 三个内置数据点始终存在，不在此列出。\n标识导出为 STUDIO_DATA_<标识>，枚举值按表中顺序排列。改名或删除前请先解除控件上的绑定。\n编号是链路上代表数据点的固定数值，可以留空。移动、增删数据点都不会改变已填的编号。
+  QLabel 按需列表的最大值为总行数上限，长度为每行 UTF-8 字节数。实时数据填总行数。
+  QTableWidget #dataTable 标识 | 名称 | 类型 | 最小值 | 最大值 | 文本字节数 | 可能出现的字符 | 编号
+    QComboBox #type 整数 | 开关 | 文本 | 按需列表
+  QPushButton #addData + 添加数据点
+  QPushButton #removeData 删除选中项
+  QPushButton #moveDataUp 上移
+  QPushButton #moveDataDown 下移
+  QCheckBox #dataDictionary 导出数据字典
+  QLabel #dataProblem
+  QDialogButtonBox
+    QPushButton 应用
+    QPushButton 取消
+QDialog #targets 导出目标
+  QLabel 同一份设计导出给多块板子。每个目标导出到所选目录下以名称命名的子目录，是一份完整、独立的代码。留空或选“跟随工程”的设置沿用工程的值。没有目标时按工程设置导出到所选目录本身。\n屏幕尺寸与工程不同时，“按比例缩放”把位置和大小按宽高各自的比例换算，字号、圆角和间距按较小的比例；宽高比不同会改变控件的形状。应用后在工具栏选一个目标，就能在画布、预览、资源估算、逐页核对和独立模拟器里只读地查看它，导出后仍请在目标屏上看一遍。
+  QTableWidget #targetTable 名称 | 宽度 | 高度 | 布局 | LVGL | 图片格式 | 图片读取 | 屏幕色深 | RGB565 字节交换 | 字库灰度 | 图片压缩
+    QComboBox 按比例缩放 | 保持原样
+    QComboBox 跟随工程 | 8.4.0 | 9.5.0
+    QComboBox 跟随工程 | RGB565 | RGB565（透明图 ARGB8888） | RGB888 | ARGB8888
+    QComboBox 跟随工程 | 直接寻址 Flash | 读入 RAM | 读入 RAM，后台预读
+    QComboBox 不核对 | 8 位 | 16 位 | 24 位 | 32 位
+    QComboBox 否 | 是
+    QComboBox 跟随工程 | 8 位 | 4 位
+    QComboBox 跟随工程 | 不压缩 | LZ4 无损
+  QPushButton #addTarget + 添加目标
+  QPushButton #removeTarget 删除选中项
+  QLabel #targetProblem
+  QDialogButtonBox
+    QPushButton 应用
+    QPushButton 取消
