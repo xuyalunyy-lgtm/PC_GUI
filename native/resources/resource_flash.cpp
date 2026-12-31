@@ -175,11 +175,12 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     const auto pages = scene["pages"].toArray();
     const auto points = dataPoints(scene);
     Features features;
-    features.v8 = scene["lvgl"] == "8.4.0";
+    const auto settings = readSettings(scene);
+    features.v8 = settings.lvgl == LvglMajor::V8;
     features.points = int(points.size());
     const auto format = firmware::imageFormat(scene);
     features.compact = format.separateOpaque;
-    features.diagnostics = scene["diagnostics"].toBool();
+    features.diagnostics = settings.diagnostics;
     // A glyph of a project with 4-bit fonts takes half a byte a pixel.
     features.halfGlyphs = firmware::glyphBits(scene) == 4;
     for (const auto page : pages) {
@@ -407,7 +408,7 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     // The data dictionary, measured like the rest of the code: its functions,
     // a row of 16 bytes and the name for each data point, a pointer and the
     // name for each event, page_enter and page_leave among them.
-    if (scene["dictionary"].toBool()) {
+    if (settings.dictionary) {
         report.code += 896 + 2 * (4 + 11);
         for (const auto &point : points)
             report.code += 16 + point.id.size() + 1;
@@ -416,7 +417,7 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     }
     // Both options: the dictionary also reports and counts what it refuses
     // itself, a function and its texts.
-    if (features.diagnostics && scene["dictionary"].toBool())
+    if (features.diagnostics && settings.dictionary)
         report.code += 590;
     report.note =
         QString("像素按实际导出格式去重，视频仅计封面。字体按 %1字形及索引估算，元数据按 32 位指针。"
