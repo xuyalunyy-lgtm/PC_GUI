@@ -42,6 +42,61 @@ private slots:
         QCoreApplication::setOrganizationName("Test");
         QCoreApplication::setApplicationName("StudioQA");
     }
+    void inspectorContracts() {
+        Window window;
+        auto &doc = window.doc;
+        auto pane = window.findChild<QWidget *>("propertyPane");
+        auto content = window.findChild<QPushButton *>("editControl");
+        QVERIFY(pane && content);
+        // One entry per form row. The two coordinates share a row, as do W and H.
+        const QStringList rows{
+            "canvasVisible:画布可见", "initialHidden:初始隐藏", "text:文字", "",
+            "bg:背景色", "fg:前景色", "fontSize:字号", "radius:圆角", "opacity:背景透明度", "",
+            "x:水平偏移 y:垂直偏移", "w:宽度 h:高度", "anchorX:横向锚点", "anchorY:纵向锚点", "",
+            "widthPercent:相对宽度", "heightPercent:相对高度", "grow:伸展权重",
+            "textSignal:显示内容", "textFormat:显示格式", "textDecimals:小数位数", "valueSignal:数值来源",
+            "event:操作事件", "visibleSignal:显隐信号", "action:点击动作", "target:目标页面"};
+        const QSet<QString> simple{"label", "button", "box"};
+        const QSet<QString> noDialog{"label", "button", "box", "line", "spinner"};
+        int fieldCount = 0;
+        for (auto widget : pane->findChildren<QWidget *>())
+            if (widget->property("row").isValid())
+                ++fieldCount;
+        QCOMPARE(fieldCount, 25);
+        for (const auto &type : controlTypes()) {
+            QVERIFY(doc.load(blankProject()));
+            QVERIFY2(doc.addWidget(type), qPrintable(type));
+            QCOMPARE(!content->isHidden(), !noDialog.contains(type));
+            auto rendered = doc.widgets().first().toObject();
+            rendered["visible"] = true;
+            QCOMPARE(doc.renderList(), QJsonArray{rendered});
+            QSet<QString> hidden;
+            if (!simple.contains(type)) {
+                hidden << "textFormat" << "textDecimals";
+                if (type != "checkbox")
+                    hidden << "text";
+                if (!acceptsContent(type))
+                    hidden << "textSignal";
+            }
+            if (!acceptsValue(type))
+                hidden << "valueSignal";
+            if (!reportsEvent(type))
+                hidden << "event";
+            if (type == "image")
+                hidden << "bg" << "fg" << "fontSize" << "radius";
+            for (int i = 0; i < rows.size(); ++i) {
+                for (const auto &field : rows[i].split(' ', Qt::SkipEmptyParts)) {
+                    const auto key = field.section(':', 0, 0);
+                    auto input = pane->findChild<QWidget *>(key);
+                    QVERIFY2(input, qPrintable(key));
+                    QCOMPARE(input->property("label").toString(), field.section(':', 1));
+                    QCOMPARE(input->property("row").toInt(), i);
+                    QCOMPARE(input->property("irrelevant").toBool(), hidden.contains(key));
+                }
+            }
+        }
+    }
+
     void boundedHistoryAndValidatedScenes() {
         Document doc;
         const int limit = doc.undo.undoLimit();

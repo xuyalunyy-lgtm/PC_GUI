@@ -277,6 +277,82 @@ private slots:
         QVERIFY(!doc.setAnchor("invalid", "start"));
     }
 
+    void controlContracts() {
+        const QStringList types{
+            "label", "button", "box", "image", "line", "led", "bar", "slider", "arc", "switch",
+            "checkbox", "dropdown", "roller", "textarea", "spinbox", "spinner", "keyboard", "list",
+            "table", "chart", "tabview", "tileview", "spangroup", "scale", "meter"};
+        QCOMPARE(controlTypes(), types);
+        const QSet<QString> ranges{"bar", "slider", "arc", "spinbox", "scale", "meter", "led"};
+        const auto values = ranges | QSet<QString>{"switch", "checkbox", "dropdown", "roller"};
+        const QSet<QString> content{"list", "table", "chart"};
+        const QSet<QString> events{"button", "slider", "arc", "switch", "checkbox", "spinbox",
+                                   "dropdown", "roller", "list", "textarea"};
+        const QHash<QString, int> limits{{"list", 128}, {"dropdown", 64}, {"roller", 64},
+                                         {"table", 64}, {"tabview", 16}, {"tileview", 16}};
+        for (const auto &type : types + QStringList{"container", "custom_container", "component", "unknown"}) {
+            QCOMPARE(usesRange(type), ranges.contains(type));
+            QCOMPARE(acceptsValue(type), values.contains(type));
+            QCOMPARE(acceptsContent(type), content.contains(type));
+            QCOMPARE(reportsEvent(type), events.contains(type));
+            QCOMPARE(controlRowLimit(type), limits.value(type));
+        }
+        QStringList order;
+        for (const auto &entry : catalog())
+            order << entry.type;
+        QCOMPARE(order.join(' '),
+                 QString("label button box line image spangroup bar led arc spinner scale meter "
+                         "switch checkbox slider dropdown roller spinbox textarea keyboard list table "
+                         "chart tabview tileview container custom_container"));
+    }
+
+    void controlDiagnostics() {
+        auto check = [&](QString type, const QJsonObject &fields, QString message) {
+            auto w = makeWidget("item", type, {0, 0, 60, 30});
+            for (auto it = fields.begin(); it != fields.end(); ++it)
+                w[it.key()] = it.value();
+            QString error;
+            const auto result = resolveProject(withChildren(project(), {w}), &error);
+            QCOMPARE(error, "home/item · " + message);
+            QVERIFY(result.isEmpty());
+        };
+        check("other", {}, "未知控件类型 other");
+        check("meter", {{"w", 7}}, "刻度盘与仪表布局后的直径须为 8 至 1024 像素");
+        check("slider", {{"textSignal", "temperature"}, {"min", 40000}}, "该控件不支持文字绑定");
+        check("slider", {{"min", 40000}}, "数值应为 -32768 至 32767 的整数");
+        check("bar", {{"value", 101}}, "需满足最小值 ≤ 当前值 ≤ 最大值，且上下限不同");
+        check("switch", {{"value", 2}}, "开关和复选框的初始状态须为 0 或 1");
+        check("keyboard", {{"value", 3}}, "键盘布局可选英文小写、英文大写或数字");
+        check("list", {}, "内容须有 1 至 128 行");
+        check("dropdown", {}, "内容须有 1 至 64 行");
+        check("tileview", {}, "内容须有 1 至 16 行");
+        check("list", {{"text", "A\n"}, {"value", 8}}, "选项不能为空");
+        check("table", {{"text", QString(16, '\t') + "a"}}, "表格最多 16 列");
+        check("roller", {{"text", "a"}, {"value", 1}}, "选项序号超出范围，从 0 开始");
+        check("chart", {{"text", "1"}}, "曲线需要 2 至 64 个逗号分隔的采样值");
+        check("chart", {{"text", "1,101"}}, "采样值须为 0 至 100 的整数，用半角逗号分隔");
+        check("spangroup", {}, "富文本需要 1 至 64 个片段");
+        for (const auto &key : {"textSignal", "visibleSignal", "valueSignal", "event", "textFormat"})
+            check("label", {{key, 1}}, QString(key) + " 应为文字");
+        check("label", {{"textSignal", "door"}}, "显示内容须绑定已定义的整数或文本数据点：door");
+        check("table", {{"textSignal", "temperature"}},
+              "列表、表格和图表的内容须绑定文本数据点，不带显示格式：temperature");
+        check("label", {{"textSignal", "temperature"}, {"textDecimals", 4}},
+              "小数位数须为 0 至 3，且只用于整数数据点");
+        check("label", {{"textFormat", "{}"}}, "显示格式需要先绑定显示内容");
+        check("label", {{"textSignal", "temperature"}, {"textFormat", "{}\x01"}},
+              "文字包含不支持的控制字符 U+0001");
+        check("label", {{"textSignal", "temperature"}, {"textFormat", "{}{}"}},
+              "显示格式最多 64 个字符，不换行，并且恰好包含一个 {} 表示数值的位置");
+        check("label", {{"visibleSignal", "missing"}, {"event", "bad"}},
+              "显隐须绑定已定义的开关或整数数据点：missing");
+        check("label", {{"valueSignal", "missing"}}, "该控件不支持数值绑定");
+        check("bar", {{"valueSignal", "missing"}}, "数值须绑定已定义的整数或开关数据点：missing");
+        check("bar", {{"event", "tap"}}, "该控件不上报操作事件");
+        check("button", {{"event", "page_enter"}},
+              "事件名须以小写字母开头，只含小写字母、数字和下划线，最多 24 个字符：page_enter");
+    }
+
     void catalogRoundTrip() {
         Document doc;
         QString error;
