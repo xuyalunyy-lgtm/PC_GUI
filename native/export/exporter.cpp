@@ -801,9 +801,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     Images images(access == "read" || access == "readahead");
     bool labels = false;
     CharacterSets sets;
-    // Reserve the public macros, studio_page_index() and the object basename
-    // of core/studio_page_stack.c (some firmware IDEs flatten object paths).
-    QSet<QByteArray> taken{"count", "invalid", "index", "stack"};
+    // Reserve public identifiers, the page ID header guard, runtime symbols
+    // and the object basename of core/studio_page_stack.c.
+    QSet<QByteArray> taken{"count", "invalid", "ids_h", "t", "index", "sequences", "stack"};
     QList<QByteArray> names;
     QByteArray registry = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n\n";
     QByteArray table = "const page_t *const studio_pages[] = {\n";
@@ -834,10 +834,15 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         QByteArray layout = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n";
         bool needsAssets = false;
         if (!widgets.isEmpty())
-            layout += "\nstatic const widget_t " + names.at(pi) + "_widgets[] = {\n";
+            layout += "\nstatic const widget_t " + widgetArray + "[] = {\n";
         QSet<QString> seen;
         QByteArray bindings;
         for (qsizetype row = 0; row < widgets.size(); ++row) {
+        // In the single-file build, a page called home_widgets must not
+        // collide with the private widget array of the page called home.
+        const auto &symbol = names.at(pi);
+        const auto widgetArray = "widgets_" + symbol;
+        const auto bindingArray = "bindings_" + symbol;
             const auto w = widgets.at(row).toObject();
             const auto name = w["id"].toString(), type = w["type"].toString();
             const auto text = w["text"].toString(), action = w["action"].toString();
@@ -983,16 +988,15 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         if (!widgets.isEmpty())
             layout += "};\n";
         if (!bindings.isEmpty())
-            layout += "\nstatic const binding_t " + names.at(pi) + "_bindings[] = {\n" + bindings + "};\n";
-        const auto &symbol = names.at(pi);
+            layout += "\nstatic const binding_t " + bindingArray + "[] = {\n" + bindings + "};\n";
         layout +=
             "\nconst page_t " + symbol + " = {\n    .id = " + strings.reference(id) + ", .bg = " + bg + ",\n";
         if (!widgets.isEmpty())
-            layout += "    .widgets = " + symbol + "_widgets, .count = sizeof(" + symbol + "_widgets) / sizeof(" +
-                      symbol + "_widgets[0]),\n";
+            layout += "    .widgets = " + widgetArray + ", .count = sizeof(" + widgetArray + ") / sizeof(" +
+                      widgetArray + "[0]),\n";
         if (!bindings.isEmpty())
-            layout += "    .bindings = " + symbol + "_bindings, .binding_count = sizeof(" + symbol +
-                      "_bindings) / sizeof(" + symbol + "_bindings[0]),\n";
+            layout += "    .bindings = " + bindingArray + ", .binding_count = sizeof(" + bindingArray +
+                      ") / sizeof(" + bindingArray + "[0]),\n";
         layout += "};\n";
         files.insert("firmware/pages/" + QString::fromLatin1(symbol) + ".c", layout);
     }

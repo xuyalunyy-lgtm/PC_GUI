@@ -150,7 +150,8 @@ static QJsonObject catalog(QJsonObject project) {
                            {"h", 25},         {"initialHidden", true}, {"text", text}};
     };
     // Public API names, a runtime filename, case variants and a suffix collision.
-    for (const QString id : {"index", "index_2", "INDEX", "stack", "count", "invalid"}) {
+    for (const QString id : {"index", "index_2", "INDEX", "stack", "count", "invalid", "ids_h", "t",
+                             "sequences", "home_widgets", "home_bindings"}) {
         QJsonArray items;
         if (id == "index" || id == "stack")
             items.append(hiddenLabel(longText));
