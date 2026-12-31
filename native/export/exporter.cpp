@@ -75,9 +75,8 @@ private:
 };
 
 QByteArray color(const QJsonValue &input, const QString &fallback) {
-    static const QRegularExpression re(QStringLiteral("\\A#[0-9A-Fa-f]{6}\\z"));
     const QString value = input.isUndefined() ? fallback : input.toString();
-    if (!re.match(value).hasMatch())
+    if (!validColor(value))
         return {};
     return "0x" + value.mid(1).toLatin1().toLower() + "u";
 }
@@ -349,7 +348,7 @@ QString firmware::pixelName(Pixels pixels) {
 
 QList<firmware::ImageFormat> firmware::imageFormats(const QString &lvgl) {
     // LVGL 8 has one true-colour layout, the one of LV_COLOR_DEPTH.
-    if (lvgl == "8.4.0")
+    if (lvglMajor(lvgl) == LvglMajor::V8)
         return {{"rgb565", "RGB565（透明图加 A8）", true, true, Pixels::Rgb565, Pixels::Rgb565A8}};
     return {{"rgb565", "RGB565（透明图加 A8，最省）", false, true, Pixels::Rgb565, Pixels::Rgb565A8},
             {"rgb565-argb8888", "RGB565（透明图用 ARGB8888）", false, true, Pixels::Rgb565, Pixels::Argb8888},
@@ -362,7 +361,7 @@ firmware::ImageFormat chosenFormat(const QJsonObject &project) {
     using firmware::Pixels;
     using firmware::imageFormats;
     const auto choices = imageFormats(project["lvgl"].toString());
-    auto id = project["imageFormat"].toString();
+    auto id = readSettings(project).imageFormat;
     if (id.isEmpty()) {
         // Before the option: LVGL 9 kept full precision unless the project
         // had opted in, and either version kept every alpha channel on request.
@@ -381,7 +380,7 @@ firmware::ImageFormat chosenFormat(const QJsonObject &project) {
 
 firmware::ImageFormat firmware::imageFormat(const QJsonObject &project) {
     auto format = chosenFormat(project);
-    format.swap16 = format.v8 && project["target"].toObject()["swap16"].toBool();
+    format.swap16 = format.v8 && readSettings(project).swap16;
     return format;
 }
 
@@ -659,40 +658,16 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 QString *error, QFile *simulatorAssets = nullptr) {
     static const bool ready = (registerTemplates(), true);
     Q_UNUSED(ready);
-    const auto version = project["lvgl"].toString();
-    if (project["format"].toInt() != 1 || (version != "8.4.0" && version != "9.5.0"))
-        return fail(error, QStringLiteral("仅支持格式 1 和 LVGL 8.4.0 或 9.5.0。"));
-    // The album targets the RGB565 preview. Other LVGL 9 projects may drive
-    // a higher-depth screen, so retain full channel precision unless opted in.
-    const auto storage = project["imageStorage"];
-    if (!storage.isUndefined() && storage != "native" && storage != "rgb565")
-        return fail(error, QStringLiteral("图片存储格式 imageStorage 应为 native 或 rgb565。"));
-    const auto chosen = project["imageFormat"];
-    if (!chosen.isUndefined() && chosen != "rgb565" && chosen != "rgb565-argb8888" && chosen != "rgb888" &&
-        chosen != "argb8888")
-        return fail(error, QStringLiteral(
-                               "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。"));
-    const auto access = project["imageAccess"];
-    if (!access.isUndefined() && access != "direct" && access != "read" && access != "readahead")
-        return fail(error, QStringLiteral("图片读取方式 imageAccess 应为 direct、read 或 readahead。"));
-    const auto swap = project["imageSwap"];
-    if (!swap.isUndefined() && swap != "staged" && swap != "inplace")
-        return fail(error, QStringLiteral("换帧方式 imageSwap 应为 staged 或 inplace。"));
-    const auto fontBpp = project["fontBpp"];
-    if (!fontBpp.isUndefined() && fontBpp != 4 && fontBpp != 8)
-        return fail(error, QStringLiteral("字库灰度 fontBpp 应为 4 或 8。"));
-    const bool inPlace = swap == "inplace";
-    const auto diagnostics = project["diagnostics"];
-    if (!diagnostics.isUndefined() && !diagnostics.isBool())
-        return fail(error, QStringLiteral("诊断信息 diagnostics 应为 true 或 false。"));
-    media.diagnostics = diagnostics.toBool();
+    if (const auto issue = settingsError(project, Contract::Export); !issue.isEmpty())
+        return fail(error, issue);
+    const auto settings = readSettings(project);
+    const auto &version = settings.version;
+    const auto &access = settings.imageAccess;
+    const bool inPlace = settings.imageSwap == "inplace";
+    media.diagnostics = settings.diagnostics;
     media.format = firmware::imageFormat(project);
-    const int width = project["width"].toInt(), height = project["height"].toInt();
-    const int keep = project["keepParents"].toInt(1);
+    const int width = settings.width, height = settings.height, keep = settings.keepParents;
     const QJsonArray pages = project["pages"].toArray();
-    if (width < 1 || height < 1 || width > 32767 || height > 32767 || keep < 0 || keep > 65534 ||
-        pages.isEmpty() || pages.size() >= 65535)
-        return fail(error, QStringLiteral("画布尺寸、父页保留层数或页数无效。"));
 
     QMap<QString, int> indices;
     QSet<QString> used;
@@ -724,11 +699,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         }
     }
     media.images = used.remove("image");
-    const auto colorDepth = project["target"].toObject()["colorDepth"].toInt();
-    if (media.format.v8 && colorDepth == 24)
-        return fail(error, QStringLiteral("LVGL 8 不支持 24 位色深，请修改导出目标的 colorDepth。"));
-    if (media.format.v8 && media.images && colorDepth && colorDepth != 16)
-        return fail(error, QStringLiteral("LVGL 8 的图像、动图或视频需要 16 位色深，请将导出目标的 colorDepth 设为 16。"));
+    const int colorDepth = settings.colorDepth;
+    if (const auto issue = displayError(settings, media.images); !issue.isEmpty())
+        return fail(error, issue);
     const bool buttons = used.contains("button");
     for (const auto &type : widgetTypes())
         if (type.basic)
@@ -769,7 +742,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             .replace("@VIDEO_FORMAT@",
                      alpha == Pixels::Argb8888 ? "BGRA8888"
                      : media.format.swap16     ? "RGB565 with its high byte first + A8"
-                     : version == "8.4.0"      ? "little-endian RGB565 + A8"
+                     : settings.lvgl == LvglMajor::V8      ? "little-endian RGB565 + A8"
                                                : "RGB565A8 (the whole frame as little-endian RGB565, "
                                                  "then one alpha byte per pixel)");
         video.replace("@COMPACT_VIDEO@", media.format.separateOpaque ? "1" : "0");
@@ -868,7 +841,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 return i;
         return -1;
     };
-    Images images(access == "read" || access == "readahead");
+    Images images(settings.readsImages());
     bool labels = false;
     CharacterSets sets;
     // Reserve public identifiers, the page ID header guard, runtime symbols
@@ -976,14 +949,13 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 (!binding.isEmpty() && (written < 0 || (control && !acceptsContent(type)) || image)) ||
                 (!source.isEmpty() && (driven < 0 || !acceptsValue(type))) ||
                 (!event.isEmpty() && (reported < 0 || !reportsEvent(type))) || target < 0 ||
-                (!action.isEmpty() &&
-                 (!button || (action != "push" && action != "back" && action != "confirm"))))
+                !validAction(type, action))
                 return fail(error,
                             QStringLiteral("页面 %1 的控件 %2 包含无效属性、绑定或动作。").arg(id, name));
             seen.insert(name);
             const auto packed =
                 image ? firmware::packImage(w, media.format) : firmware::PackedImage{};
-            if (image && (access == "read" || access == "readahead" || !w["videoId"].toString().isEmpty()))
+            if (image && (settings.readsImages() || !w["videoId"].toString().isEmpty()))
                 media.largestBlock =
                     qMax(media.largestBlock, qint64(packed.bytes.size() / (w["frames"].toArray().size() + 1)));
             const auto payload = image ? images.intern(packed.bytes, !w["frames"].toArray().isEmpty())

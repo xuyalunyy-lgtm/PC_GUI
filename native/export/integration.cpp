@@ -590,7 +590,7 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
             }
         }
     }
-    const bool lvgl8 = project["lvgl"] == "8.4.0";
+    const bool lvgl8 = studio::lvglMajor(project["lvgl"].toString()) == studio::LvglMajor::V8;
     const QByteArray screen = lvgl8 ? "lv_scr_act()" : "lv_screen_active()";
 
     // One line per data point the project defines, and per built-in one that

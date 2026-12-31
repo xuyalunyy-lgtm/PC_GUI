@@ -45,6 +45,6 @@ void collectGlyphs(const QJsonObject &widget, const QJsonArray &siblings, const 
 // "fontBpp" of the project: the bits a pixel of a stored glyph takes. 4 keeps
 // 16 levels in half the bytes. Projects without the key keep their 8 bits.
 inline int glyphBits(const QJsonObject &project) {
-    return project["fontBpp"].toInt(8) == 4 ? 4 : 8;
+    return readSettings(project).fontBpp;
 }
 } // namespace studio::firmware
