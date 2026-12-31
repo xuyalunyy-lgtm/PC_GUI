@@ -22,6 +22,34 @@ static unsigned timer_count(void) {
     return count;
 }
 
+/* Keep the shared firmware parser in sync with the model's controlContracts test. */
+static int row_limits(void) {
+    const struct {
+        const char *name;
+        int limit;
+    } cases[] = {{"list", 128}, {"table", 64}, {"tabview", 16}, {"tileview", 16}};
+    preview_display *view = preview_create(320, 190);
+    CHECK(view);
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        char text[2 * 129];
+        const int count = cases[i].limit;
+        for (int row = 0; row < count; ++row) {
+            text[2 * row] = 'A';
+            text[2 * row + 1] = '\n';
+        }
+        text[2 * count - 1] = '\0';
+        const int kind = preview_kind(cases[i].name);
+        CHECK(kind > 0);
+        preview_widget widget = {.visible = true, .kind = kind, .maximum = 100,
+                                 .width = 300, .height = 160, .opacity = 255, .text = text};
+        CHECK(preview_render(view, 0, &widget, 1));
+        memcpy(text + 2 * count - 1, "\nB", 3);
+        CHECK(!preview_render(view, 0, &widget, 1));
+    }
+    preview_destroy(view);
+    return 0;
+}
+
 int main(void) {
     CHECK(!preview_create(0, HEIGHT));
     preview_widget items[] = {
@@ -179,5 +207,6 @@ int main(void) {
     CHECK(preview_pointer(view, 40, 75, false) == -1);
     CHECK(!strcmp(lv_textarea_get_text(lv_obj_get_child(root, 1)), ""));
     preview_destroy(view);
+    CHECK(row_limits() == 0);
     return 0;
 }

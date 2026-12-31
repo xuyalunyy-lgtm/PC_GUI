@@ -73,13 +73,8 @@ bool usesRange(const QString &t) {
     return type && type->range;
 }
 int controlRowLimit(const QString &t) {
-    if (t == "list")
-        return 128;
-    if (t == "tabview" || t == "tileview")
-        return 16;
-    if (t == "dropdown" || t == "roller" || t == "table")
-        return 64;
-    return 0;
+    const auto *type = widgetType(t);
+    return type ? type->maxRows : 0;
 }
 QString kindOf(const QJsonObject &w) {
     return w["nodeKind"].toString(w["type"].toString());
@@ -474,7 +469,7 @@ QString controlError(const QJsonObject &w) {
     if (t == "keyboard" && (value < 0 || value > 2))
         return "键盘布局可选英文小写、英文大写或数字";
     const auto text = w["text"].toString();
-    const int maxRows = controlRowLimit(t);
+    const int maxRows = type->maxRows;
     if (maxRows) {
         const QStringList lines = text.split('\n');
         if (lines.size() > maxRows || text.trimmed().isEmpty())
