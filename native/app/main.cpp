@@ -1,4 +1,5 @@
 #include "window.h"
+#include "commands.h"
 #include "logging.h"
 #include "exporter.h"
 #include "media.h"
@@ -159,28 +160,17 @@ int main(int argc, char **argv) {
         window.show();
         return app.exec();
     }
+    // These two share their code with studio-cli and keep their own exit codes.
     if (args.size() == 3 && args[1] == "--verify") {
-        studio::Document doc;
-        QString error;
-        if (!doc.open(args[2], &error)) {
-            QTextStream(stderr) << error << Qt::endl;
-            return 1;
-        }
-        studio::Verifier verifier;
-        QObject::connect(&verifier, &studio::Verifier::progress, &app,
-                         [](const QString &message) { QTextStream(stdout) << message << Qt::endl; });
-        QObject::connect(&verifier, &studio::Verifier::completed, &app, [&](bool ok, const QString &message) {
-            QTextStream(ok ? stdout : stderr) << message << Qt::endl;
-            app.exit(ok ? 0 : 2);
-        });
-        QTimer::singleShot(0, &verifier, [&] { verifier.start(doc); });
-        return app.exec();
+        const auto result = studio::verifyProject(
+            args[2], {}, [](const QString &message) { QTextStream(stdout) << message << Qt::endl; });
+        QTextStream(result.ok() ? stdout : stderr) << result.message << Qt::endl;
+        return result.ok() ? 0 : result.status == studio::CommandResult::Unreadable ? 1 : 2;
     }
     if (args.size() == 4 && args[1] == "--export") {
-        studio::Document doc;
-        QString error;
-        if (!doc.open(args[2], &error) || !studio::exportTargets(doc.project(), args[3], &error)) {
-            QTextStream(stderr) << error << Qt::endl;
+        const auto result = studio::exportProject(args[2], args[3]);
+        if (!result.ok()) {
+            QTextStream(stderr) << result.message << Qt::endl;
             return 1;
         }
         return 0;

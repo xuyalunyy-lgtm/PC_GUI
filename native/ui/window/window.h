@@ -128,6 +128,8 @@ private:
     QComboBox *signal = nullptr, *action, *draftSignal = nullptr, *draftAction, *draftTarget, *manualAlarm,
               *manualDoor;
     QComboBox *imageFormat, *imageAccess, *imageSwap;
+    QComboBox *fontBpp;
+    QCheckBox *diagnostics;
     // Data points of the project: the choices of every binding, the values
     // of the simulated device, and the dialog that defines them.
     QComboBox *textSource = nullptr, *valueSource = nullptr;
@@ -137,6 +139,20 @@ private:
     void showDataValues();
     void editDataPoints();
     void editTargets();
+    // Which export target the canvas, the preview and the measurements show.
+    // A widget on a tool bar is hidden through its action.
+    QComboBox *viewTarget;
+    QAction *viewTargetAction;
+    QLabel *viewLabel;
+    // The containers of everything that edits the design, disabled as a whole
+    // while an export target is viewed: a control that is added to one of
+    // them later is read-only there without knowing about the view.
+    QList<QWidget *> editors;
+    void refreshViewTarget();
+    // Another view ends a verification without a change of the project, and
+    // is not reported as one.
+    void expireForView();
+    bool viewExpired = false;
     QSpinBox *zoom, *depth, *manualTemp, *interval;
     QWidget *properties;
     QLineEdit *search;

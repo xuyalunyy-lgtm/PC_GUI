@@ -3,6 +3,7 @@
 #include "appearance.h"
 #include "exporter.h"
 #include "firmware_build.h"
+#include "wheel.h"
 #include <QApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -25,6 +26,7 @@ class SimulatorSurface final : public QWidget {
 public:
     QImage frame;
     std::function<void(QPoint, bool, bool)> send;
+    std::function<void(QPoint, int)> wheel;
     bool pressed = false;
     QRect area() const {
         const QSize s = frame.size().scaled(size(), Qt::KeepAspectRatio);
@@ -38,6 +40,11 @@ public:
         p.setRenderHint(QPainter::SmoothPixmapTransform);
         p.drawImage(area(), frame);
     }
+    QPoint devicePoint(QPointF point, const QRect &r) const {
+        const auto pos = point - r.topLeft();
+        return {qBound(-1, qFloor(pos.x() * frame.width() / r.width()), frame.width()),
+                qBound(-1, qFloor(pos.y() * frame.height() / r.height()), frame.height())};
+    }
     void pointer(QMouseEvent *e, bool down, bool motion = false) {
         if (frame.isNull())
             return;
@@ -45,10 +52,7 @@ public:
         if (r.isEmpty() || (!pressed && !r.contains(e->pos())))
             return;
         pressed = down;
-        const auto pos = e->position() - r.topLeft();
-        send({qBound(-1, qFloor(pos.x() * frame.width() / r.width()), frame.width()),
-              qBound(-1, qFloor(pos.y() * frame.height() / r.height()), frame.height())},
-             down, motion);
+        send(devicePoint(e->position(), r), down, motion);
     }
     void mousePressEvent(QMouseEvent *e) override {
         if (e->button() == Qt::LeftButton)
@@ -62,10 +66,25 @@ public:
         if (pressed && e->button() == Qt::LeftButton)
             pointer(e, false);
     }
+    void wheelEvent(QWheelEvent *e) override {
+        if (!pressed && !frame.isNull()) {
+            const auto r = area();
+            if (!r.isEmpty() && r.contains(e->position().toPoint())) {
+                const int dy = wheelPixels(*e, double(r.height()) / frame.height());
+                const auto p = devicePoint(e->position(), r);
+                if (dy && frame.rect().contains(p)) {
+                    wheel(p, dy);
+                    e->accept();
+                    return;
+                }
+            }
+        }
+        QWidget::wheelEvent(e);
+    }
 };
 
 SimulatorWindow::SimulatorWindow(Document &source, QWidget *parent)
-    : QWidget(parent, Qt::Window), project(source.project()), revision(source.revision()),
+    : QWidget(parent, Qt::Window), project(source.hostProject()), revision(source.revision()),
       points(source.dataPoints()), events(eventNames(source.resolvedProject())), sample(source.sample()),
       screenSize(source.size()) {
     setObjectName("firmwareSimulator");
@@ -127,9 +146,18 @@ SimulatorWindow::SimulatorWindow(Document &source, QWidget *parent)
     surface->setObjectName("firmwareSurface");
     surface->hide();
     surface->send = [this](QPoint p, bool down, bool motion) {
+        if (down && !motion && !animated && !inputAnimating)
+            elapsed.restart();
         enqueue("pointer " + QByteArray::number(p.x()) + " " + QByteArray::number(p.y()) +
                     (down ? " 1" : " 0"),
                 motion);
+    };
+    surface->wheel = [this](QPoint p, int dy) {
+        const auto prefix = "wheel " + QByteArray::number(p.x()) + " " + QByteArray::number(p.y()) + " ";
+        if (!commands.isEmpty() && commands.last().startsWith(prefix) &&
+            canMergeWheel(commands.last().mid(prefix.size()).toInt(), dy))
+            dy += commands.takeLast().mid(prefix.size()).toInt();
+        enqueue(prefix + QByteArray::number(qBound(-4096, dy, 4096)));
     };
     layout->addWidget(surface, 1);
     progress = new QProgressBar;
@@ -364,7 +392,8 @@ void SimulatorWindow::pump() {
         command = commands.dequeue();
     else if (token && !(payload = video.takePixels(&position)).isEmpty()) {
         command = "video " + QByteArray::number(token) + " " + QByteArray::number(payload.size());
-    } else if (elapsed.isValid() && elapsed.elapsed() >= 24 && (animated || surface->pressed)) {
+    } else if (elapsed.isValid() && elapsed.elapsed() >= 24 &&
+               (animated || inputAnimating || surface->pressed)) {
         command = "tick " + QByteArray::number(qMin<qint64>(3600000, elapsed.restart()));
     } else
         return;
@@ -386,8 +415,8 @@ void SimulatorWindow::receive() {
     if (split < 0 || input.size() < split + 1 + length)
         return;
     const auto fields = input.left(split).split(' ');
-    if (fields.size() != 11 || fields.first() != "FRAME" || fields[1].toInt() != length ||
-        input.size() != split + 1 + length) {
+    if ((fields.size() != 11 && !(fields.size() == 12 && fields.last() == "1")) ||
+        fields.first() != "FRAME" || fields[1].toInt() != length || input.size() != split + 1 + length) {
         fail("固件画面尺寸不匹配。");
         return;
     }
@@ -405,6 +434,7 @@ void SimulatorWindow::display(const QList<QByteArray> &fields, const QByteArray 
         fail("固件返回了无效页码。");
         return;
     }
+    inputAnimating = fields.size() == 12;
     // What the user did since the last frame, as the application would get it.
     const int event = fields[8].toInt();
     if (event >= 0 && event < events.size()) {

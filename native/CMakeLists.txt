@@ -72,6 +72,17 @@ if(WIN32)
   target_sources(LVGLStudio PRIVATE $<TARGET_OBJECTS:studio_icon>)
 endif()
 
+# The command line modes are one library, so the editor and studio-cli give
+# the same answers. studio-cli is a console program and never opens a window.
+studio_module(studio_commands app app/commands.cpp)
+target_link_libraries(studio_commands PUBLIC studio_toolchain studio_resources)
+target_link_libraries(LVGLStudio PRIVATE studio_commands)
+add_executable(studio-cli app/cli_main.cpp)
+set_target_properties(studio-cli PROPERTIES WIN32_EXECUTABLE FALSE)
+target_compile_definitions(studio-cli PRIVATE STUDIO_VERSION="${PROJECT_VERSION}")
+target_link_libraries(studio-cli PRIVATE studio_commands)
+studio_warnings(studio-cli)
+
 if(BUILD_TESTING)
   find_package(Qt6 REQUIRED COMPONENTS Test)
   add_subdirectory(tests/unit)

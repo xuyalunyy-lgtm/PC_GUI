@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "../firmware/hosts/list_scroll.h"
 #define STUDIO_USE_ALL 1
 #include "../firmware/shared/widget_factory.h"
 #include "../firmware/shared/widget_image.h"
@@ -443,6 +444,17 @@ int preview_pointer(preview_display *view, int x, int y, bool pressed) {
     }
     lv_refr_now(view->display);
     return view->clicked;
+}
+
+void preview_wheel(preview_display *view, int x, int y, int dy) {
+    if (view->down)
+        return;
+    studio_wheel_list(view->pointer, lv_obj_get_parent(view->screen), x, y, dy);
+    lv_refr_now(view->display);
+}
+
+bool preview_animating(preview_display *view) {
+    return studio_input_animating(view->pointer);
 }
 
 void preview_cancel_pointer(preview_display *view) {

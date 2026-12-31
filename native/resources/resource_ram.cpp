@@ -483,6 +483,9 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
         data = ((data + 3) & ~qint64(3)) + 8; // the last step of a number input
     data = (data + 3 + 3) & ~qint64(3);
     result.staticBytes = 32 + (events ? 4 : 0) + 32 * 8 + 16 * 16 + 16 + data + (video ? 8 : 0);
+    // Diagnostics: the counters, eight waiting reports and the log function.
+    if (scene["diagnostics"].toBool())
+        result.staticBytes += 320;
     result.lvglStatic = profile.lvglStatic(types);
     result.resident = result.lvglStatic + profile.bytes(3448, 6068); // initial LVGL heap, incl. TLSF
     QList<int> live;

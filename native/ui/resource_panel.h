@@ -53,6 +53,8 @@ private:
     QSortFilterProxyModel *sorted;
     QTextBrowser *details;
     quint64 serial = 0, revision = 0, compiledRevision = 0;
+    // The project as it was measured: another view of it is not a change of it.
+    quint64 compiledProject = 0;
     qint64 baselineFlash = 0, baselinePeak = 0, previousFlash = 0, previousPeak = 0;
     RamSettings previousSettings;
     qint64 measuredFlash = -1, measuredRam = -1;

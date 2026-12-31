@@ -142,6 +142,7 @@ void Verifier::start(const Document &source) {
     // The private verification snapshot has its own revision counter.
     sourceRevision = source.revision();
     sizeReported = false;
+    mismatch = false;
     workspace = std::make_shared<QTemporaryDir>(QDir::temp().filePath("lvgl-check-XXXXXX"));
     if (!workspace->isValid()) {
         finish(false, "无法建立核对临时目录，请检查权限和可用空间。\n" + workspace->errorString());
@@ -386,6 +387,7 @@ void Verifier::checkFrame() {
     const auto payload = QByteArray::fromRawData(frame.constData() + header.size(), pixels * 4);
     const auto difference = compare(reference, payload, *snapshot);
     if (!difference.isEmpty()) {
+        mismatch = true;
         finish(false, phase + "时发现差异。" + difference);
         return;
     }

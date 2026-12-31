@@ -8,6 +8,7 @@
 |---|---|---|
 | 修改布局或缩放算法 | [场景解析](../model/scene.cpp) | 组件覆写、透明图片、序列帧、两版画面对照 |
 | 编辑、撤销和恢复 | [工程模型](../model/document.cpp)、[编辑操作](../model/structure.cpp)、[草稿](../model/draft_store.cpp) | 当前页、选区、未保存标志、多个窗口的独立草稿 |
+| 显示或估算工程内容 | [工程模型](../model/document.h)的 `shownProject()`、`resolvedProject()`、`hostProject()` | 查看导出目标时读到的是该目标，编辑、保存、草稿和导出只读 `project()`。目标视图只读、目标消失后回到工程本身、导出文件不变，见[目标视图测试](../tests/unit/target_view_tests.cpp) |
 | 修改工作台 | [窗口](../ui/window/)、[主题](../ui/appearance.cpp)、[画布](../ui/canvas.cpp) | 浅深色、窄窗口、键盘焦点、停靠布局 |
 | 修改模拟器或验证程序 | [编译与进程通信](../toolchain/)、[固件宿主](../firmware/hosts/) | 两个独立预览进程、模拟器、严格编译和打包离线自检 |
 | 修改控件或生成器 | [导出器](../export/)、[固件](../firmware/) | 导出清单、页面栈、控件生命周期、两版实际 LVGL 运行 |

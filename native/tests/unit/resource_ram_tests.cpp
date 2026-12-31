@@ -396,6 +396,15 @@ private slots:
             QCOMPARE(estimate({reporting}, data).staticBytes, 624);
             QJsonObject stepper{{"type", "spinbox"}, {"w", 100}, {"h", 40}, {"event", "volume"}};
             QCOMPARE(estimate({stepper}, data).staticBytes, 636);
+            // Diagnostics keep their counters and waiting reports in static memory.
+            {
+                auto doc = scene({page("A", {})});
+                doc["lvgl"] = v8 ? "8.4.0" : "9.5.0";
+                doc["diagnostics"] = true;
+                QCOMPARE(estimateRam(doc, {"A"}).staticBytes, 580 + 320);
+                doc["diagnostics"] = false;
+                QCOMPARE(estimateRam(doc, {"A"}).staticBytes, 580);
+            }
 
             // A listener is one entry in an event list the control has
             // already, or the first entry of a new one.

@@ -22,3 +22,10 @@ studio_test(simulator studio_ui 300)
 studio_test(studio studio_ui 180)
 studio_test(appearance studio_ui 90)
 studio_test(recovery studio_model 120 studio_logging)
+studio_test(font_depth studio_ui 300)
+studio_test(target_view studio_ui 900)
+studio_test(interplay studio_ui 900)
+
+# This suite starts the two programs, which it does not link.
+studio_test(cli studio_commands 600)
+add_dependencies(studio_cli_tests studio-cli LVGLStudio)

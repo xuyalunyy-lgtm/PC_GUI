@@ -31,7 +31,7 @@ void Window::setupNavigation() {
     pgLayout->setContentsMargins(0, 0, 0, 0);
     splitter->addWidget(pagePanel);
     pagePanel->setVisible(!editingDefinition);
-    auto control = [](QHBoxLayout *row, Glyph shape, const QString &title) {
+    auto control = [this](QHBoxLayout *row, Glyph shape, const QString &title) {
         auto button = new QToolButton;
         button->setProperty("compact", true);
         auto action = new QAction(glyph(shape), title, button);
@@ -39,6 +39,8 @@ void Window::setupNavigation() {
         button->setDefaultAction(action);
         button->setAccessibleName(title);
         row->addWidget(button);
+        // Add page, page actions, delete layer: each of them edits the design.
+        editors.append(button);
         return button;
     };
     pageTools = new QWidget;

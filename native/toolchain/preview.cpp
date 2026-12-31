@@ -1,4 +1,5 @@
 #include "preview.h"
+#include "wheel.h"
 #include "executable.h"
 #include "../export/firmware_assets.h"
 #include <QCoreApplication>
@@ -176,6 +177,17 @@ void Preview::pointerMove(QPoint pos) {
         input.enqueue(move);
     pump();
 }
+void Preview::wheel(QPoint pos, int dy) {
+    if (!valid || pointerDown || model.mode() != Document::Running || !dy ||
+        !QRect(QPoint(), model.size()).contains(pos))
+        return;
+    // Fold high-rate touchpad deltas at the same location, preserving their sum.
+    if (!input.isEmpty() && input.last()["op"] == "wheel" && input.last()["x"] == pos.x() &&
+        input.last()["y"] == pos.y() && canMergeWheel(input.last()["dy"].toInt(), dy))
+        dy += input.takeLast()["dy"].toInt();
+    input.enqueue({{"op", "wheel"}, {"x", pos.x()}, {"y", pos.y()}, {"dy", qBound(-4096, dy, 4096)}});
+    pump();
+}
 void Preview::pump() {
     if (!worker || worker->state() != QProcess::Running || !inFlight.isEmpty())
         return;
@@ -209,7 +221,9 @@ void Preview::pump() {
                {"widgets", widgets},
                {"resetPointer", resetPointer},
                // Semi-transparent pixels blend differently from RGB565 + A8.
-               {"alpha565", firmware::imageFormat(model.project()).alpha == firmware::Pixels::Rgb565A8},
+               {"alpha565", firmware::imageFormat(model.shownProject()).alpha == firmware::Pixels::Rgb565A8},
+               // Glyphs are drawn with the levels the export stores.
+               {"fontBpp", firmware::glyphBits(model.shownProject())},
                {"fontPath", QDir(dir).filePath("fonts/SourceHanSansSC-Regular.otf")}};
         resetPointer = false;
     } else if (tickDue && animation.isActive() && model.mode() == Document::Running) {

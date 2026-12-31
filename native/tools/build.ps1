@@ -88,11 +88,11 @@ function Build-StudioTarget([string]$Source, [string]$Output, [string]$Release, 
     }
 }
 
-function Test-StudioDeployment([string]$Directory) {
+function Test-StudioDeployment([string]$Directory, [string]$Program = 'LVGLStudio.exe', [string]$Mode = '--self-test') {
     # Isolate the child from the toolchain so a missing DLL or platform plugin fails here.
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = Join-Path $Directory 'LVGLStudio.exe'
-    $start.Arguments = '--self-test'
+    $start.FileName = Join-Path $Directory $Program
+    $start.Arguments = $Mode
     $start.WorkingDirectory = $Directory
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -107,10 +107,10 @@ function Test-StudioDeployment([string]$Directory) {
     try {
         if (-not $child.WaitForExit(60000)) {
             $child.Kill()
-            throw 'LVGLStudio --self-test timed out after 60 seconds'
+            throw "$Program $Mode timed out after 60 seconds"
         }
         if ($child.ExitCode -ne 0) {
-            throw "LVGLStudio --self-test failed with exit code $($child.ExitCode)"
+            throw "$Program $Mode failed with exit code $($child.ExitCode)"
         }
     } finally {
         $child.Dispose()
@@ -153,7 +153,7 @@ try {
     }
 }
 
-Copy-StudioFiles $editor $app @('LVGLStudio.exe')
+Copy-StudioFiles $editor $app @('LVGLStudio.exe', 'studio-cli.exe')
 Copy-StudioFiles $studio $app @('preview84.exe', 'preview95.exe')
 Copy-StudioFiles (Join-Path $studio 'fonts') (Join-Path $app 'fonts') $fonts
 Copy-StudioFiles $qtBin $app @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll')
@@ -161,4 +161,5 @@ Copy-StudioFiles $mingw $app @('libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinp
 Copy-StudioFiles (Join-Path $plugins 'platforms') (Join-Path $app 'platforms') @('qwindows.dll', 'qoffscreen.dll')
 Copy-StudioFiles (Join-Path $plugins 'imageformats') (Join-Path $app 'imageformats') @('qjpeg.dll','qgif.dll')
 Test-StudioDeployment $app
+Test-StudioDeployment $app 'studio-cli.exe' '--version'
 Write-Output "Qt editor and preview workers verified: $(Join-Path $app 'LVGLStudio.exe')"

@@ -170,12 +170,12 @@ static void port_wake(void *context)
     ui_wanted = true;
 }
 
-static const studio_port_t port = {
+@LOG@static const studio_port_t port = {
     .context = NULL,
     .lock = port_lock,
     .unlock = port_unlock,
     .wake = port_wake,
-@STORAGE@};
+@STORAGE@@LOG_PORT@};
 
 /* Call from main() once the clocks, the display and the touch driver work. */
 void board_ui_run(void)
@@ -236,13 +236,13 @@ static void port_wake(void *context)
     if (ui_task) xTaskNotifyGive(ui_task);
 }
 @RTOS_FRAMES@
-static const studio_port_t port = {
+@LOG@static const studio_port_t port = {
     .context = NULL,
     .lock = port_lock,
     .unlock = port_unlock,
     .is_ui_thread = port_is_ui_thread,
     .wake = port_wake,
-@STORAGE@@RTOS_PORT@};
+@STORAGE@@RTOS_PORT@@LOG_PORT@};
 
 static void ui_task_main(void *argument)
 {
@@ -376,13 +376,13 @@ static void ui_sleep(uint32_t milliseconds)
     pthread_mutex_unlock(&wake_mutex);
 }
 @POSIX_FRAMES@
-static const studio_port_t port = {
+@LOG@static const studio_port_t port = {
     .context = NULL,
     .lock = port_lock,
     .unlock = port_unlock,
     .is_ui_thread = port_is_ui_thread,
     .wake = port_wake,
-@STORAGE@@POSIX_PORT@};
+@STORAGE@@POSIX_PORT@@LOG_PORT@};
 
 /* ---- A display that draws nowhere ---- */
 static uint8_t draw_buffer[STUDIO_WIDTH * 20 * 4];
@@ -465,6 +465,46 @@ int main(void)
 @POSIX_STOP@    printf("page %u, %u on the stack\n", (unsigned)studio_current_page(), (unsigned)studio_stack_size());
     return 0;
 }
+)";
+
+// ---- studio_port_t.log of the three platforms, for an export with diagnostics ----
+const char *const logBoard = R"(/* Diagnostics: the lines of the UI, and what a fault does.
+ * TODO: where a line goes, for example a UART or RTT:
+ *   #define BOARD_LOG(text) board_uart_puts(text)
+ * and what stops the program when the application called the UI against
+ * its rules. In the debugger a breakpoint shows the caller, in the field a
+ * reset is the usual answer. For a Cortex-M with CMSIS:
+ *   #define BOARD_FAULT() __BKPT(0)
+ *   #define BOARD_FAULT() NVIC_SystemReset()
+ * The two below do nothing: the call that was wrong still returns its error. */
+#ifndef BOARD_LOG
+#define BOARD_LOG(text) ((void)(text))
+#endif
+#ifndef BOARD_FAULT
+#define BOARD_FAULT() ((void)0)
+#endif
+
+/* @LOG_CALLER@ */
+static void port_log(void *context, studio_log_level_t level, const char *message)
+{
+    (void)context;
+    BOARD_LOG(message); /* one line, without a line end */
+    if (level == STUDIO_LOG_FAULT) BOARD_FAULT();
+}
+
+)";
+
+const char *const logPosix = R"(/* Diagnostics: the lines of the UI. Called by the UI thread only. */
+static void port_log(void *context, studio_log_level_t level, const char *message)
+{
+    static const char *const levels[] = {"fault", "error", "warning", "info"};
+    (void)context;
+    fprintf(stderr, "studio %s: %s\n", levels[level], message);
+    /* A fault means that the application called the UI against its rules.
+     * To stop at the first one, where a debugger shows the caller, end the
+     * program here: abort() from <stdlib.h>. */
+}
+
 )";
 
 const char *const posixFrames = R"(
@@ -689,8 +729,11 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
            "    studio_post(STUDIO_ROOT, 0); /* back to the first page */\n}\n";
 
     const QByteArray videoStep = video ? "        app_video_step();\n" : "";
+    // An export without diagnostics keeps its examples as they were.
+    const bool diagnostics = project["diagnostics"].toBool();
     auto fill = [&](const char *text, const QByteArray &storage) {
         return QByteArray(text)
+            .replace("@LOG_PORT@", diagnostics ? "    .log = port_log,\n" : "")
             .replace("@SCREEN@", screen)
             .replace("@VIDEO@", videoStep)
             .replace("@SAMPLE_DATA@", sampleData)
@@ -704,9 +747,15 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                                  "    .asset_unlock = port_asset_unlock,\n";
     files.insert("firmware/examples/app_example.h", header);
     files.insert("firmware/examples/app_example.c", app);
-    files.insert("firmware/examples/port_baremetal.c", fill(portBareMetal, storage));
+    auto boardLog = [&](const char *caller) {
+        return diagnostics ? QByteArray(logBoard).replace("@LOG_CALLER@", caller) : QByteArray();
+    };
+    files.insert("firmware/examples/port_baremetal.c",
+                 fill(portBareMetal, storage)
+                     .replace("@LOG@", boardLog("Called by the main loop only, never by an interrupt.")));
     files.insert("firmware/examples/port_freertos.c",
                  fill(portFreeRtos, storage)
+                     .replace("@LOG@", boardLog("Called by the UI task only."))
                      .replace("@RTOS_INCLUDE@", readAhead ? "#include \"semphr.h\"\n" : "")
                      .replace("@RTOS_FRAMES@", readAhead ? rtosFrames : "")
                      .replace("@RTOS_PORT@", readAhead ? framePort : QByteArray())
@@ -717,6 +766,7 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
                                         : ""));
     files.insert("firmware/examples/port_posix.c",
                  fill(QByteArray(portPosix).replace("@VIDEO@", "").constData(), storage)
+                     .replace("@LOG@", diagnostics ? logPosix : "")
                      .replace("@STORAGE_FILE@", readImages ? " examples/storage_stdio.c" : "")
                      .replace("@POSIX_FRAMES@", readAhead ? posixFrames : "")
                      .replace("@POSIX_PORT@", readAhead ? framePort : QByteArray())
@@ -785,6 +835,10 @@ QString emitIntegration(const QJsonObject &project, bool video, bool readImages,
             "同时使用 asset_open 时还要提供 asset_lock 和 asset_unlock。不提供 asset_pending 时仍由 UI 线程逐帧读取。\n");
     if (video)
         notes += QStringLiteral("- 视频：examples/video_pump.c 是取帧循环的示例，需要实现三个 board_ 函数。\n");
+    if (diagnostics)
+        notes += QStringLiteral(
+            "- 诊断信息：三个 port_ 示例里的 port_log 就是 studio_port_t.log 的写法，"
+            "说明见下面的“诊断信息”一节。\n");
     notes += QStringLiteral(
         "\nexamples 目录是示例，不在 ui_sources 里，也不需要加入工程：\n\n"
         "- app_example.c：本工程每个事件一个处理函数、每个数据点一行写入、页面切换的写法。\n"

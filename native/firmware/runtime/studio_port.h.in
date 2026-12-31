@@ -5,6 +5,14 @@
 #include <stdint.h>
 #include "core/studio_lvgl.h"
 
+/* How bad a line of the log is, the worst first. A fault means that the
+   application called the UI against its rules: the place to stop a debugger.
+   An error is something that failed around the UI, as storage or memory. A
+   warning is a request or a value that was refused. The rest is information. */
+typedef enum {
+    STUDIO_LOG_FAULT, STUDIO_LOG_ERROR, STUDIO_LOG_WARN, STUDIO_LOG_INFO
+} studio_log_level_t;
+
 /* What the UI needs from the platform. Every member is optional unless it
    says otherwise, and a board with one main loop passes NULL to
    studio_start. Nothing here is application logic: what the user does
@@ -34,6 +42,12 @@ typedef struct {
     /* UI thread: a project font for a requested pixel size. Returned fonts
        must remain valid until studio_stop. */
     const lv_font_t *(*font)(void *context, uint16_t pixels);
-@ASSET_PORT@} studio_port_t;
+@ASSET_PORT@    /* Diagnostics: one line of text, without a line end, valid during the
+       call. Called by the UI thread only, outside the critical section, and
+       only when the UI is compiled with STUDIO_DIAGNOSTICS. What another
+       task or an interrupt handler did wrong is reported by the next
+       studio_process. */
+    void (*log)(void *context, studio_log_level_t level, const char *message);
+} studio_port_t;
 
 #endif

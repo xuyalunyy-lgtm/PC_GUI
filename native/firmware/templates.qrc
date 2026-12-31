@@ -7,6 +7,7 @@
         <file alias="runtime/studio_runtime.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_runtime.c.in</file>
         <file alias="runtime/studio_message.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_message.c.in</file>
         <file alias="runtime/studio_data.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_data.c.in</file>
+        <file alias="runtime/studio_dictionary.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_dictionary.c.in</file>
         <file alias="runtime/studio_events.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_events.c.in</file>
         <file alias="runtime/studio_page_stack.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_page_stack.c.in</file>
         <file alias="runtime/studio_bindings.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_bindings.c.in</file>
@@ -18,6 +19,7 @@
         <file alias="runtime/studio_storage.h.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_storage.h.in</file>
         <file alias="runtime/glyphs.h.in">@STUDIO_FIRMWARE_DIR@/runtime/glyphs.h.in</file>
         <file alias="runtime/glyphs.c.in">@STUDIO_FIRMWARE_DIR@/runtime/glyphs.c.in</file>
+        <file alias="runtime/glyphs4.c.in">@STUDIO_FIRMWARE_DIR@/runtime/glyphs4.c.in</file>
         <file alias="runtime/widget_factory.h">@STUDIO_FIRMWARE_DIR@/shared/widget_factory.h</file>
         <file alias="runtime/widget_advanced.h">@STUDIO_FIRMWARE_DIR@/shared/widget_advanced.h</file>
         <file alias="runtime/widget_image.h">@STUDIO_FIRMWARE_DIR@/shared/widget_image.h</file>

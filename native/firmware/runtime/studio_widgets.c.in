@@ -141,7 +141,11 @@ static bool create_widget(lv_obj_t *root, const widget_t *w)
 #ifdef STUDIO_HAS_CONTENT_BINDING
 void studio_widget_content(lv_obj_t *obj, const widget_t *w, const char *text)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!studio_advanced_content(obj, w->kind, text, w->width, w->fg)) studio_diag_content_refused();
+#else
     studio_advanced_content(obj, w->kind, text, w->width, w->fg);
+#endif
 }
 #endif
 
@@ -185,7 +189,13 @@ int32_t studio_widget_read(lv_obj_t *obj, const widget_t *w, lv_event_t *event, 
 lv_obj_t *studio_build_page(uint16_t index)
 {
     const page_t *page = studio_pages[index];
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    studio_diag_build_begin();
+#endif
     lv_obj_t *root = lv_obj_create(studio_ctx.host);
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!root) studio_diag_build_failed(index, -1);
+#endif
     if (!root) return NULL;
     lv_obj_remove_style_all(root);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
@@ -199,6 +209,9 @@ lv_obj_t *studio_build_page(uint16_t index)
     lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
     for (uint16_t i = 0; i < page->count; ++i) {
         if (!create_widget(root, &page->widgets[i])) {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+            studio_diag_build_failed(index, i);
+#endif
             destroy_obj(root);
             return NULL;
         }
@@ -218,5 +231,8 @@ lv_obj_t *studio_build_page(uint16_t index)
     /* Everything the data center already knows, before the first draw. */
     studio_bind_page(root, page, NULL);
     lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    studio_diag_build_done();
+#endif
     return root;
 }

@@ -1,5 +1,6 @@
 #include "exporter.h"
 #include "c_literals.h"
+#include "dictionary.h"
 #include "font_export.h"
 #include "integration.h"
 #include "lvgl_config.h"
@@ -134,8 +135,9 @@ QString pixelLayout(firmware::Pixels pixels, const firmware::ImageFormat &format
 }
 
 bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
-                 bool sequences, bool readImages, bool readAhead, bool inPlace, const DataUse &data,
-                 const QByteArray &video, const firmware::ImageFormat &format, QString *error) {
+                 bool sequences, bool readImages, bool readAhead, bool inPlace, bool diagnostics,
+                 const DataUse &data, const QByteArray &video, const firmware::ImageFormat &format,
+                 int glyphBits, QString *error) {
     for (const QString path :
          {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c", "core/studio_message.c",
           "core/studio_page_stack.c", "core/studio_data.c", "bindings/studio_bindings.c",
@@ -198,6 +200,10 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         return false;
     if (labels)
         flags += "#define STUDIO_HAS_TEXT 1\n";
+    // Only a project with 4-bit fonts says so: the file of every other one
+    // stays as it was. assets/fonts/studio_fonts.c checks it.
+    if (glyphBits == 4)
+        flags += "#define STUDIO_GLYPH_BITS 4\n";
     if (images) {
         if (!installTemplate(files, "components/widget_image.h", "widget_image.h", error))
             return false;
@@ -225,6 +231,10 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         for (const auto &kind : controls)
             flags += "#define STUDIO_USE_" + kind.toLatin1().toUpper() + " 1\n";
     }
+    // Without the option nothing is written, so a compiler option can still
+    // switch the log and the counters on, and with it one can switch them off.
+    if (diagnostics)
+        flags += "#ifndef STUDIO_DIAGNOSTICS\n#define STUDIO_DIAGNOSTICS 1\n#endif\n";
     files.insert("firmware/core/studio_features.h", flags + "\n#endif\n");
     return true;
 }
@@ -609,8 +619,10 @@ struct MediaInfo {
     qint64 assetFile = 0;   // size of the image file of a project that reads its images
     bool readAhead = false; // its animations have their next frame read by another task
     bool inPlace = false;   // frames are read over the pixels on screen, with no staging buffer
+    bool diagnostics = false; // the UI is compiled with its log and its counters
     qint64 largestBlock = 0; // biggest pixel buffer taken from the LVGL heap: a read image or a video frame
     QMap<QString, VideoInfo> videos;
+    int glyphBits = 0; // 8 or 4 bits a pixel of the exported fonts, 0 without fonts
 };
 
 bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPath, MediaInfo &media,
@@ -636,7 +648,14 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     const auto swap = project["imageSwap"];
     if (!swap.isUndefined() && swap != "staged" && swap != "inplace")
         return fail(error, QStringLiteral("换帧方式 imageSwap 应为 staged 或 inplace。"));
+    const auto fontBpp = project["fontBpp"];
+    if (!fontBpp.isUndefined() && fontBpp != 4 && fontBpp != 8)
+        return fail(error, QStringLiteral("字库灰度 fontBpp 应为 4 或 8。"));
     const bool inPlace = swap == "inplace";
+    const auto diagnostics = project["diagnostics"];
+    if (!diagnostics.isUndefined() && !diagnostics.isBool())
+        return fail(error, QStringLiteral("诊断信息 diagnostics 应为 true 或 false。"));
+    media.diagnostics = diagnostics.toBool();
     media.format = firmware::imageFormat(project);
     const int width = project["width"].toInt(), height = project["height"].toInt();
     const int keep = project["keepParents"].toInt(1);
@@ -1011,8 +1030,14 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     media.assetFile = images.fileBytes();
     media.readAhead = readAhead && media.assetFile > 0;
     media.inPlace = inPlace && media.assetFile > 0;
+    // Text of any kind needs the project font. Where no glyph is exported
+    // there is nothing to store in either format: such a project draws its
+    // text, if it has any, with LVGL's default font.
+    const bool fonts = labels || !controls.isEmpty();
+    media.glyphBits = fonts && !sets.isEmpty() ? firmware::glyphBits(project) : 0;
     if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, media.assetFile > 0,
-                     media.readAhead, inPlace, use, video, media.format, error))
+                     media.readAhead, inPlace, media.diagnostics, use, video, media.format, media.glyphBits,
+                     error))
         return false;
     auto compat = load("studio_lvgl.h.in");
     if (compat.isEmpty())
@@ -1025,10 +1050,21 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     files.insert("firmware/core/studio_lv_conf.h",
                  firmware::lvglConfig({version, controls, labels, buttons, media.images,
                                        !media.videos.isEmpty(), media.format}));
-    if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error))
+    if (fonts && !emitFonts(sets, fontPath, files, error, media.glyphBits))
         return false;
     if (!images.write(files, simulatorAssets, error))
         return false;
+    // The data dictionary. A project without the switch gets none of it, and
+    // its header keeps the empty line the placeholder stands on.
+    const bool named = project["dictionary"].toBool();
+    header.replace("@DICTIONARY_API@", named ? dictionary::api() : QByteArray());
+    if (named) {
+        if (!installTemplate(files, "core/studio_dictionary.c", "studio_dictionary.c.in", error))
+            return false;
+        files["firmware/core/studio_dictionary.c"]
+            .replace("@DICTIONARY_DATA@", dictionary::dataRows(points))
+            .replace("@DICTIONARY_EVENTS@", dictionary::eventRows(events));
+    }
     files.insert(headerName, header);
     emitSourceList(files);
     return true;
@@ -1115,6 +1151,9 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
         return fail(error, QStringLiteral("无法锁定导出目录。"));
     const QString integration =
         emitIntegration(expanded, !media.videos.isEmpty(), media.assetFile > 0, media.readAhead, files);
+    // Beside firmware/: what the other end of a link needs to know.
+    const QString dictionaryNotes =
+        expanded["dictionary"].toBool() ? dictionary::emitFiles(expanded, files) : QString();
     emitSourceList(files);
     files.insert(checklist, {});
     QJsonObject previous;
@@ -1144,6 +1183,10 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     for (const auto &old : previous.keys())
         if (old.startsWith("firmware/") && !files.contains(old))
             notes += QStringLiteral("- 移除  %1（请同步移出固件编译列表）\n").arg(old);
+    // The dictionary files are in no build list.
+    for (const auto &old : dictionary::fileNames())
+        if (previous.contains(old) && !files.contains(old))
+            notes += QStringLiteral("- 移除  %1\n").arg(old);
     if (media.images) {
         const auto &format = media.format;
         const auto bytes = [](firmware::Pixels pixels) { return QString::number(firmware::pixelBytes(pixels)); };
@@ -1173,6 +1216,22 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
             notes += QStringLiteral("软件渲染时请在 lv_conf.h 保持 %1 为 1，否则无法编译。\n")
                          .arg(support.join("、"));
         }
+    }
+    // The notes of a project with 8-bit fonts stay as they were.
+    if (media.glyphBits == 4) {
+        notes += QStringLiteral("\n本工程的字库按 4 位灰度导出：每个像素 16 级，两个像素占 1 字节，"
+                                "字形数据约为 8 位字库的一半，排列与 LVGL 自带的 4 位字体相同。"
+                                "文字边缘的过渡比 8 位略粗");
+        // A target may have chosen on its own: the editor shows its levels
+        // while that target is viewed, and its setting is in the dialog of
+        // the targets.
+        notes += project.contains("target")
+                     ? QStringLiteral("。在编辑器的工具栏选中这个目标查看时，"
+                                      "画布、预览和逐页核对按同样的 16 级显示。"
+                                      "要改回 8 位，在“导出目标…”里这个目标的“字库灰度”列选择；"
+                                      "该列是“跟随工程”时，在页面属性的“字库灰度”里选择。\n")
+                     : QStringLiteral("，编辑器的预览和逐页核对按同样的 16 级显示。"
+                                      "要改回 8 位，在页面属性的“字库灰度”里选择。\n");
     }
     if (media.assetFile > 0)
         notes +=
@@ -1237,6 +1296,7 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     notes += QStringLiteral("\n初始化 LVGL 后调用 studio_start，在 UI 循环中调用 studio_process。"
                             "按 studio_ui.h 配置平台回调，使用 studio_post 投递数据与页面请求。"
                             "文字所需的字形已随代码生成，可选用自定义字库。\n");
+    notes += dictionaryNotes;
     if (!media.videos.isEmpty()) {
         notes += QStringLiteral("\n## 视频接入\n\n默认显示封面，生成目录不含 MP4 文件或解码器。"
                                 "板端需按下列 ID 提供媒体文件和解码服务。\n\n");
@@ -1285,6 +1345,39 @@ studio_status_t pump_video(void)
 帧提交同步复制，返回后可归还解码缓冲。STUDIO_STALE 表示已丢弃过期帧。播放结束可用 studio_video_frame(video.token, NULL, 0) 恢复封面。成功后查询可获得新 token，恢复失败返回 STUDIO_BUILD_FAILED，可用原 token 重试。隐藏控件或离开页面后旧 token 始终失效。若需停留在封面，请在板端等待下一次播放请求再启动解码。
 )");
     }
+    // Only an export with the option says anything about it, so the notes of
+    // every other project stay as they were.
+    if (media.diagnostics)
+        notes += QStringLiteral(
+            "\n## 诊断信息\n\n"
+            "本次导出打开了诊断信息：core/studio_features.h 定义了 STUDIO_DIAGNOSTICS。界面出问题时把原因逐行交给 "
+            "studio_port_t.log，并统计运行情况，供 studio_stats 读取。量产时在页面属性里取消“诊断信息”后重新导出，"
+            "或者给编译器加 -DSTUDIO_DIAGNOSTICS=0，日志代码、消息文本和计数器就都不参与编译。\n\n"
+            "- 日志函数：void log(void *context, studio_log_level_t level, const char *message)。"
+            "每次一行英文文本，不带换行，只在调用期间有效，不使用 printf。它只在 UI 线程里、临界区之外被调用，"
+            "不会在其他任务或中断里被调用：别的任务或中断里写入被拒绝、请求队列已满这类情况先记下来，"
+            "由下一次 studio_process 报告；界面停止期间发生的调用由下一次 studio_start 报告。"
+            "留到下一次 studio_process 报告的内容最多保留 8 条，其中连续重复的合并成一条并注明次数；"
+            "UI 线程里的函数当场报告的内容每次调用一行，不合并。\n"
+            "- STUDIO_LOG_FAULT：业务代码违反了接口约定，例如编号越界、必需的指针为空、在别的线程调用 UI 线程的函数、"
+            "启动前或停止后调用、在事件处理函数里调用 studio_process。消息以函数名开头，"
+            "例如 studio_post: page 7 out of range。函数照常返回原来的错误码，界面不会自行停机。"
+            "调试时在日志函数里对这一级打断点，量产时可以选择复位，写法见 examples 里三个 port_ 示例的 port_log。\n"
+            "- STUDIO_LOG_ERROR：环境出了问题，例如存储读取失败、内存不足、图片文件不属于本次导出、页面创建失败。"
+            "例如 page 3 build failed: out of memory at widget 12。\n"
+            "- STUDIO_LOG_WARN：数值或请求被拒绝或丢弃，界面继续运行，例如 data 5: value 300 outside 0..100、"
+            "request queue full: 2 dropped，以及读取失败后的重试。\n"
+            "- STUDIO_LOG_INFO：运行记录，例如 page 2 shown、stopped。\n"
+            "- 统计：在 UI 线程里调用 studio_stats(&stats)，得到本次 studio_start 以来的计数，停止后仍可读取。"
+            "data_accepted、data_rejected 是数据写入成功和被拒绝的次数；events 是界面上报的事件数，"
+            "无论是否注册了处理函数；"
+            "page_builds、page_build_failures 是页面创建成功和失败的次数；queue_peak 是请求队列里同时等待的最多请求数，"
+            "requests_dropped 是因队列已满被丢弃的请求数；asset_reads 是 read_asset 的调用次数，"
+            "asset_retries 是关闭重开后再读的次数，asset_failures 是最终失败的读取次数；"
+            "longest_build_ms、longest_process_ms 是最慢的一次页面创建和最慢的一次 studio_process，"
+            "单位是 lv_tick_get 的毫秒；heap_peak 是 lv_init 以来 LVGL 堆的最高占用字节数，"
+            "只有使用 LVGL 自带分配器时才有，否则为 0。\n"
+            "- 代价：Cortex-M 上按 -Os 编译约多 4 KB 代码和 0.3 KB RAM。\n");
     files[checklist] = notes.toUtf8();
     hashes.insert(checklist, digest(files[checklist]));
     files.insert(manifest, QJsonDocument(QJsonObject{{"files", hashes}}).toJson());

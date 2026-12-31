@@ -2,11 +2,13 @@
 #include "appearance.h"
 #include "catalog.h"
 #include "resource_panel.h"
+#include "scene.h"
 #include <QApplication>
 #include <QColorDialog>
 #include <QDialogButtonBox>
 #include <QDir>
 #include <QEnterEvent>
+#include <QJsonArray>
 #include <QScrollBar>
 #include <QSettings>
 #include <QStatusBar>
@@ -185,6 +187,48 @@ private slots:
         emit swap->activated(swap->currentIndex());
         QVERIFY(!doc.changeProject({{"imageSwap", "overwrite"}}));
         QCOMPARE(doc.project()["imageSwap"].toString(), QString("inplace"));
+        // Diagnostics of the generated code: one switch for the project and
+        // all its export targets. Off is not stored.
+        {
+            auto diagnostics = pane->findChild<QCheckBox *>("diagnostics");
+            QVERIFY(diagnostics && !diagnostics->isChecked());
+            QVERIFY(diagnostics->toolTip().contains("STUDIO_DIAGNOSTICS") &&
+                    diagnostics->toolTip().contains("KB"));
+            QLabel *caption = nullptr;
+            for (auto form : pane->findChildren<QFormLayout *>())
+                if (auto label = qobject_cast<QLabel *>(form->labelForField(diagnostics)))
+                    caption = label;
+            QVERIFY(caption && caption->text() == QString("诊断信息"));
+            diagnostics->click();
+            QCOMPARE(doc.project()["diagnostics"], QJsonValue(true));
+            QVERIFY(diagnostics->isChecked());
+            doc.undo.undo();
+            QVERIFY(!doc.project().contains("diagnostics") && !diagnostics->isChecked());
+            doc.undo.redo();
+            QVERIFY(doc.project()["diagnostics"].toBool() && diagnostics->isChecked());
+            // The project file keeps it.
+            QTemporaryDir files;
+            QString problem;
+            Document copy, restored;
+            QVERIFY(copy.load(doc.project(), &problem));
+            QVERIFY2(copy.save(files.filePath("diagnostics.json"), &problem), qPrintable(problem));
+            QVERIFY2(restored.open(files.filePath("diagnostics.json"), &problem), qPrintable(problem));
+            QCOMPARE(restored.project()["diagnostics"], QJsonValue(true));
+            QCOMPARE(restored.project(), doc.project());
+            // Every target is exported with it: a target has no switch of its own.
+            QVERIFY(
+                doc.changeProject({{"targets", QJsonArray{QJsonObject{{"name", "board"}, {"width", 240}}}}}));
+            QCOMPARE(targetProject(doc.project(), "board")["diagnostics"], QJsonValue(true));
+            QVERIFY(!doc.changeProject(
+                {{"targets", QJsonArray{QJsonObject{{"name", "board"}, {"diagnostics", false}}}}}));
+            QVERIFY(doc.changeProject({{"targets", QJsonValue::Null}}));
+            QVERIFY(!doc.changeProject({{"diagnostics", "yes"}}));
+            QVERIFY(!doc.changeProject({{"diagnostics", 1}}));
+            diagnostics->click();
+            QVERIFY(!doc.project().contains("diagnostics") && !diagnostics->isChecked());
+            diagnostics->click();
+            QVERIFY(doc.project()["diagnostics"].toBool());
+        }
         width->setValue(420);
         QCOMPARE(doc.size().width(), 420);
         color->setText("#bfcfee");

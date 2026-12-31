@@ -326,7 +326,9 @@ qint64 coverBytes(const Library &library) {
 
 // Keep the original media routes and their page indices stable. The overview
 // is a second-level destination, with no duplicate covers or video frames.
-void addAlbumIndex(QJsonArray &pages, const Library &library, const QJsonObject &grid, int total) {
+void addAlbumIndex(QJsonArray &pages, const Library &library, const QJsonObject &grid,
+                   const QStringList &assetsInOrder) {
+    const auto total = assetsInOrder.size();
     auto entry = button("showOverview", {492, 11, 128, 44}, "overview", "影集总览");
     entry["fg"] = accent;
     entry["fontSize"] = 20;
@@ -353,18 +355,21 @@ void addAlbumIndex(QJsonArray &pages, const Library &library, const QJsonObject 
     }
     rows.append(QString("合计\t%1\t%2").arg(library.size()).arg(total));
 
-    auto list = makeWidget("workList", "list", {20, 136, 248, 280}, titles.join('\n'), ink, paper, 22);
+    auto assets = makeWidget("assetList", "list", {20, 116, 334, 334}, assetsInOrder.join('\n'), ink, paper, 20);
+    assets["name"] = "素材清单";
+    assets["event"] = "asset_selected";
+    auto list = makeWidget("workList", "list", {374, 116, 246, 115}, titles.join('\n'), ink, paper, 18);
     list["name"] = "作品列表";
     list["event"] = "work_selected";
-    auto table = makeWidget("assetTable", "table", {292, 136, 328, 280}, rows.join('\n'), ink, paper, 22);
+    auto table = makeWidget("assetTable", "table", {374, 266, 246, 196}, rows.join('\n'), ink, paper, 16);
     table["name"] = "素材分类统计";
     table["radius"] = 0;
-    pages.append(
-        page("overview", "  影集总览",
-             {header(2, "影集总览"), label("worksTitle", {20, 76, 96, 52}, "作品目录", 22),
-              label("worksCount", {178, 76, 90, 52}, QString("%1 部").arg(library.size()), 18, muted),
-              label("assetsTitle", {292, 76, 96, 52}, "素材统计", 22),
-              label("assetsCount", {530, 76, 90, 52}, QString("%1 份").arg(total), 18, muted), list, table}));
+    pages.append(page("overview", "  影集总览",
+                      {header(2, "影集总览"), label("listTitle", {18, 68, 88, 48}, "素材清单", 21),
+                       label("assetsCount", {290, 68, 64, 48}, QString("%1 份").arg(total), 17, muted),
+                       label("worksTitle", {372, 68, 88, 48}, "作品目录", 21),
+                       label("worksCount", {566, 68, 54, 48}, QString("%1 部").arg(library.size()), 17, muted),
+                       label("assetsTitle", {372, 231, 88, 35}, "素材统计", 21), assets, list, table}));
 }
 
 QJsonObject buildLibrary(const Library &library) {
@@ -384,7 +389,8 @@ QJsonObject buildLibrary(const Library &library) {
 
     const int columns = albumColumns(library);
     const int tileWidth = tileArt(columns).width();
-    int book = 0, total = 0;
+    int book = 0;
+    QStringList assetsInOrder;
     for (auto it = library.cbegin(); it != library.cend(); ++it) {
         const auto &series = it.value();
         const QString title = it.key(), id = "work" + QString::number(++book);
@@ -407,7 +413,6 @@ QJsonObject buildLibrary(const Library &library) {
                     vertical = &src;
             }
         }
-        total += count;
         // Images and captions do not intercept input. The full tile underneath
         // is a single real LVGL button with a page-stack action.
         QJsonArray tile{button("open", {0, 0, tileWidth, 190}, id, {}, ink),
@@ -455,6 +460,9 @@ QJsonObject buildLibrary(const Library &library) {
             const auto [rows, width, thumbWidth, thumbHeight] = thumbnailLayout(assets);
             for (int j = 0; j < n; ++j) {
                 const auto &item = assets.at(j);
+                // Use the same order as the detail pages. No extra thumbnails or video data.
+                assetsInOrder.append(serial(assetsInOrder.size()) + "   " + title.simplified() + " · " +
+                                     item.name.simplified());
                 const auto key = target + "_item" + QString::number(j + 1);
                 const auto time = QTime::fromMSecsSinceStartOfDay(int(item.durationMs))
                                       .toString(item.durationMs >= 3600000 ? "hh:mm:ss" : "mm:ss");
@@ -509,7 +517,7 @@ QJsonObject buildLibrary(const Library &library) {
     grid["layout"] = "grid";
     grid["gap"] = 12;
     grid["columns"] = columns;
-    addAlbumIndex(pages, library, grid, total);
+    addAlbumIndex(pages, library, grid, assetsInOrder);
     project["pages"] = pages;
     return project;
 }

@@ -42,4 +42,9 @@ PackedImage packImage(const QJsonObject &widget, const ImageFormat &format);
 // points: the data points of the project, for the text a bound label may show.
 void collectGlyphs(const QJsonObject &widget, const QJsonArray &siblings, const QList<DataPoint> &points,
                    CharacterSets &sets);
+// "fontBpp" of the project: the bits a pixel of a stored glyph takes. 4 keeps
+// 16 levels in half the bytes. Projects without the key keep their 8 bits.
+inline int glyphBits(const QJsonObject &project) {
+    return project["fontBpp"].toInt(8) == 4 ? 4 : 8;
+}
 } // namespace studio::firmware

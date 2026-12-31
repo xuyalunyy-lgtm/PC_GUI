@@ -3,6 +3,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
+#include <QSet>
 #include <cstdio>
 #include <stdexcept>
 
@@ -125,6 +126,36 @@ void exercise(QProcess &worker, const QString &version, const QString &fontPath)
     control["fontSize"] = 12;
     control["min"] = 0;
     control["max"] = 100;
+    {
+        auto list = control;
+        list["type"] = "list";
+        QStringList rows;
+        for (int i = 0; i < 128; ++i)
+            rows.append(QString::number(i));
+        list["text"] = rows.join('\n');
+        const auto top = pixels(render({list}));
+        auto wheel = [&](int dy, int x = 40) {
+            const auto reply = request("wheel", {{"x", x}, {"y", 22}, {"dy", dy}});
+            CHECK(reply["clicked"] == "");
+            return pixels(reply);
+        };
+        CHECK(wheel(-80, 1) == top);
+        CHECK(wheel(80) == top);
+        const auto bottom = wheel(-4096);
+        CHECK(bottom != top && wheel(-80) == bottom);
+        CHECK(wheel(4096) == top);
+        request("wheel", {{"x", 40}, {"y", 22}, {"dy", -4097}}, false);
+        request("pointer", {{"x", 40}, {"y", 45}, {"pressed", true}});
+        request("pointer", {{"x", 40}, {"y", 24}, {"pressed", true}});
+        request("pointer", {{"x", 40}, {"y", 9}, {"pressed", true}});
+        const auto release = request("pointer", {{"x", 40}, {"y", 9}, {"pressed", false}});
+        CHECK(release["clicked"] == "");
+        auto settled = release;
+        for (int i = 0; i < 150 && settled["animating"].toBool(); ++i)
+            settled = request("tick", {{"ms", 20}});
+        CHECK(settled["animating"] == false && pixels(settled) != top);
+        CHECK(wheel(4096) == top);
+    }
     for (auto type : {"bar",      "slider",   "switch",  "checkbox", "arc",       "led",   "spinbox",
                       "textarea", "dropdown", "roller",  "spinner",  "line",      "list",  "table",
                       "chart",    "keyboard", "tabview", "tileview", "spangroup", "scale", "meter"}) {
@@ -505,6 +536,66 @@ void exerciseBinary(QProcess &worker, const QString &version) {
     CHECK(exchange("video", {{"id", "screen"}}, poster) == start);
     exchange("hello", {});
 }
+
+// A project with 4-bit fonts ("fontBpp": 4): the glyphs are drawn with the 16
+// levels of coverage the export stores.
+void exerciseGlyphDepth(QProcess &worker, const QString &version, const QString &fontPath) {
+    int seq = 0;
+    const int width = 220, height = 48;
+    auto request = [&](QString op, QJsonObject args, bool ok = true) {
+        args["session"] = "glyphs";
+        args["revision"] = 1;
+        args["page"] = "home";
+        args["op"] = op;
+        args["seq"] = ++seq;
+        return send(worker, version, args, ok);
+    };
+    request("hello", {});
+    // White on black: the colour of a pixel says how much of it the glyph covers.
+    QJsonObject label{{"type", "label"}, {"id", "text"},    {"x", 0},          {"y", 0},
+                      {"w", width},      {"h", height},     {"visible", true}, {"fontSize", 28},
+                      {"bg", "#000000"}, {"fg", "#ffffff"}, {"opacity", 0},    {"radius", 0}};
+    label["text"] = QString::fromUtf8(u8"灰度 48 级 0123");
+    auto frame = [&](const QJsonValue &depth, bool ok = true) {
+        QJsonObject args{{"widgets", QJsonArray{label}},
+                         {"bg", "#000000"},
+                         {"fontPath", fontPath},
+                         {"width", width},
+                         {"height", height}};
+        if (!depth.isUndefined())
+            args["fontBpp"] = depth;
+        const auto reply = request("render", args, ok);
+        return QByteArray::fromBase64(reply["rgba"].toString().toLatin1());
+    };
+    auto shades = [&](const QByteArray &rgba) {
+        CHECK(rgba.size() == width * height * 4);
+        QSet<QByteArray> colours;
+        for (qsizetype at = 0; at < rgba.size(); at += 4)
+            colours.insert(rgba.mid(at, 4));
+        return int(colours.size());
+    };
+    const auto plain = frame(QJsonValue::Undefined);
+    // Smooth edges take more levels than a 4-bit glyph has.
+    CHECK(shades(plain) > 16);
+    CHECK(frame(8) == plain);
+    const auto half = frame(4);
+    CHECK(half != plain);
+    CHECK(shades(half) > 4 && shades(half) <= 16);
+    // The same text: no pixel moves further than rounding to a level takes it.
+    int moved = 0;
+    for (qsizetype at = 0; at < half.size(); at += 4) {
+        CHECK(qAbs(int(uchar(plain[at])) - int(uchar(half[at]))) <= 32);
+        moved += plain[at] != half[at];
+    }
+    CHECK(moved > 50);
+    // Neither 4 nor 8: refused, and the scene stays.
+    for (const auto &invalid : QJsonArray{0, 2, 5, 16, 4.5, "4", true, QJsonValue::Null})
+        frame(invalid, false);
+    CHECK(frame(4) == half);
+    CHECK(frame(8) == plain);
+    CHECK(frame(4) == half);
+    request("hello", {});
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -518,6 +609,7 @@ int main(int argc, char **argv) {
         CHECK(worker.waitForStarted());
         exerciseBinary(worker, app.arguments()[2]);
         exercise(worker, app.arguments()[2], app.arguments()[3]);
+        exerciseGlyphDepth(worker, app.arguments()[2], app.arguments()[3]);
         worker.closeWriteChannel();
         CHECK(worker.waitForFinished());
         CHECK(worker.exitStatus() == QProcess::NormalExit && worker.exitCode() == 0);

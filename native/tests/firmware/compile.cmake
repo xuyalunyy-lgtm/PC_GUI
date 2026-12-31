@@ -61,6 +61,11 @@ foreach(other IN ITEMS clang arm-none-eabi-gcc tcc)
       COMMAND "${compiler_${other}}" ${strict} ${OPTIONS} "-I${CONFIG}" "-I${LAYOUT}" ${mode}
         "${LAYOUT}/studio_ui_all.c"
       COMMAND_ERROR_IS_FATAL ANY)
+    # The same with the log and the counters, switched on by the compiler option.
+    execute_process(
+      COMMAND "${compiler_${other}}" ${strict} ${OPTIONS} -DSTUDIO_DIAGNOSTICS=1 "-I${CONFIG}" "-I${LAYOUT}"
+        ${mode} "${LAYOUT}/studio_ui_all.c"
+      COMMAND_ERROR_IS_FATAL ANY)
   endif()
 endforeach()
 find_program(compiler_cxx NAMES g++ c++)
@@ -71,6 +76,33 @@ if(compiler_cxx)
     COMMAND "${compiler_cxx}" -std=c++11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
       "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "${examples}/headers.cpp"
     COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
+# The data dictionary, where the export has one. studio_dictionary.h beside
+# firmware/ is for the firmware at the other end of a link: it compiles on
+# its own as C99 and as C++11, with nothing of LVGL or of the UI in reach.
+# The header of the bridge examples is valid C++ like the public ones.
+if(EXISTS "${LAYOUT}/../studio_dictionary.h")
+  # Twice: the second time its guard has to hold.
+  set(alone "#include \"studio_dictionary.h\"\n#include \"studio_dictionary.h\"\nint main(void) { return 0; }\n")
+  file(WRITE "${examples}/dictionary.c" "${alone}")
+  execute_process(
+    COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror "-I${LAYOUT}/.."
+      -fsyntax-only "${examples}/dictionary.c"
+    COMMAND_ERROR_IS_FATAL ANY)
+  if(compiler_cxx)
+    file(WRITE "${examples}/dictionary.cpp" "${alone}")
+    execute_process(
+      COMMAND "${compiler_cxx}" -std=c++11 -Wall -Wextra -Wpedantic -Werror "-I${LAYOUT}/.."
+        -fsyntax-only "${examples}/dictionary.cpp"
+      COMMAND_ERROR_IS_FATAL ANY)
+    file(WRITE "${examples}/bridge.cpp"
+      "#include \"examples/bridge.h\"\nint main() { return STUDIO_TYPE_TEXT == 2 ? 0 : 1; }\n")
+    execute_process(
+      COMMAND "${compiler_cxx}" -std=c++11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+        "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "${examples}/bridge.cpp"
+      COMMAND_ERROR_IS_FATAL ANY)
+  endif()
 endif()
 
 # The POSIX example is a whole program. Build and run it where threads exist.
@@ -107,6 +139,15 @@ endif()
 execute_process(
   COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS} -DSTUDIO_LV_CONF_TRIM=1
     "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "@${RUNNER}.rsp"
+  WORKING_DIRECTORY "${LAYOUT}"
+  COMMAND_ERROR_IS_FATAL ANY)
+
+# With the log and the counters, switched on by the compiler option as an
+# integrator may do it without exporting again: every source alone, and all
+# of them as one translation unit.
+execute_process(
+  COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS} -DSTUDIO_DIAGNOSTICS=1
+    "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "@${RUNNER}.rsp" studio_ui_all.c
   WORKING_DIRECTORY "${LAYOUT}"
   COMMAND_ERROR_IS_FATAL ANY)
 

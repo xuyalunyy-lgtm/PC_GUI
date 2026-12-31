@@ -4,6 +4,7 @@
 #include "catalog.h"
 #include "simulator.h"
 
+#include <QApplication>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QMenuBar>
@@ -83,6 +84,24 @@ void Window::setupToolbar() {
     connect(fit, &QAction::triggered, this, [this] {
         auto s = viewport->viewport()->size() - QSize(44, 44);
         doc.setZoom(qMin(s.width() * 100 / doc.size().width(), s.height() * 100 / doc.size().height()));
+    });
+    viewTarget = new QComboBox;
+    viewTarget->setObjectName("viewTarget");
+    viewTarget->setAccessibleName("查看导出目标");
+    viewTarget->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    viewTarget->addItem("工程本身", QString());
+    viewTarget->setToolTip(
+        "查看工程本身或它的一个导出目标。选中目标后，画布、预览、试运行、资源估算、逐页核对和"
+        "独立模拟器都按该目标的屏幕尺寸、LVGL 版本、图片设置和字库灰度显示，此时只读。"
+        "保存的仍是工程，导出的仍是全部目标");
+    viewTargetAction = bar->addWidget(viewTarget);
+    connect(viewTarget, &QComboBox::activated, this, [this](int row) {
+        // The design is resolved again for the target, images included.
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const bool shown = doc.setViewTarget(viewTarget->itemData(row).toString());
+        QApplication::restoreOverrideCursor();
+        if (!shown)
+            refreshViewTarget();
     });
     auto stretch = new QWidget;
     stretch->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);

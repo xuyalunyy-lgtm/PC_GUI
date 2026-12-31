@@ -28,11 +28,28 @@ target_compile_features(app PRIVATE c_std_99)
 
 `更新清单.md` 列出新增、修改、未变、移除项。`.studio-export.json` 记录上次交付摘要。两项留在导出目录，均无需加入固件。再次导出时只写变化或缺失的文件，过期项须在旧清单中且内容未手改。业务文件放在独立目录。
 
+开启了[数据字典](#数据字典)的工程，导出目录里另有 `studio_dictionary.csv`、`studio_dictionary.json` 和 `studio_dictionary.h` 三个文件，与 `firmware/` 并列。它们交给链路另一端使用，不加入本机固件，同样记入交付记录和更新清单。
+
 导出中断后，重新选择同一目录导出即可继续。编辑器在目录锁内检查 `.studio-export.pending` 的前后两份交付记录，最后一份清单尚未发布时先恢复上次交付，清单已发布时保留新版并清理备份。请勿修改或删除事务目录。旧版遗留的 `.part` 文件仅在对应的临时目录、完整清单和摘要都可核实时自动恢复。检测到文件手改、未知文件、链接或无法核实的交付记录时会停止并提示核对。
 
 强制退出也可能在准备文件或清理备份时留下 `.studio-<32 位十六进制数>` 目录。下次导出到同一目录时，即使没有文件变化，编辑器也会按事务记录或已知交付摘要回收可核实的副本。新版本将写入中的文件单独标记，重新导出相同内容时可以按字节核对并清理未写完的部分。无法确认归属、被手改或含链接的残留会保留在原处，不会覆盖当前固件，也不会阻止下一次导出。
 
-导出器在 Qt GUI 环境下按字号收集项目文字和数据绑定所需的字符（格式文字、数字、小数点，文本数据点另加 ASCII 可见字符和 `chars` 中列出的字符），用与预览相同的栅格化函数生成 A8 字形。默认读取应用旁的 `fonts/SourceHanSansSC-Regular.otf`，对应许可证写在 C 文件里。也可以用第四个参数指定字体文件，缺字会报告码点和字号。固件运行时直接读取常量字形，无需字体文件或 Qt。可选的 `studio_port_t.font` 允许固件按像素字号提供另一套字库，返回空指针时仍使用导出的子集。
+导出器在 Qt GUI 环境下按字号收集项目文字和数据绑定所需的字符（格式文字、数字、小数点，文本数据点另加 ASCII 可见字符和 `chars` 中列出的字符），用与预览相同的栅格化函数生成 A8 字形（选了 4 位字库灰度时再取整成 16 级，见下文“字库灰度”）。默认读取应用旁的 `fonts/SourceHanSansSC-Regular.otf`，对应许可证写在 C 文件里。也可以用第四个参数指定字体文件，缺字会报告码点和字号。固件运行时直接读取常量字形，无需字体文件或 Qt。可选的 `studio_port_t.font` 允许固件按像素字号提供另一套字库，返回空指针时仍使用导出的子集。
+
+### 字库灰度
+
+字库通常是生成代码里最大的一块。页面属性的“字库灰度”决定字形的每个像素存多少位，工程里为顶层的 `"fontBpp"`，选 4 位可以把字形数据减掉近一半。
+
+| `fontBpp` | 每个像素 | 一个字形的字节数 | 显示效果 |
+|---|---|---|---|
+| 缺省或 `8` | 8 位，256 级 | 宽 × 高 | 文字边缘最平滑 |
+| `4` | 4 位，16 级 | (宽 × 高 × 4 + 7) / 8，约为 8 位的一半 | 边缘的过渡略粗，小字号和细笔画上更容易看出来 |
+
+- 4 位字形的排列与 LVGL 自带的 4 位字体相同：两个像素占一个字节，左边的像素在高 4 位，一个字形的各行首尾相接，不按字节对齐，每个字形从整字节开始。覆盖率 v（0 至 255）按 `(v × 15 + 127) / 255` 取整成 0 至 15 的级别 n，LVGL 把它当作 n × 17 绘制。
+- LVGL 8.3 和 8.4 报告 `bpp` 为 4，直接从存储的字节绘制。LVGL 9.1 至 9.5 与内置 4 位字体的做法一样：报告 `LV_FONT_GLYPH_FORMAT_A4`，绘制时展开到 LVGL 提供的 A8 缓冲；9.3 起渲染器索取原始字形（`req_raw_bitmap`）时返回存储的 4 位数据，`stride` 为 0（各行不按字节对齐）。运行时的 RAM 占用与 8 位字库相同。
+- 选 4 位的工程在 `core/studio_features.h` 里多一行 `#define STUDIO_GLYPH_BITS 4`，`assets/fonts/studio_fonts.c` 里只有 4 位的回调。没有 `fontBpp` 或写 8 的工程，导出结果与没有这个选项时逐字节相同，里面没有 4 位的代码。两种字库的文件名相同，切换后请整体替换导出的文件，不要只换其中几个。为防止漏换，字库的符号名不同：8 位是 `studio_face_<字号>`，4 位是 `studio_face4_<字号>`，两种文件混在一起时链接会报找不到符号，不会画出错乱的文字。没有导出字形的工程（例如只有进度条）不受这个选项影响，导出结果不变。
+- 预览、“核对导出”和资源面板的 Flash 估算都按所选灰度计算。预览把字形取整到同样的 16 级，所以仍与编译后的固件逐像素一致。更新清单会写明字库是 4 位。
+- 导出目标可以各自设置 `fontBpp`，见“导出目标”。在工具栏选中某个目标查看时，画布、预览、逐页核对和独立模拟器按该目标的灰度显示。`studio_port_t.font` 提供的外接字库不受这个选项影响。
 
 ## 控件、组件和图片
 
@@ -170,7 +187,7 @@ target_compile_features(app PRIVATE c_std_99)
 
 ### 数据点
 
-工程顶层的 `data` 数组定义数据点，编辑器在“管理数据点…”里维护。`temperature`（整数）、`alarm`、`door`（开关）三个内置数据点始终存在，编号 0、1、2，其后按工程里的顺序编号。
+工程顶层的 `data` 数组定义数据点，编辑器在“管理数据点…”里维护。`temperature`（整数）、`alarm`、`door`（开关）三个内置数据点始终存在，枚举值是 0、1、2，其后按工程里的顺序排列。
 
 |字段|含义|
 |---|---|
@@ -179,6 +196,7 @@ target_compile_features(app PRIVATE c_std_99)
 |`min`、`max`|整数的取值范围，缺省 0 至 100|
 |`length`|文本最多容纳的 UTF-8 字节数，1 至 1024，缺省 31。列表、表格的内容按行书写，要留够长度|
 |`chars`|文本除 ASCII 外还会出现的字符，用于生成字库|
+|`code`|编号：链路上代表这个数据点的固定数值，1 至 65535，工程内不能重复，可以不填。见[数据字典](#数据字典)|
 
 数据点表是常量，放在 Flash。RAM 里每个数据点只有一个 4 字节的最新值和 1 字节状态，文本另占 `length + 1` 字节。
 
@@ -201,7 +219,7 @@ target_compile_features(app PRIVATE c_std_99)
 - 页面创建时先按设计建好控件，再把数据中心已有的值写一遍，所以新页面第一帧就是最新数据。
 - 之后只刷新栈顶页面。保留在内存里的父页不随数据刷新，返回时整页按最新值补一次。
 - 仪表和刻度盘的数值按数据点的取值范围换算到指针的行程。
-- 列表、表格和图表的内容不符合格式时保持原样。列表换内容后保留原来的选中行，行号超出时不选中。内容经 LVGL 堆复制，不占栈。
+- 列表、表格和图表的内容不符合格式时保持原样。列表最多 128 行，超过控件高度时显示纵向滚动条。拖动只滚动，点击其他行才上报选中事件。刷新时保留滚动位置和选中行，内容变短时将视口限制到末尾，选中行超出时取消选中。内容经 LVGL 堆复制，不占栈。
 
 ### 操作事件
 
@@ -250,6 +268,63 @@ void app_start(lv_obj_t *host)
 2. 业务层确认后调用 `studio_data_set` 写回，所有绑定控件一起更新。业务层拒绝时把原值再写一次，被操作的控件会回到原值。
 3. 数据驱动的刷新不触发事件。
 4. 用户按住控件期间到达的数据先不覆盖它，松手并上报最终值后再写入。
+
+### 数据字典
+
+数据可能经 HTTP、BLE、串口或另一颗 MCU 到达屏幕。生成的代码不替固件选链路，只提供按标识或编号访问数据点的函数，以及交给链路另一端的清单。在“管理数据点…”里勾选“导出数据字典”即可开启，工程里写作顶层的 `"dictionary": true`。不开启时导出结果与没有这项功能时逐字节相同，填了编号也一样。
+
+枚举值 `STUDIO_DATA_<ID>` 跟随数据点在设计里的顺序，增删或移动数据点后会变，所以不能发到设备外面去。链路上用两种不变的东西：
+
+- **标识**：数据点的 `id`，例如 `speed`。
+- **编号**：数据点的 `code`，在“管理数据点…”的“编号”一列填写，1 至 65535，工程内不能重复，留空表示没有。编号保存在数据点自己身上，移动、增删其他数据点都不会改变它。编辑器不会自动分配，也不会替你改：对端固件按编号收发，分配以后不要再改，删掉的数据点用过的编号不要给别的数据点用。三个内置数据点没有编号，只能按标识访问。
+
+开启后 `studio_ui.h` 多出下面的声明，实现在 `core/studio_dictionary.c`：
+
+| 函数 | 作用 |
+|---|---|
+| `studio_data_info(id)` | 返回 `studio_data_info_t`：`name` 标识、`code` 编号（没有时为 0）、`type`（`STUDIO_TYPE_INT`、`STUDIO_TYPE_BOOL`、`STUDIO_TYPE_TEXT`）、`minimum` 和 `maximum`（整数的取值范围，开关是 0 和 1，文本的 `maximum` 是能容纳的字节数）。`id` 无效时返回 `NULL` |
+| `studio_data_find("speed")` | 按标识查找，区分大小写。找不到时返回 `STUDIO_DATA_COUNT` |
+| `studio_data_from_code(10)` | 按编号查找。找不到，或编号为 0 时返回 `STUDIO_DATA_COUNT` |
+| `studio_data_set_from_text(id, "23")` | 把以文本形式收到的值写入数据点，规则见下 |
+| `studio_event_name(event->id)` | 事件的名称，页面事件是 `page_enter` 和 `page_leave`。`id` 无效时返回 `NULL` |
+
+- 两张表都是常量，放在 Flash。四个查找函数不写任何状态，不分配内存，任何线程、`studio_start` 之前都可以调用。查找是顺序比较，数据点最多 255 个。
+- `studio_data_set_from_text` 最终调用 `studio_data_set` 或 `studio_data_set_text`，线程规则、启动前后的行为和它们完全相同。
+- 整数和开关只接受十进制数字，负数前面加 `-`，其余一律不接受：没有 `+`、空格、小数点、十六进制和指数写法，前导 0 可以有。数值超出数据点的取值范围或超出 32 位时返回 `STUDIO_INVALID`。
+- 开关另外接受 `true`、`on`（写 1）和 `false`、`off`（写 0），不分大小写。
+- 文本数据点原样写入，空文本也可以，超过容量返回 `STUDIO_INVALID`。
+- 空文本（对整数和开关）、只有一个 `-`、`NULL`、无效的数据点都返回 `STUDIO_INVALID`，数据点保持原值。
+- 同时打开[诊断信息](#诊断信息)时，这些被拒绝的值会写进日志并计入 `data_rejected`，级别见该节；`studio_data_find(NULL)` 也会报告一次。这段报告代码约 0.3 KB（Cortex-M4，`-Os`），只在两项都开启时参与编译。
+
+与 `firmware/` 并列的三个文件每次导出都会重写，内容相同，面向不同的使用者。请不要直接修改：和 `firmware/` 里的文件一样，改过的文件会让下一次导出停止并提示，删掉它再导出即可重新生成。关闭数据字典后再导出，这三个文件和 `core/studio_dictionary.c`、桥接示例会被移除并列在更新清单里。
+
+| 文件 | 内容 |
+|---|---|
+| `studio_dictionary.csv` | 给人看的清单，UTF-8 带 BOM，表格软件可直接打开。每个数据点、每个事件和每个页面一行，列为：类别、标识、编号、枚举值、类型、最小值、最大值、文本字节数、名称 |
+| `studio_dictionary.json` | 给脚本和上位机程序。`data` 数组每项有 `name`、`code`（没有编号时不出现）、`index`（枚举值）、`type`、`minimum` 和 `maximum` 或 `bytes`、`title`；`events` 数组每项有 `name` 和 `index`；`pages` 数组每项有 `name`（页面标识）、`index`（页面序号）和 `title` |
+| `studio_dictionary.h` | 给另一颗 MCU 的固件，只有宏定义，不依赖 LVGL 和导出目录里的任何文件，C 和 C++ 都能包含。`STUDIO_CODE_<ID>` 是编号，`STUDIO_MIN_<ID>`、`STUDIO_MAX_<ID>` 是整数的范围，`STUDIO_BYTES_<ID>` 是文本的字节数，`STUDIO_EVENTID_<名称>` 是事件序号 |
+
+事件没有固定编号。`STUDIO_EVENTID_<名称>` 和 JSON 里的 `index` 就是枚举值，按事件名称排序，增删或改名事件后会变，这时链路另一端要用新的 `studio_dictionary.h` 重新编译。按名称收发事件的文本协议不受影响。
+
+`page_enter` 和 `page_leave` 两个事件的值是页面序号，也就是 `studio_page_t` 的枚举值，按设计里的页面顺序排列，增删或移动页面后会变。CSV 和 JSON 列出了每个页面的序号；对端固件可以直接包含 `firmware/studio_page_ids.h`，它同样不依赖 LVGL。
+
+`examples/` 里有两个与链路无关的桥接示例，共用 `examples/bridge.h`，都不使用 `malloc` 和 `printf`，可以只用一个，也可以同时编进一个程序：
+
+- `bridge_text.c`：文本行。收到 `标识=值`（一行一个数据点，LF 结尾，CR 忽略）就写入数据点，事件发出为 `event 名称=值`。反斜杠后面的字符原样保留，`\n`、`\r`、`\t` 代表换行、回车和制表符，列表和表格的多行内容因此能放在一行里。
+- `bridge_binary.c`：8 字节定长帧，`0xA5`、编号（2 字节）、32 位有符号数值（4 字节）、前 7 字节之和的低 8 位，多字节都是低字节在前。事件帧的第 2、3 字节是事件序号。文本数据点放不进一帧，会被拒绝。校验和不对的帧丢弃后从下一个 `0xA5` 重新对齐，一个损坏的帧只计一次。
+- 收到的字节原样交给 `bridge_text_feed(bytes, size)` 或 `bridge_binary_feed(bytes, size)`，一次给多少都可以。格式不对、找不到数据点、数值被数据点拒绝的行或帧整个丢弃，后面的照常处理，返回值是这次调用里被丢弃的个数。超过 `BRIDGE_LINE_BYTES` 的行整行丢弃，这个长度由导出器按本工程最长的“标识=值”算出。
+- `bridge_text_start(send, context)` 或 `bridge_binary_start(send, context)` 用 `studio_on_any` 登记事件出口。`send(context, bytes, size)` 在 UI 线程里被调用，只做入队，不要等待链路。滑块拖动中的上报被跳过，松手时发一次。
+
+各种链路的接法：
+
+- **HTTP**：在请求处理函数里把请求体交给 `bridge_text_feed`，每行一条 `标识=值`，末尾补一个换行。返回 0 回 200，否则回 400。事件行在 `send` 里先存进缓冲，等客户端来取，或经 WebSocket、SSE 推送。URL 里带名称时也可以直接调用 `studio_data_set_from_text(studio_data_find(名称), 值)`。
+- **BLE**：在写特征值的回调里把收到的字节交给 `bridge_binary_feed`，在 `send` 里用通知发出事件帧。一帧 8 字节，默认 MTU 下不用分包。手机端按 `studio_dictionary.json` 生成编号表。要传文本时改用 `bridge_text_feed`。
+- **串口（另一颗 MCU）**：在接收任务里把收到的字节交给 `bridge_binary_feed` 或 `bridge_text_feed`，`send` 把字节放进发送队列。对端固件包含 `studio_dictionary.h`，用 `STUDIO_CODE_<ID>` 填帧，用 `STUDIO_MIN_`、`STUDIO_MAX_` 检查范围。
+- **同一颗芯片上的代码**不需要字典，直接调用 `studio_data_set(STUDIO_DATA_<ID>, 值)`。
+
+`feed` 函数里有接收状态，同一时间只能由一个任务调用，并遵守 `studio_data_set` 的线程规则：临界区用关中断实现时才可以在接收中断里调用，见[平台适配](#平台适配)。
+
+字典只占 Flash，不占 RAM：函数约 0.4 KB（Cortex-M4，`-Os`），每个数据点 16 字节加标识字符串，每个事件 4 字节加名称字符串。资源分析的“生成代码”一项在开启后计入这部分。桥接示例是示例，不计入：文本桥接另占一个 `BRIDGE_LINE_BYTES + 1` 字节的行缓冲和 64 字节的发送缓冲。
 
 ## 接入固件
 
@@ -328,6 +403,7 @@ studio_status_t status = studio_start(host, &port);
 4. 其余生成接口、注册的事件函数和 LVGL 调用都在 UI 线程里串行执行。启用动图后台预读时，读帧任务另可调用 `studio_asset_service`。
 5. 在 UI 线程里启动，成功后再启动生产者。停止时先让生产者退出，再在 UI 线程里调用 `studio_stop()`。上下文与外接字库在此期间必须有效。
 6. `on_confirm(context, page_id, widget_id)` 接收旧工程里“确认”按钮的页面和控件标识。新工程请给按钮填写 `event`。
+7. `log` 可选，只在打开[诊断信息](#诊断信息)后使用：界面在 UI 线程里逐行报告出错原因。
 
 ### 接入示例
 
@@ -341,8 +417,99 @@ studio_status_t status = studio_start(host, &port);
 | `port_posix.c` | Linux 等 POSIX 系统：互斥量、条件变量和一个生产者线程。配一块内存显示缓冲，是可以直接编译运行的完整程序 |
 | `storage_stdio.c`、`storage_fatfs.c` | 选择“读入 RAM”的工程：读图片文件的三个函数 |
 | `video_pump.c` | 有视频的工程：取帧循环 |
+| `bridge.h`、`bridge_text.c`、`bridge_binary.c` | 开启[数据字典](#数据字典)的工程：把任意字节流接到数据点和事件上的文本行协议和 8 字节定长帧协议 |
 
 示例可以复制到自己的目录里改，也可以只当说明书看。重新导出会覆盖 `examples/` 里的文件，所以不要在原地修改。
+
+### 诊断信息
+
+板子上出问题时，让界面自己说出原因。在页面属性里勾选“诊断信息”，工程里写作顶层的 `"diagnostics": true`，导出时 `core/studio_features.h` 定义 `STUDIO_DIAGNOSTICS`。没有勾选的工程不生成这个宏，日志代码、消息文本和计数器都不参与编译。`studio_port_t.log` 这个成员和 `studio_stats` 的声明始终存在，结构体布局不随开关变化。
+
+- 已经导出的代码不必重新导出：给界面的所有源文件加编译选项 `-DSTUDIO_DIAGNOSTICS=1` 即可打开。勾选后导出的代码用 `-DSTUDIO_DIAGNOSTICS=0` 关闭。
+- 打开后在 Cortex-M 上按 `-Os` 编译约多 4 KB 代码和 0.3 KB RAM。关闭时只剩 `studio_port_t` 里的一个指针（界面保存的每份端口各占一个指针的 RAM）和一个只返回 `false` 的 `studio_stats`。
+- 导出目标不能单独设置，所有目标共用工程的这一项。
+- `studio_port_t` 的新成员在末尾。用指定成员的写法初始化（示例和本文都是）不受影响；按位置逐个初始化并打开了 `-Wextra` 的旧代码需要在末尾补一个 `NULL`。
+
+```c
+static void board_log(void *context, studio_log_level_t level, const char *message)
+{
+    (void)context;
+    board_uart_puts(message);      /* 一行英文文本，不带换行 */
+    board_uart_puts("\r\n");
+    if (level == STUDIO_LOG_FAULT) {
+        __BKPT(0);                 /* 调试：停在这里，再让业务代码回到出错的调用 */
+        /* 量产可以改成复位：NVIC_SystemReset(); */
+    }
+}
+
+static const studio_port_t port = {
+    .lock = board_enter_critical,
+    .unlock = board_exit_critical,
+    .log = board_log,
+};
+```
+
+日志函数的约定：
+
+1. 只在 UI 线程里、临界区之外调用，不会在其他任务或中断里调用。其他任务或中断里发生的事（`studio_data_set` 的值被拒绝、请求队列已满、读帧任务读取失败）当场只计数，由下一次 `studio_process` 报告。界面停止期间的调用由下一次 `studio_start` 报告。
+2. 消息是固定的英文 ASCII 文本，带编号和数值，一次一行，不带换行，只在调用期间有效。生成的代码自己拼接数字，不使用 `printf`。
+3. 留到下一次 `studio_process` 或 `studio_start` 才报告的内容最多保留 8 条：`studio_data_set`、`studio_data_set_text`、`studio_post`、`studio_page_index` 发现的问题，存储读取失败，以及别的线程里和界面停止期间的调用。其中连续重复的合并成一条，保留最新的数值并注明次数，例如 `data 5: value 300 outside 0..100 (12 times)`；次数记到 65535 为止，之后写作 `(65535 times or more)`。放不下的只计数，报告为 `3 more reports were lost`。其余的问题由 UI 线程里的函数当场报告，每次调用一行，不合并：这时在日志函数里打的断点正停在出错的调用里。
+4. 日志函数里再调用界面的函数时，新的报告留到下一次 `studio_process`，不会递归。
+5. 不提供 `log` 时计数照常进行，`studio_stats` 仍然可用。
+
+四个级别，从重到轻：
+
+| 级别 | 含义 | 例子 |
+|---|---|---|
+| `STUDIO_LOG_FAULT` | 业务代码违反了接口约定。消息以函数名开头，说明是哪个参数或哪条约定。函数照常返回原来的状态码，界面不会自行停机 | `studio_post: page 7 out of range`、`studio_process: called from the wrong thread` |
+| `STUDIO_LOG_ERROR` | 环境出了问题：存储、内存、图片文件 | `page 3 build failed: out of memory at widget 12`、`asset read failed at offset 4096 size 512`、`asset file is from another export` |
+| `STUDIO_LOG_WARN` | 数值或请求被拒绝或丢弃，读取失败后重试，界面继续运行 | `data 5: value 300 outside 0..100`、`request queue full: 2 dropped`、`asset read failed at offset 4096 size 512, trying again` |
+| `STUDIO_LOG_INFO` | 运行记录 | `page 2 shown`、`stopped` |
+
+报告为 `STUDIO_LOG_FAULT` 的情况：
+
+- 编号越界：`studio_data_set`、`studio_data_set_text` 的数据点，`studio_on` 的事件，`studio_post` 的操作和页面。
+- 类型不符：用 `studio_data_set` 写文本数据点，用 `studio_data_set_text` 写数值数据点。
+- 必需的指针为空：`studio_start` 的 `host`，`studio_data_set_text` 的 `text`，`studio_page_index` 的 `id`，`studio_video_get` 和 `studio_stats` 的 `out`。
+- 启动前或停止后调用 `studio_data_set`、`studio_data_set_text`、`studio_post`、`studio_process`、`studio_stop` 和视频函数，以及重复调用 `studio_start`。
+- 在别的线程调用只属于 UI 线程的函数（需要提供 `is_ui_thread`）：`studio_start`、`studio_process`、`studio_stop`、`studio_current_page`、`studio_stack_size`、`studio_stats`、视频函数，以及运行期间的 `studio_on`、`studio_on_any`。端口没有 `lock` 时，在别的线程调用 `studio_data_set`、`studio_data_set_text`、`studio_post` 也算，这几个函数仍按原样执行并返回。
+- 在事件处理函数或其他回调里调用 `studio_process`、`studio_stop` 和视频函数。
+- `studio_start` 的端口不完整：`lock` 和 `unlock`、`asset_lock` 和 `asset_unlock` 没有成对，读图片的工程缺 `read_asset`，后台预读缺 `lock` 或 `asset_lock`。原生格式的图片用在大端 CPU 上也在这里报告。
+- 视频帧的字节数与画面尺寸不符，或者 `pixels` 为空而字节数不是 0。
+
+值超出数据点的范围、文本超长属于 `STUDIO_LOG_WARN`：业务可以把这项检查交给界面。`studio_post` 的三个内置数据操作由 `studio_data_set` 完成，消息里的函数名也是 `studio_data_set`。
+
+开启了[数据字典](#数据字典)的工程，经名称、编号和文本到达的数据按同样的规则报告：
+
+- `studio_data_set_from_text` 自己拒绝的值是 `STUDIO_LOG_WARN`，因为内容来自链路另一端，不是业务代码的错：文本不是数字（`data 5: text is not a number`）、数字超出 32 位（`data 5: number outside 32 bits`）、数据点不存在（`data 23: no such data point`，例如把 `studio_data_find` 没找到的结果直接传了进来）。它们和 `studio_data_set` 拒绝的值一样计入 `data_rejected`，也可以在其他任务或中断里发生，由下一次 `studio_process` 报告。
+- 交给 `studio_data_set` 或 `studio_data_set_text` 之后才被拒绝的值（超出范围、文本超长、启动前或停止后写入）由它们报告和计数一次，消息里的函数名也是它们的。
+- 只有空指针是 `STUDIO_LOG_FAULT`：`studio_data_set_from_text` 的 `text`，`studio_data_find` 的 `name`。
+- 查找函数找不到时返回 `STUDIO_DATA_COUNT` 或 `NULL`，这是正常结果，不报告。
+- 两个桥接示例自己丢弃标识或编号不存在的行和帧，以及发给文本数据点的定长帧，所以对端发来什么内容都不会报 `STUDIO_LOG_FAULT`。照着示例写自己的协议时也请先查找、再写入：把没找到的 `STUDIO_DATA_COUNT` 传给 `studio_data_set` 属于编号越界。
+
+检查不出来的约定，仍然要靠接入代码保证：
+
+- 没有提供 `is_ui_thread` 时的线程错误，以及界面停止期间在别的线程注册事件函数。
+- `lock` 用互斥量实现时在中断里调用写入函数，`wake` 里调用 `studio_process`，临界区被嵌套或长时间占用。
+- 指针指向的内容：没有结束符的文本、长度不足的视频帧、在事件处理函数返回后继续使用的 `event->text`。
+- `host`、端口的 `context` 和外接字库在停止前被销毁，停止前没有让生产者退出。
+- `studio_process` 和 `lv_timer_handler` 的调用顺序。
+
+`studio_stats(&stats)` 在 UI 线程里读取本次 `studio_start` 以来的计数，停止后仍可读取。没有打开诊断时返回 `false`；`out` 为空或在别的线程调用时也返回 `false`。
+
+| 成员 | 含义 |
+|---|---|
+| `data_accepted`、`data_rejected` | `studio_data_set` 和 `studio_data_set_text` 返回 `STUDIO_OK` 的次数，返回其他状态的次数 |
+| `events` | 界面上报的事件数，含页面进入和离开，无论是否注册了处理函数 |
+| `page_builds`、`page_build_failures` | 页面创建成功的次数，失败的次数 |
+| `queue_peak`、`requests_dropped` | 请求队列里同时等待的最多请求数，因队列已满返回 `STUDIO_QUEUE_FULL` 的请求数 |
+| `asset_reads`、`asset_retries`、`asset_failures` | `read_asset` 被调用的次数，关闭重开后再读的次数，最终失败的读取次数 |
+| `longest_build_ms`、`longest_process_ms` | 最慢的一次页面创建，最慢的一次 `studio_process`，单位是 `lv_tick_get` 的毫秒 |
+| `heap_peak` | `lv_init` 以来 LVGL 堆的最高占用字节数，取自 `lv_mem_monitor`。只有使用 LVGL 自带的分配器时才有，否则为 0 |
+
+开启了[数据字典](#数据字典)的工程，`data_rejected` 还包括 `studio_data_set_from_text` 自己拒绝、没有交给 `studio_data_set` 或 `studio_data_set_text` 的值。
+
+三个 `port_` 示例在勾选后各带一个 `port_log`。编辑器的独立模拟器只保留最近的几行（每行前加 `studio: `，合计不超过 384 字节），模拟进程结束时写到标准错误输出，排在退出原因后面。模拟进程意外退出时，编辑器在“固件进程已退出”的提示里显示退出原因和这几行；正常运行时不显示，也不影响模拟进程与编辑器之间的画面数据。逐页核对不输出日志。
 
 ## 可移植性
 
@@ -372,13 +539,18 @@ studio_status_t status = studio_start(host, &port);
 | `layout` | 尺寸与工程不同时如何处理布局。缺省 `scale` 按比例缩放，`keep` 保持原坐标 |
 | `lvgl` | `8.4.0` 或 `9.5.0`，缺省沿用工程 |
 | `imageFormat`、`imageAccess`、`imageSwap` | 图片格式、读取方式和换帧方式，缺省沿用工程 |
+| `fontBpp` | 字库灰度，`4` 或 `8`，缺省沿用工程 |
 | `colorDepth` | LVGL 9 支持 8、16、24 或 32 位。LVGL 8 支持 8、16 或 32 位，含静图、动图或视频时只支持 16 位。填写后 `core/studio_check.h` 在编译时核对 `LV_COLOR_DEPTH` |
 | `swap16` | 只用于 LVGL 8 且 `LV_COLOR_16_SWAP` 为 1 的屏：图片按交换后的字节顺序导出。LVGL 9 的字节交换由显示驱动处理 |
 
 - 按比例缩放时，位置和大小按宽、高各自的比例换算，相邻控件的边仍然对齐；字号、圆角和间距按两个比例中较小的一个。图片按新的控件尺寸重新采样。宽高比不同会改变控件的形状，导出后请在目标屏上看一遍。
-- 画布、预览、逐页核对和设备 RAM 估算针对的都是工程本身的尺寸和设置，不是各个目标。
+- 工程有目标时，工具栏多出一个选择框，默认是“工程本身”。选中一个目标后，画布、预览、试运行、资源分析的 Flash 和 RAM 估算、逐页核对和独立模拟器都按这个目标的屏幕尺寸、布局、LVGL 版本、图片设置和字库灰度显示，导出前就能看到它的样子。页面属性里的“字库灰度”此时显示的是该目标的值；“诊断信息”和数据字典是整个工程的设置，所有目标相同。
+- 查看目标时只读：不能移动、增删或修改控件，页面和工程设置、撤销和重做都不可用，状态栏提示“正在查看导出目标 <名称>，只读；切回“工程本身”后可编辑”。保存的仍是工程本身，导出的仍是全部目标。所选目标只是界面状态，不写入工程文件；它被删除、改名，或打开了别的工程时，自动回到工程本身。
+- 逐页核对和独立模拟器在本机用 16 位色深运行，查看目标时不带 `colorDepth` 和 `swap16`：这两项只用来核对板子的 `lv_conf.h` 和决定图片的字节顺序，不改变画面。它们与目标的 LVGL 版本或图片不相容时，仍在导出时报错。设备 RAM 估算里的显示缓冲同样不取目标的 `colorDepth`，按资源分析“设备参数”里的显示色深计算；两者不同时，“设备 RAM”一页会写明。
+- 逐页核对的结果只针对当时查看的对象。工程有目标时，结果开头写明是“工程本身”还是哪一个导出目标；切换查看的对象后需要重新核对。导出前的确认框引用的也是这一条结果。
 - 最多 16 个目标。有目标时，所选目录里只能有各目标的子目录。某个目标导出失败时会指出它的名字，之前的目标已经写出。
 - 命令行 `--export <工程> <目录>` 同样按目标导出。
+- `studio-cli` 可以只导出其中几个目标，也可以对一个目标估算资源或逐页核对，见[命令行](../README.md#命令行)。
 
 ## 复现测试
 
@@ -397,6 +569,10 @@ ctest --test-dir build/native-export-qt --parallel 2 --output-on-failure
 默认从 `build/native-preview-qt84/lib/liblvgl.a`、`build/native-preview-qt95/lvgl/lib/liblvgl.a` 及 `runtime/lvgl-8.4.0`、`runtime/lvgl-9.5.0` 读取。异地构建可设置 `STUDIO_PREVIEW_BUILD_ROOT`、`STUDIO_LVGL_ROOT` 和 `STUDIO_TEST_CC`。两版库的文件名或目录不同，可单独指定 `STUDIO_LVGL84_ARCHIVE` 和 `STUDIO_LVGL95_ARCHIVE`。已有构建缓存若曾关闭检查，请在配置时添加 `-DSTUDIO_TEST_FIRMWARE=ON`。若只开发导出器且本机缺少 SDK，可显式关闭 `STUDIO_TEST_FIRMWARE`，此时只运行生成测试。
 
 通过 `-R studio_video` 可单独验证视频接口。测试以占位媒体和人工生成的解码帧检查封面、控件关联、原始缓冲复用、错误线程、陈旧帧拒绝、跨页面返回和独立控件销毁。两版均覆盖 RGB565 与透明帧的反复切换。9.5 另检查原生格式下海报和视频低位颜色保真。媒体文件本身是否可解码需要在对应播放平台检查。
+
+通过 `-R studio_glyphs` 可单独验证 4 位字库。`studio_export` 另外生成一份 `fontBpp` 为 4 的样例（`generated-fixtures-font4`）。测试程序经导出的回调读取每个字形，再把同一份字节交给 LVGL 自带的 4 位字体引擎，逐页逐像素比较两者画出的画面，并与按级别 × 17 展开成每像素一字节的参照比较。显示缓冲只有 5 行，字形被切成多段绘制。
+
+通过 `-R studio_all` 可单独验证诊断信息、数据字典和 4 位字库同时开启的导出。`studio_data_export` 另外生成一份三项全开的样例（`data-fixtures-all`，数据字典样例的工程加上 `diagnostics` 和 `fontBpp` 为 4），并核对它与只开数据字典的导出相比，只有 `core/studio_features.h`、三个 `port_` 示例和字库文件不同。两项 `studio_all*` 按源文件清单编译、链接并运行 `dictionary_check.c`，两项 `studio_all_single*` 把单文件 `studio_ui_all.c` 和两个桥接示例一起编译、链接并运行同一个检查程序。这份导出里检查程序多跑一段：字典拒绝的值在日志里的级别和计数、桥接示例收到未知编号和文本数据点的帧时不报 `STUDIO_LOG_FAULT`，以及用导出的字库把页面画出来。
 
 ## 离线逐页验证
 
@@ -420,4 +596,7 @@ gcc -std=c99 -Wall -Wextra -Wpedantic -Werror -O1 -municode -DLV_CONF_INCLUDE_SI
 
 - 两套真实 LVGL 库下验证了初始隐藏与首个有效样本、整数温度和中文多字号字形、确认回调、过期点击、父页复用、页面淘汰与重建、栈及队列容量、裸机启停、模拟 RTOS 锁和错误线程拦截。导出测试覆盖了模拟数据隔离、手改保护、无关文件与缺失字体。
 - 双版测试遍历样例工程的控件，检查实际控件类型、表格与曲线数据、组件实例位置和覆盖值、图片内存复用及下拉弹窗关闭。逐页首帧检查不会重放整个业务流程。
+- 4 位字库在 8.3.11、8.4.0、9.1.0、9.2.2、9.3.0、9.4.0 和 9.5.0 的软件渲染下，与 LVGL 自带的 4 位字体引擎用同一份字节逐像素对比过，包括奇数宽度的字形和字库的最后一个字形。GPU 绘制单元没有环境，未实测。
+- 数据字典在两套真实 LVGL 库下验证了按标识和编号查找全部数据点、文本写入的接受与拒绝范围，以及两个桥接示例的收发、错误行、超长行和损坏帧。桥接示例没有接过真实的 HTTP、BLE 或串口链路，事件也没有固定编号。
+- 诊断信息、数据字典和 4 位字库同时开启的导出在两套真实 LVGL 库下按源文件清单和单文件两种方式严格编译、链接并运行过。诊断信息单独的检查（各级别的消息、计数、存储读取失败和重试）用的是只开诊断信息的样例。
 - 物理 LCD 字节序、板级显示缓冲、实际 RTOS 抢占和中断、内存耗尽及长时间运行仍需目标板测试。当前示例不覆盖旧版全部控件、业务流程或全自动固件目录同步。

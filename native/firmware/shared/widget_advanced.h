@@ -70,7 +70,7 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
         if (*p == '\t' || *p == '\n')
             segments++;
     }
-    if (rows > 64 || (kind == STUDIO_WIDGET_TABLE && columns > 16) ||
+    if (rows > (kind == STUDIO_WIDGET_LIST ? 128 : 64) || (kind == STUDIO_WIDGET_TABLE && columns > 16) ||
         ((kind == STUDIO_WIDGET_TABVIEW || kind == STUDIO_WIDGET_TILEVIEW) && rows > 16) ||
         (kind == STUDIO_WIDGET_SPANGROUP && segments > 64))
         return false;
@@ -96,9 +96,10 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
     (void)ink;
 #if STUDIO_USE_ALL || STUDIO_USE_TABLE
     bool fill_empty = refill;
-#if LVGL_VERSION_MAJOR == 8 && LV_USE_USER_DATA && (STUDIO_USE_ALL || defined(STUDIO_HAS_CONTENT_BINDING))
-    /* LVGL 8 reads user_data from every cell it removes, even an omitted
-     * trailing cell. Give short rows real empty cells from the first draw. */
+#if (LVGL_VERSION_MAJOR != 8 || LV_USE_USER_DATA) && (STUDIO_USE_ALL || defined(STUDIO_HAS_CONTENT_BINDING))
+    /* LVGL 8, and LVGL 9 before 9.3, read user_data from every cell they
+     * remove, even an omitted trailing cell. Give short rows real empty
+     * cells from the first draw. */
     fill_empty = true;
 #endif
     if (kind == STUDIO_WIDGET_TABLE) {
@@ -493,7 +494,14 @@ static inline bool studio_advanced_content(lv_obj_t *obj, int kind, const char *
         for (uint32_t i = 0; i < count; i++)
             if (lv_obj_has_state(lv_obj_get_child(obj, (int32_t)i), LV_STATE_CHECKED))
                 chosen = (int)i;
-        return studio_fill_rows(obj, kind, text, chosen, w, ink, true);
+        /* lv_obj_clean resets the scroll position. Keep the viewport on
+         * refresh, bounded by the end of the replacement rows. */
+        const int offset = lv_obj_get_scroll_y(obj);
+        if (!studio_fill_rows(obj, kind, text, chosen, w, ink, true))
+            return false;
+        if (offset > 0)
+            lv_obj_scroll_to_y(obj, offset, LV_ANIM_OFF);
+        return true;
     }
 #endif
 #if STUDIO_USE_ALL || STUDIO_USE_TABLE
@@ -609,6 +617,20 @@ static inline lv_obj_t *studio_advanced_create(lv_obj_t *parent, int kind, int x
         lv_obj_set_style_text_font(obj, font, 0);
     bool ok = true;
     switch (kind) {
+#if STUDIO_USE_ALL || STUDIO_USE_LIST
+    case STUDIO_WIDGET_LIST:
+        /* Both hosts run without an LVGL theme. Draw a thumb only on overflow. */
+        lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_set_scroll_dir(obj, LV_DIR_VER);
+        lv_obj_set_scrollbar_mode(obj, LV_SCROLLBAR_MODE_AUTO);
+        lv_obj_set_style_width(obj, 4, LV_PART_SCROLLBAR);
+        lv_obj_set_style_radius(obj, 2, LV_PART_SCROLLBAR);
+        lv_obj_set_style_bg_color(obj, ink, LV_PART_SCROLLBAR);
+        lv_obj_set_style_bg_opa(obj, LV_OPA_50, LV_PART_SCROLLBAR);
+        lv_obj_set_style_pad_row(obj, 2, 0);
+        ok = studio_fill_rows(obj, kind, text ? text : "", value, w, ink, false);
+        break;
+#endif
 #if STUDIO_USE_ALL || STUDIO_USE_KEYBOARD
     case STUDIO_WIDGET_KEYBOARD:
         lv_keyboard_set_mode(obj, value == 2   ? LV_KEYBOARD_MODE_NUMBER

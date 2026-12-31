@@ -25,6 +25,8 @@ constexpr qint64 maxCachedPixels = 192LL * 1024 * 1024;
 struct Features {
     bool v8 = false, image = false, sequence = false, video = false;
     bool button = false, labels = false, compact = false;
+    bool diagnostics = false; // the log and the counters, with their texts
+    bool halfGlyphs = false;  // fonts with 4 bits a pixel
     // Bound text, bound control values, and events of buttons and controls.
     bool boundText = false, values = false, buttonEvents = false, controlEvents = false;
     int points = 3;
@@ -55,8 +57,16 @@ struct Features {
             bytes += 640;
         if (fonts)
             bytes += (v8 ? 528 : 768) + 24 * fonts;
+        // LVGL 9 draws from a byte a pixel: a loop unpacks a 4-bit glyph
+        // where an 8-bit one is copied. LVGL 8 takes both as they are stored.
+        if (fonts && halfGlyphs && !v8)
+            bytes += 72;
         if (!controls.isEmpty())
             bytes += 432 + controls.size() * (v8 ? 352 : 416);
+        // Code and the texts of the messages. With -Os a Cortex-M needs
+        // about 4 KB for both.
+        if (diagnostics)
+            bytes += 6100 + 1270;
         return bytes;
     }
 };
@@ -164,6 +174,9 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     features.points = int(points.size());
     const auto format = firmware::imageFormat(scene);
     features.compact = format.separateOpaque;
+    features.diagnostics = scene["diagnostics"].toBool();
+    // A glyph of a project with 4-bit fonts takes half a byte a pixel.
+    features.halfGlyphs = firmware::glyphBits(scene) == 4;
     for (const auto page : pages) {
         for (const auto value : page.toObject()["widgets"].toArray()) {
             const auto type = value.toObject()["type"].toString();
@@ -314,6 +327,9 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                             if (cache->masks.size() < maxCachedGlyphs)
                                 cache->masks.insert(key, bytes);
                         }
+                        // The cache keeps pixels: the same for both depths.
+                        if (features.halfGlyphs)
+                            bytes = (bytes + 1) / 2;
                         cost += glyphBytes + bytes;
                         maskBytes[size] += bytes;
                     }
@@ -341,7 +357,10 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
         const qint64 bytes = glyphSetBytes + (features.v8 ? 32 : 36) + glyphBytes * count +
                              qMax<qint64>(1, maskBytes.value(size));
         report.assets.append({owner.first, owner.second, QString("字体 · %1 px").arg(size),
-                              QString("%1 个去重字形，含位图和索引").arg(count), bytes});
+                              QString(features.halfGlyphs ? "%1 个去重字形（4 位灰度），含位图和索引"
+                                                          : "%1 个去重字形，含位图和索引")
+                                  .arg(count),
+                              bytes});
     }
     QSet<QByteArray> listed;
     for (const auto &entry : std::as_const(usage)) {
@@ -359,8 +378,24 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     }
     cache->images.swap(next); // never retain more than the most recent scene
     report.code = features.codeBytes(int(seen.size()));
-    report.note = "像素按实际导出格式去重，视频仅计封面。字体按 A8 字形及索引估算，元数据按 32 位指针。"
-                  "共享数据计入首次引用，代码按 GCC 的功能分项估算，未计 LVGL 库、业务代码和链接对齐。";
+    // The data dictionary, measured like the rest of the code: its functions,
+    // a row of 16 bytes and the name for each data point, a pointer and the
+    // name for each event, page_enter and page_leave among them.
+    if (scene["dictionary"].toBool()) {
+        report.code += 896 + 2 * (4 + 11);
+        for (const auto &point : points)
+            report.code += 16 + point.id.size() + 1;
+        for (const auto &event : eventNames(scene))
+            report.code += 4 + event.size() + 1;
+    }
+    // Both options: the dictionary also reports and counts what it refuses
+    // itself, a function and its texts.
+    if (features.diagnostics && scene["dictionary"].toBool())
+        report.code += 590;
+    report.note =
+        QString("像素按实际导出格式去重，视频仅计封面。字体按 %1字形及索引估算，元数据按 32 位指针。"
+                "共享数据计入首次引用，代码按 GCC 的功能分项估算，未计 LVGL 库、业务代码和链接对齐。")
+            .arg(features.halfGlyphs ? "4 位" : "A8 ");
     return report;
 }
 } // namespace studio

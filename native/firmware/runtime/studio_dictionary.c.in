@@ -1,0 +1,105 @@
+#include "core/studio_internal.h"
+#include <string.h>
+
+/* Data dictionary: what a link needs to address data points and events by
+   name or by number instead of by enumerator. Both tables are constant and
+   stay in Flash, and nothing here takes memory at run time. */
+static const studio_data_info_t dictionary_data[STUDIO_DATA_COUNT] = {
+@DICTIONARY_DATA@};
+
+static const char *const dictionary_events[STUDIO_EVENT_COUNT] = {
+@DICTIONARY_EVENTS@};
+
+const studio_data_info_t *studio_data_info(studio_data_t id)
+{
+    return (unsigned)id < STUDIO_DATA_COUNT ? &dictionary_data[id] : NULL;
+}
+
+studio_data_t studio_data_find(const char *name)
+{
+    unsigned id = 0;
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!name) studio_diag_note(STUDIO_LOG_FAULT, "studio_data_find", "name is NULL", 0, 0, 0, 0);
+#endif
+    if (!name) return STUDIO_DATA_COUNT;
+    while (id < STUDIO_DATA_COUNT && strcmp(dictionary_data[id].name, name)) ++id;
+    return (studio_data_t)id;
+}
+
+studio_data_t studio_data_from_code(uint16_t code)
+{
+    unsigned id = 0;
+    /* 0 marks a data point without a code: it is never found by one. */
+    if (!code) return STUDIO_DATA_COUNT;
+    while (id < STUDIO_DATA_COUNT && dictionary_data[id].code != code) ++id;
+    return (studio_data_t)id;
+}
+
+const char *studio_event_name(studio_event_id_t id)
+{
+    return (unsigned)id < STUDIO_EVENT_COUNT ? dictionary_events[id] : NULL;
+}
+
+/* Compares with a lower-case word, whatever the case of the text. */
+static bool dictionary_word(const char *text, const char *word)
+{
+    for (; *word; ++text, ++word) {
+        const char c = *text >= 'A' && *text <= 'Z' ? (char)(*text - 'A' + 'a') : *text;
+        if (c != *word) return false;
+    }
+    return !*text;
+}
+
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* What studio_data_set_from_text refuses before studio_data_set or
+   studio_data_set_text see it, reported and counted as they do it. A link
+   may name a data point that does not exist, or send a text that is no
+   number: warnings, like a value outside its range. Only a NULL text is a
+   call against the rules. Any task may be the caller. The texts are compared
+   by address where a report repeats the one before it. */
+static const char dictionary_unknown[] = "data %d: no such data point";
+static const char dictionary_no_number[] = "data %d: text is not a number";
+static const char dictionary_too_wide[] = "data %d: number outside 32 bits";
+static studio_status_t dictionary_refused(studio_data_t id, const char *text, const char *reason)
+{
+    if (!text) studio_diag_note(STUDIO_LOG_FAULT, "studio_data_set_from_text", "text is NULL", 0, 0, 0, 0);
+    else studio_diag_note(STUDIO_LOG_WARN, NULL, reason, (int32_t)id, 0, 0, 0);
+    if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
+    ++studio_diag_stats.data_rejected;
+    if (studio_ctx.port.unlock) studio_ctx.port.unlock(studio_ctx.port.context);
+    return STUDIO_INVALID;
+}
+#else
+/* Without diagnostics a refusal is its status and nothing else. */
+#define dictionary_refused(id, text, reason) STUDIO_INVALID
+#endif
+
+studio_status_t studio_data_set_from_text(studio_data_t id, const char *text)
+{
+    if ((unsigned)id >= STUDIO_DATA_COUNT || !text) return dictionary_refused(id, text, dictionary_unknown);
+    const uint8_t type = dictionary_data[id].type;
+#ifdef STUDIO_TEXT_STORAGE_BYTES
+    if (type == STUDIO_TYPE_TEXT) return studio_data_set_text(id, text);
+#endif
+    if (type == STUDIO_TYPE_BOOL) {
+        if (dictionary_word(text, "true") || dictionary_word(text, "on")) return studio_data_set(id, 1);
+        if (dictionary_word(text, "false") || dictionary_word(text, "off")) return studio_data_set(id, 0);
+    }
+    const bool negative = *text == '-';
+    const char *digit = negative ? text + 1 : text;
+    if (!*digit) return dictionary_refused(id, text, dictionary_no_number);
+    /* Built below zero: INT32_MIN has no positive counterpart. */
+    int32_t value = 0;
+    for (; *digit; ++digit) {
+        if (*digit < '0' || *digit > '9') return dictionary_refused(id, text, dictionary_no_number);
+        const int32_t step = *digit - '0';
+        if (value < (INT32_MIN + step) / 10) return dictionary_refused(id, text, dictionary_too_wide);
+        value = value * 10 - step;
+    }
+    if (!negative) {
+        if (value == INT32_MIN) return dictionary_refused(id, text, dictionary_too_wide);
+        value = -value;
+    }
+    /* The range of the data point is checked there. */
+    return studio_data_set(id, value);
+}

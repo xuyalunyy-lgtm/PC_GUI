@@ -69,7 +69,7 @@ studio_status_t studio_post(studio_operation_t operation, int32_t value);
 typedef void (*studio_handler_t)(void *context, const studio_event_t *event);
 studio_status_t studio_on(studio_event_id_t id, studio_handler_t handler, void *context);
 studio_status_t studio_on_any(studio_handler_t handler, void *context);
-
+@DICTIONARY_API@
 /* ---- UI thread only. ----
    The host must outlive the UI. Stop producers before stop.
    Run process before lv_timer_handler on each iteration. */
@@ -81,6 +81,36 @@ uint16_t studio_current_page(void);
 uint16_t studio_stack_size(void);
 /* The studio_page_t of a page ID of the design, or STUDIO_PAGE_INVALID. */
 uint16_t studio_page_index(const char *id);
+
+/* ---- Diagnostics ---------------------------------------------------------
+   Kept only when the UI is compiled with STUDIO_DIAGNOSTICS set to 1: by the
+   option of the export, which defines it in core/studio_features.h, or by
+   -DSTUDIO_DIAGNOSTICS=1 for every file of the UI. The UI then reports what
+   goes wrong through studio_port_t.log and counts what it does. Without it
+   none of that is compiled, and studio_stats returns false. */
+typedef struct {
+    /* studio_data_set and studio_data_set_text that returned STUDIO_OK, and
+       those that returned anything else. */
+    uint32_t data_accepted, data_rejected;
+    uint32_t events; /* raised, whether a handler is registered for them or not */
+    uint32_t page_builds, page_build_failures;
+    /* Most page requests that waited at once, and those refused with
+       STUDIO_QUEUE_FULL. */
+    uint32_t queue_peak, requests_dropped;
+    /* Calls of read_asset, reads started again after asset_open, and reads
+       that failed for good. */
+    uint32_t asset_reads, asset_retries, asset_failures;
+    /* The slowest page build and the slowest studio_process, in the
+       milliseconds of lv_tick_get. */
+    uint32_t longest_build_ms, longest_process_ms;
+    /* Most bytes of the LVGL heap in use since lv_init. 0 unless LVGL uses
+       its built-in allocator. */
+    uint32_t heap_peak;
+} studio_stats_t;
+/* UI thread. The counters since the last studio_start: they stay readable
+   after studio_stop. False without STUDIO_DIAGNOSTICS, and for a call against
+   the rules: out is NULL, or the caller is another thread. */
+bool studio_stats(studio_stats_t *out);
 @VIDEO_API@
 
 #ifdef __cplusplus

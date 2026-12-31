@@ -168,6 +168,68 @@ private slots:
         const auto shown = estimator.estimate(scene({reading}));
         QCOMPARE(shown.metadata - fixed.metadata, 16 + 3 + 3);
         QCOMPARE(shown.code - fixed.code, 464);
+        // The log and the counters are code and message texts, only when
+        // the project asks for them.
+        auto logged = scene({reading});
+        logged["diagnostics"] = true;
+        QCOMPARE(estimator.estimate(logged).code - shown.code, 6100 + 1270);
+        QCOMPARE(estimator.estimate(logged).metadata, shown.metadata);
+        logged["diagnostics"] = false;
+        QCOMPARE(estimator.estimate(logged).code, shown.code);
+    }
+
+    // The data dictionary costs Flash only: its functions, and a row and a
+    // name for every data point and every event.
+    void dataDictionary() {
+        FlashEstimator estimator;
+        const QJsonObject knob{{"id", "knob"}, {"type", "slider"}, {"event", "volume"}};
+        auto project = scene({knob});
+        project["data"] = QJsonArray{QJsonObject{{"id", "speed"}, {"type", "int"}, {"code", 7}},
+                                     QJsonObject{{"id", "title"}, {"type", "text"}}};
+        const auto plain = estimator.estimate(project);
+        QVERIFY2(plain.error.isEmpty(), qPrintable(plain.error));
+        project["dictionary"] = false;
+        QCOMPARE(estimator.estimate(project).code, plain.code);
+        project["dictionary"] = true;
+        const auto named = estimator.estimate(project);
+        QVERIFY2(named.error.isEmpty(), qPrintable(named.error));
+        // temperature, alarm, door, speed and title. volume, page_enter and page_leave.
+        QCOMPARE(named.code - plain.code, 896 + 5 * 16 + (12 + 6 + 5 + 6 + 6) + 3 * 4 + (7 + 11 + 11));
+        QCOMPARE(named.metadata, plain.metadata);
+        QCOMPARE(named.total() - plain.total(), named.code - plain.code);
+    }
+
+    // The three options of a project add up. Only the dictionary and the
+    // diagnostics meet: what the dictionary refuses is reported and counted.
+    void optionsTogether() {
+        FlashEstimator estimator;
+        const QJsonObject title{{"id", "title"}, {"type", "label"}, {"text", "Options 123"}};
+        for (const auto version : {"8.4.0", "9.5.0"}) {
+            auto project = scene({title});
+            project["lvgl"] = version;
+            const auto plain = estimator.estimate(project);
+            QVERIFY2(plain.error.isEmpty(), qPrintable(plain.error));
+            const auto with = [&](const QStringList &options) {
+                auto changed = project;
+                for (const auto &option : options)
+                    changed[option] = option == "fontBpp" ? QJsonValue(4) : QJsonValue(true);
+                return estimator.estimate(changed);
+            };
+            const auto logged = with({"diagnostics"}), named = with({"dictionary"}), half = with({"fontBpp"});
+            const auto all = with({"diagnostics", "dictionary", "fontBpp"});
+            QVERIFY2(all.error.isEmpty(), qPrintable(all.error));
+            QVERIFY(half.fonts < plain.fonts);
+            QCOMPARE(all.fonts, half.fonts);
+            QCOMPARE(all.metadata, plain.metadata);
+            QCOMPARE(all.images + all.animations, plain.images + plain.animations);
+            QCOMPARE(all.code - plain.code,
+                     (logged.code - plain.code) + (named.code - plain.code) + (half.code - plain.code) + 590);
+            QCOMPARE(with({"diagnostics", "dictionary"}).code - logged.code, named.code - plain.code + 590);
+            // The other pairs do not know of each other.
+            QCOMPARE(with({"diagnostics", "fontBpp"}).total() - half.total(), logged.total() - plain.total());
+            QCOMPARE(with({"dictionary", "fontBpp"}).total() - half.total(), named.total() - plain.total());
+            QVERIFY(all.note.contains("4 位"));
+        }
     }
 };
 

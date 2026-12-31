@@ -36,10 +36,23 @@ public:
     std::unique_ptr<Document> verificationSnapshot() const;
     // QUndoStack clears itself after the document members have been destroyed.
     ~Document() override { undo.blockSignals(true); }
+    // The project that is edited, saved and exported.
     const QJsonObject &project() const { return data; }
+    // The project that is displayed and measured: the same one, or what one
+    // export target makes of it. It is derived, and never written back.
+    const QJsonObject &shownProject() const { return shown; }
+    // The shown project for the builds that run on this computer.
+    QJsonObject hostProject() const;
+    // The export target being viewed, empty for the project itself. A target
+    // is read-only: every edit is refused until the view is the project again.
+    QString viewTarget() const { return viewed; }
+    bool setViewTarget(const QString &name);
+    bool readOnly() const { return !viewed.isEmpty(); }
+    // What the user is told while nothing can be edited, otherwise empty.
+    QString readOnlyNotice() const;
     // Implicitly shared, validated display primitives, including component
     // instances, overrides and the scaled pixels seen by the generator.
-    QJsonObject resolvedProject() const { return resolved; }
+    QJsonObject resolvedProject() const { return shownScene; }
     quint64 projectSerial() const { return serial; }
     QStringList residentPages() const;
     QJsonObject page() const;
@@ -72,12 +85,16 @@ public:
     QStringList selections() const { return group; }
     int selectedRow() const { return positions.value(selected, -1); }
     QString path() const { return filename; }
-    QString version() const { return data["lvgl"].toString(); }
-    QSize size() const { return {data["width"].toInt(), data["height"].toInt()}; }
+    // Of what is shown, like the pages, the widgets and the render list.
+    QString version() const { return shown["lvgl"].toString(); }
+    QSize size() const { return {shown["width"].toInt(), shown["height"].toInt()}; }
     int zoom() const { return scale; }
     Mode mode() const { return state; }
     bool dirty() const { return !undo.isClean(); }
+    // Changes with what is shown: an edit, or another view of the project.
     quint64 revision() const { return rev; }
+    // Changes with the project only, not with the view of it.
+    quint64 projectRevision() const { return edits; }
     quint64 generation() const { return epoch; }
     Sample sample() const { return values; }
     int stackDepth() const { return stack.size(); }
@@ -112,6 +129,7 @@ signals:
     void resetView();
     void selectionChanged();
     void contentChanged();
+    void viewTargetChanged();
     void sampleChanged();
     void modeChanged();
     void zoomChanged();
@@ -145,8 +163,16 @@ private:
     bool replaceSiblings(const QString &parent, const QJsonArray &children, const QString &selection,
                          const QString &title);
     bool applyEdits(const QHash<QString, QJsonObject> &changes, const QString &title);
+    // Every entry point that edits starts with this. True, with the reason
+    // sent as a message, while an export target is viewed.
+    bool viewOnly();
+    bool showTarget(const QString &name, QString *reason);
     QSet<QString> reservedIds;
     QJsonObject data, resolved;
+    // What is displayed: data and resolved themselves, or those of the
+    // export target `viewed`.
+    QJsonObject shown, shownScene;
+    QString viewed;
     SceneImageCache imageCache;
     QString filename, current, selected;
     QByteArray savedDigest;
@@ -161,6 +187,6 @@ private:
     Location origin;
     QJsonObject pausePoint;
     int scale = 100;
-    quint64 rev = 0, epoch = 0;
+    quint64 rev = 0, epoch = 0, edits = 0;
 };
 } // namespace studio

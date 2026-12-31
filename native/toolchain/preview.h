@@ -17,6 +17,7 @@ public:
     void restart();
     void pointer(QPoint pos, bool pressed);
     void pointerMove(QPoint pos);
+    void wheel(QPoint pos, int dy);
     void setAnimationEnabled(bool enabled);
     bool ready() const { return valid; }
     const QImage &image() const { return frame; }

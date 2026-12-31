@@ -15,6 +15,9 @@ public:
     void start(const Document &source);
     void cancel();
     bool busy() const { return bool(workspace); }
+    // The last run got as far as comparing a page and found a difference.
+    // Any other failure leaves the generated code unjudged.
+    bool differed() const { return mismatch; }
     static QString compare(const QImage &expected, const QByteArray &actual, const Document &snapshot);
 signals:
     void completed(bool success, QString message);
@@ -37,6 +40,7 @@ private:
     QStringList linkArgs;
     quint64 sourceRevision = 0;
     bool sizeReported = false;
+    bool mismatch = false;
     QByteArray frame, header, inputs;
     QTimer timeout;
     QImage reference;

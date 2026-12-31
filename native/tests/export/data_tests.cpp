@@ -6,8 +6,10 @@
 #include <QDir>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QRegularExpression>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 
 static void check(bool ok, const QString &message) {
     if (ok)
@@ -77,6 +79,508 @@ static QJsonObject project(const QString &version) {
     check(!root.isEmpty(), "Fixture is not JSON");
     root["lvgl"] = version;
     return root;
+}
+
+// ---- The data dictionary ----
+
+static QByteArray fileBytes(const QString &path) {
+    QFile file(path);
+    check(file.open(QIODevice::ReadOnly), "Missing " + path);
+    return file.readAll();
+}
+
+// The files of a delivery with their hashes, without the notes: those say
+// what an export changed, which depends on the export before it.
+static QJsonObject delivered(const QString &dir) {
+    auto files =
+        QJsonDocument::fromJson(fileBytes(dir + "/.studio-export.json")).object().value("files").toObject();
+    check(files.contains("firmware/studio_ui.h") && files.contains("更新清单.md"),
+          "Delivery record of " + dir);
+    files.remove("更新清单.md");
+    return files;
+}
+
+// Codes in no order and with gaps, data points without one, and data points
+// named after what the dictionary adds: its functions, its constants and the
+// macros of studio_dictionary.h. dictionary_check.c runs against the export.
+// Returns the project that was exported with the dictionary.
+static QJsonObject dictionaryChecks(const QJsonObject &base, const QString &root, const QString &font) {
+    const QHash<QString, int> codes{{"speed", 10}, {"level", 11},     {"power", 12},
+                                    {"title", 20}, {"mode", 65535},   {"rows", 300},
+                                    {"series", 7}, {"mask_bytes", 1}, {"offset", 2}};
+    QJsonArray coded, uncoded;
+    for (const auto item : base["data"].toArray()) {
+        auto row = item.toObject();
+        uncoded.append(row);
+        const auto code = codes.constFind(row.value("id").toString());
+        if (code != codes.cend())
+            row["code"] = code.value();
+        coded.append(row);
+    }
+    // The titles: what a spreadsheet would split, or take for a formula.
+    const QList<QJsonObject> extras{
+        {{"id", "info"}, {"type", "int"}, {"code", 100}, {"name", "信息, \"引号\""}},
+        {{"id", "find"}, {"type", "bool"}, {"code", 101}, {"name", "=1+1"}},
+        {{"id", "from_code"}, {"type", "text"}, {"length", 8}, {"code", 102}},
+        {{"id", "set_from_text"},
+         {"type", "int"},
+         {"min", std::numeric_limits<int>::min()},
+         {"max", std::numeric_limits<int>::max()},
+         {"code", 103}},
+        {{"id", "code"}, {"type", "int"}, {"code", 104}},
+        {{"id", "min"}, {"type", "int"}},
+        {{"id", "max"}, {"type", "int"}},
+        {{"id", "bytes"}, {"type", "text"}, {"length", 5}},
+        {{"id", "type_int"}, {"type", "bool"}}};
+    for (auto row : extras) {
+        coded.append(row);
+        row.remove("code");
+        uncoded.append(row);
+    }
+    const QString on = root, off = root + "-off";
+    QString error;
+
+    // Without the switch a code changes nothing: not one byte of any file.
+    auto project = base;
+    project["data"] = uncoded;
+    // Titles of two pages, for the lists: no file of the firmware has them.
+    {
+        auto pages = project["pages"].toArray();
+        auto first = pages.at(0).toObject(), last = pages.at(2).toObject();
+        first["name"] = "首页";
+        last["name"] = "实时, \"数据\"";
+        pages[0] = first;
+        pages[2] = last;
+        project["pages"] = pages;
+    }
+    check(studio::exportFirmware(project, off, &error, font), error);
+    const auto plain = delivered(off);
+    project["data"] = coded;
+    project["dictionary"] = false;
+    check(studio::exportFirmware(project, off, &error, font), error);
+    check(delivered(off) == plain, "Codes changed the export of a project without the dictionary");
+    for (const auto &name : plain.keys())
+        check(!name.contains("dictionary") && !name.contains("bridge"),
+              "Delivered without the switch: " + name);
+    const QStringList beside{"studio_dictionary.csv", "studio_dictionary.h", "studio_dictionary.json"};
+    for (const auto &name : beside)
+        check(!QFile::exists(off + "/" + name), "Written without the switch: " + name);
+    check(!fileBytes(off + "/更新清单.md").contains("字典"), "Notes of a project without the dictionary");
+
+    // With it: seven files more, and four that differ.
+    project["dictionary"] = true;
+    check(studio::exportFirmware(project, on, &error, font), error);
+    const auto named = delivered(on);
+    QStringList added, changed;
+    for (auto it = named.begin(); it != named.end(); ++it) {
+        if (!plain.contains(it.key()))
+            added.append(it.key());
+        else if (plain.value(it.key()) != it.value())
+            changed.append(it.key());
+    }
+    for (const auto &name : plain.keys())
+        check(named.contains(name), "The dictionary removed " + name);
+    QStringList more{"firmware/core/studio_dictionary.c",
+                     "firmware/examples/bridge.h",
+                     "firmware/examples/bridge_binary.c",
+                     "firmware/examples/bridge_text.c",
+                     "studio_dictionary.csv",
+                     "studio_dictionary.h",
+                     "studio_dictionary.json"};
+    QStringList other{"firmware/studio_ui.h", "firmware/studio_ui_all.c", "firmware/ui_sources.cmake",
+                      "firmware/ui_sources.txt"};
+    added.sort();
+    changed.sort();
+    more.sort();
+    other.sort();
+    check(added == more, "Files the dictionary adds: " + added.join(' '));
+    check(changed == other, "Files the dictionary changes: " + changed.join(' '));
+    check(studio::exportFirmware(project, on, &error, font), "Second export with the dictionary: " + error);
+    check(delivered(on) == named, "The dictionary is not the same on the second export");
+
+    // studio_ui.h gains one block of declarations and nothing else.
+    const auto header = fileBytes(on + "/firmware/studio_ui.h");
+    const auto from = header.indexOf("\n/* ---- Data dictionary"),
+               to = header.indexOf("/* ---- UI thread only.");
+    check(from > 0 && to > from &&
+              header.left(from) + "\n" + header.mid(to) == fileBytes(off + "/firmware/studio_ui.h"),
+          "studio_ui.h differs by more than the dictionary");
+    for (const auto *declaration :
+         {"enum { STUDIO_TYPE_INT, STUDIO_TYPE_BOOL, STUDIO_TYPE_TEXT };\n", "} studio_data_info_t;\n",
+          "const studio_data_info_t *studio_data_info(studio_data_t id);\n",
+          "studio_data_t studio_data_find(const char *name);\n",
+          "studio_data_t studio_data_from_code(uint16_t code);\n",
+          "const char *studio_event_name(studio_event_id_t id);\n",
+          "studio_status_t studio_data_set_from_text(studio_data_t id, const char *text);\n"})
+        check(header.mid(from, to - from).contains(declaration), QString("Not declared: ") + declaration);
+    // The tables: every data point and every event, in the order of the enumerators.
+    const auto sources = fixtureBytes(on);
+    check(sources.contains("static const studio_data_info_t dictionary_data[STUDIO_DATA_COUNT] = {\n"
+                           "    {\"temperature\", 0, STUDIO_TYPE_INT, INT32_MIN, 2147483647},\n"
+                           "    {\"alarm\", 0, STUDIO_TYPE_BOOL, 0, 1},\n"
+                           "    {\"door\", 0, STUDIO_TYPE_BOOL, 0, 1},\n"
+                           "    {\"speed\", 10, STUDIO_TYPE_INT, 0, 2000},\n"
+                           "    {\"level\", 11, STUDIO_TYPE_INT, 0, 100},\n"
+                           "    {\"power\", 12, STUDIO_TYPE_BOOL, 0, 1},\n"
+                           "    {\"title\", 20, STUDIO_TYPE_TEXT, 0, 12},\n"
+                           "    {\"mode\", 65535, STUDIO_TYPE_INT, -5, 9},\n"
+                           "    {\"rows\", 300, STUDIO_TYPE_TEXT, 0, 64},\n"
+                           "    {\"cells\", 0, STUDIO_TYPE_TEXT, 0, 64},\n") &&
+              sources.contains("    {\"set_from_text\", 103, STUDIO_TYPE_INT, INT32_MIN, 2147483647},\n") &&
+              sources.contains("    {\"type_int\", 0, STUDIO_TYPE_BOOL, 0, 1},\n};\n"),
+          "Table of the data points");
+    check(sources.contains("static const char *const dictionary_events[STUDIO_EVENT_COUNT] = {\n"
+                           "    \"amount\",\n    \"entered\",\n    \"go\",\n    \"mode\",\n    \"picked\",\n"
+                           "    \"ping\",\n    \"power\",\n    \"volume\",\n    \"page_enter\",\n"
+                           "    \"page_leave\",\n};\n"),
+          "Table of the events");
+    const auto unity = fileBytes(on + "/firmware/studio_ui_all.c");
+    check(unity.contains("#include \"core/studio_dictionary.c\"\n") && !unity.contains("bridge") &&
+              !fileBytes(on + "/firmware/ui_sources.txt").contains("bridge"),
+          "The dictionary is in the build lists and the examples are not");
+    // The longest line: "cells=" and its 64 bytes.
+    check(fileBytes(on + "/firmware/examples/bridge_text.c").contains("#define BRIDGE_LINE_BYTES 70\n"),
+          "Line buffer of the text bridge");
+
+    // The header for the other end: the codes of the project and nothing of LVGL.
+    const auto codeHeader = fileBytes(on + "/studio_dictionary.h");
+    check(codeHeader.contains(
+              "#ifndef STUDIO_DICTIONARY_H\n#define STUDIO_DICTIONARY_H\n\n"
+              "/* temperature: whole number. No code: by name only */\n"
+              "#define STUDIO_MIN_TEMPERATURE (-2147483647 - 1)\n"
+              "#define STUDIO_MAX_TEMPERATURE 2147483647\n"
+              "/* alarm: 0 or 1. No code: by name only */\n"
+              "/* door: 0 or 1. No code: by name only */\n"
+              "/* speed: whole number */\n"
+              "#define STUDIO_CODE_SPEED 10\n#define STUDIO_MIN_SPEED 0\n#define STUDIO_MAX_SPEED 2000\n") &&
+              codeHeader.contains(
+                  "/* power: 0 or 1 */\n#define STUDIO_CODE_POWER 12\n"
+                  "/* title: text */\n#define STUDIO_CODE_TITLE 20\n#define STUDIO_BYTES_TITLE 12\n"
+                  "/* mode: whole number */\n#define STUDIO_CODE_MODE 65535\n"
+                  "#define STUDIO_MIN_MODE (-5)\n#define STUDIO_MAX_MODE 9\n") &&
+              codeHeader.contains(
+                  "/* cells: text. No code: by name only */\n#define STUDIO_BYTES_CELLS 64\n") &&
+              codeHeader.contains(
+                  "\n/* Events */\n#define STUDIO_EVENTID_AMOUNT 0\n#define STUDIO_EVENTID_ENTERED 1\n") &&
+              codeHeader.endsWith("#define STUDIO_EVENTID_VOLUME 7\n#define STUDIO_EVENTID_PAGE_ENTER 8\n"
+                                  "#define STUDIO_EVENTID_PAGE_LEAVE 9\n\n#endif\n") &&
+              codeHeader.contains("a\n   studio_page_t of firmware/studio_page_ids.h") &&
+              !codeHeader.contains("#include") && !codeHeader.toLower().contains("lv_"),
+          "studio_dictionary.h\n" + codeHeader);
+    // Every macro there is a prefix of the dictionary and the name of a data
+    // point or an event of the project, and no name is defined twice.
+    QSet<QString> ids{"temperature", "alarm", "door", "page_enter", "page_leave"}, defined;
+    for (const auto row : coded)
+        ids.insert(row.toObject().value("id").toString());
+    for (const auto &event : studio::eventNames(studio::resolveProject(project, &error)))
+        ids.insert(event);
+    static const QRegularExpression define("^#define (\\w+)", QRegularExpression::MultilineOption);
+    static const QRegularExpression user("\\ASTUDIO_(CODE|MIN|MAX|BYTES|EVENTID)_(\\w+)\\z");
+    auto defines = define.globalMatch(QString::fromUtf8(codeHeader));
+    while (defines.hasNext()) {
+        const auto name = defines.next().captured(1);
+        const auto match = user.match(name);
+        check(!defined.contains(name) &&
+                  (name == "STUDIO_DICTIONARY_H" || ids.contains(match.captured(2).toLower())),
+              "Macro of studio_dictionary.h: " + name);
+        defined.insert(name);
+    }
+    // The guard, 14 codes, the ranges of 12 whole numbers, 6 texts, 10 events.
+    check(defined.size() == 1 + 14 + 2 * 12 + 6 + 10, "Macros of studio_dictionary.h");
+    // No other generated file and no template uses these prefixes: they
+    // belong to the names of the project.
+    static const QRegularExpression reserved("STUDIO_(CODE|MIN|MAX|BYTES|EVENTID)_");
+    QDirIterator generated(on + "/firmware", QDir::Files, QDirIterator::Subdirectories);
+    while (generated.hasNext()) {
+        const auto path = generated.next();
+        check(!reserved.match(QString::fromUtf8(fileBytes(path))).hasMatch(),
+              "A name of the dictionary in " + path);
+    }
+    int templates = 0;
+    QDirIterator resources(":/studio/export", QDir::Files, QDirIterator::Subdirectories);
+    while (resources.hasNext()) {
+        const auto path = resources.next();
+        ++templates;
+        check(!reserved.match(QString::fromUtf8(fileBytes(path))).hasMatch(),
+              "A name of the dictionary in " + path);
+    }
+    check(templates > 20, "The templates were not looked at");
+
+    // The list for people: one line per data point and per event.
+    // The mark in front tells a spreadsheet that the file is UTF-8.
+    const auto csv = fileBytes(on + "/studio_dictionary.csv");
+    check(csv.startsWith("\xEF\xBB\xBF"
+                         "类别,标识,编号,枚举值,类型,最小值,最大值,文本字节数,名称\n"
+                         "数据点,temperature,,0,整数,-2147483648,2147483647,,温度\n"
+                         "数据点,alarm,,1,开关,0,1,,高温告警\n") &&
+              csv.contains("\n数据点,speed,10,3,整数,0,2000,,Speed\n数据点,level,11,4,整数,0,100,,\n"
+                           "数据点,power,12,5,开关,0,1,,\n数据点,title,20,6,文本,,,12,\n"
+                           "数据点,mode,65535,7,整数,-5,9,,\n") &&
+              csv.contains("\n数据点,cells,,9,文本,,,64,\n") &&
+              csv.contains("\n数据点,info,100,14,整数,0,100,,\"信息, \"\"引号\"\"\"\n"
+                           "数据点,find,101,15,开关,0,1,,'=1+1\n") &&
+              csv.contains("\n事件,amount,,0,,,,,\n事件,entered,,1,,,,,\n事件,go,,2,,,,,\n事件,mode,,3,,,,,\n"
+                           "事件,picked,,4,,,,,\n事件,ping,,5,,,,,\n事件,power,,6,,,,,\n事件,volume,,7,,,,,\n"
+                           "事件,page_enter,,8,,,,,\n事件,page_leave,,9,,,,,\n页面,") &&
+              // What page_enter and page_leave carry: the pages in the order of the design.
+              csv.endsWith("\n页面,home,,0,,,,,首页\n页面,child,,1,,,,,\n"
+                           "页面,live,,2,,,,,\"实时, \"\"数据\"\"\"\n") &&
+              csv.count('\n') == 1 + 23 + 10 + 3 && !csv.contains('\r'),
+          "studio_dictionary.csv\n" + csv);
+    // The same for programs.
+    const auto json = QJsonDocument::fromJson(fileBytes(on + "/studio_dictionary.json")).object();
+    const auto data = json.value("data").toArray(), events = json.value("events").toArray();
+    check(json.value("pages") ==
+              QJsonArray{QJsonObject{{"name", "home"}, {"index", 0}, {"title", "首页"}},
+                         QJsonObject{{"name", "child"}, {"index", 1}, {"title", ""}},
+                         QJsonObject{{"name", "live"}, {"index", 2}, {"title", "实时, \"数据\""}}},
+          "Pages of studio_dictionary.json\n" + fileBytes(on + "/studio_dictionary.json"));
+    check(json.value("format") == 1 && json.size() == 4 && data.size() == 23 && events.size() == 10 &&
+              data.at(3) == QJsonObject{{"name", "speed"},
+                                        {"code", 10},
+                                        {"index", 3},
+                                        {"type", "int"},
+                                        {"minimum", 0},
+                                        {"maximum", 2000},
+                                        {"title", "Speed"}} &&
+              data.at(5) == QJsonObject{{"name", "power"},
+                                        {"code", 12},
+                                        {"index", 5},
+                                        {"type", "bool"},
+                                        {"minimum", 0},
+                                        {"maximum", 1},
+                                        {"title", ""}} &&
+              data.at(9) ==
+                  QJsonObject{
+                      {"name", "cells"}, {"index", 9}, {"type", "text"}, {"bytes", 64}, {"title", ""}} &&
+              data.at(0) == QJsonObject{{"name", "temperature"},
+                                        {"index", 0},
+                                        {"type", "int"},
+                                        {"minimum", std::numeric_limits<int>::min()},
+                                        {"maximum", std::numeric_limits<int>::max()},
+                                        {"title", "温度"}} &&
+              data.at(14).toObject().value("title") == "信息, \"引号\"" &&
+              events.at(0) == QJsonObject{{"name", "amount"}, {"index", 0}} &&
+              events.at(9) == QJsonObject{{"name", "page_leave"}, {"index", 9}},
+          "studio_dictionary.json\n" + fileBytes(on + "/studio_dictionary.json"));
+    // The notes say what the files are for and how each kind of link uses them.
+    const auto notes = QString::fromUtf8(fileBytes(on + "/更新清单.md"));
+    for (const auto *expected :
+         {"\n## 数据字典\n", "  studio_dictionary.csv\n", "  studio_dictionary.h\n",
+          "  studio_dictionary.json\n", "  firmware/core/studio_dictionary.c\n",
+          "  firmware/examples/bridge_text.c\n",
+          "本工程有 14 个数据点带编号。没有编号的 6 "
+          "个只能按标识访问：cells、text_bytes、min、max、bytes、type_int。",
+          "\n- HTTP：", "\n- BLE：", "\n- 串口", "studio_data_set_from_text", "bridge_binary_feed",
+          "声明在 examples/bridge.h", "按标识或编号找到数据点",
+          "page_enter、page_leave 两个事件的值是页面序号", "firmware/studio_page_ids.h"})
+        check(notes.contains(expected), QString("The notes do not say: ") + expected + "\n" + notes);
+
+    // What a project may not ask for.
+    auto reject = [&](const QString &what, const QJsonObject &bad, const QString &word) {
+        QString reason;
+        check(studio::resolveProject(bad, &reason).isEmpty() && reason.contains(word),
+              "Accepted " + what + ": " + reason);
+    };
+    auto withCode = [&](const QJsonValue &code) {
+        auto bad = project;
+        auto rows = coded;
+        rows.append(QJsonObject{{"id", "late"}, {"type", "bool"}, {"code", code}});
+        bad["data"] = rows;
+        return bad;
+    };
+    reject("a code used twice", withCode(300), "数据点 rows 和 late 的编号重复：300");
+    reject("the code 0", withCode(0), "编号须为 1 至 65535 的整数");
+    reject("the code 65536", withCode(65536), "编号须为 1 至 65535 的整数");
+    reject("a negative code", withCode(-1), "编号须为 1 至 65535 的整数");
+    reject("a fraction as a code", withCode(1.5), "编号须为 1 至 65535 的整数");
+    reject("a text as a code", withCode("7"), "编号须为 1 至 65535 的整数");
+    reject("an empty code", withCode(QJsonValue::Null), "编号须为 1 至 65535 的整数");
+    check(!studio::resolveProject(withCode(65534), &error).isEmpty(), error);
+    for (const auto &value : {QJsonValue(1), QJsonValue("true"), QJsonValue(QJsonValue::Null)}) {
+        auto bad = project;
+        bad["dictionary"] = value;
+        reject("a switch that is no switch", bad, "数据字典开关");
+    }
+    // The same code is refused whether or not the dictionary is exported.
+    auto quiet = withCode(300);
+    quiet.remove("dictionary");
+    reject("a code used twice without the dictionary", quiet, "编号重复");
+
+    // A project with nothing but the built-in data points: no text, no event
+    // of a control. Switching the dictionary on and off adds and removes its
+    // files, in the firmware directory and beside it.
+    QJsonObject bare{
+        {"format", 1},
+        {"lvgl", base["lvgl"]},
+        {"width", 320},
+        {"height", 240},
+        {"initialPage", "home"},
+        {"pages",
+         QJsonArray{QJsonObject{
+             {"id", "home"},
+             {"widgets", QJsonArray{QJsonObject{
+                             {"id", "a"}, {"type", "label"}, {"w", 10}, {"h", 10}, {"text", "a"}}}}}}}};
+    // A page ID is free text for the exporter: the lists quote it like a title.
+    {
+        auto pages = bare["pages"].toArray();
+        auto second = pages.at(0).toObject();
+        second["id"] = "=Menu, 2";
+        second["name"] = "菜单";
+        pages.append(second);
+        bare["pages"] = pages;
+    }
+    const auto small = root + "-bare";
+    auto present = [&](bool expected) {
+        for (const auto &name :
+             beside + QStringList{"firmware/core/studio_dictionary.c", "firmware/examples/bridge.h",
+                                  "firmware/examples/bridge_text.c", "firmware/examples/bridge_binary.c"})
+            check(QFile::exists(small + "/" + name) == expected,
+                  (expected ? "Missing " : "Left behind: ") + name);
+    };
+    // What a run of this test that stopped half way may have left there.
+    for (const auto &name : beside)
+        QFile::remove(small + "/" + name);
+    check(studio::exportFirmware(bare, small, &error, font), error);
+    present(false);
+    bare["dictionary"] = true;
+    check(studio::exportFirmware(bare, small, &error, font), error);
+    present(true);
+    auto listing = QString::fromUtf8(fileBytes(small + "/更新清单.md"));
+    check(
+        listing.contains("- 新增  studio_dictionary.csv\n") &&
+            listing.contains("- 新增  studio_dictionary.h\n") &&
+            listing.contains("- 新增  studio_dictionary.json\n") &&
+            listing.contains("- 新增  firmware/core/studio_dictionary.c\n") &&
+            listing.contains("本工程有 0 个数据点带编号。temperature、alarm、door 三个内置数据点没有编号。"),
+        "Notes of the first export with the dictionary\n" + listing);
+    check(
+        fileBytes(small + "/firmware/core/studio_dictionary.c")
+                .contains("    {\"door\", 0, STUDIO_TYPE_BOOL, 0, 1},\n};\n\n"
+                          "static const char *const dictionary_events[STUDIO_EVENT_COUNT] = {\n"
+                          "    \"page_enter\",\n    \"page_leave\",\n};\n") &&
+            fileBytes(small + "/firmware/examples/bridge_text.c").contains("#define BRIDGE_LINE_BYTES 23\n"),
+        "Dictionary of a project without data points of its own");
+    check(fileBytes(small + "/studio_dictionary.csv")
+                  .endsWith("\n事件,page_enter,,0,,,,,\n事件,page_leave,,1,,,,,\n页面,home,,0,,,,,\n"
+                            "页面,\"'=Menu, 2\",,1,,,,,菜单\n") &&
+              QJsonDocument::fromJson(fileBytes(small + "/studio_dictionary.json"))
+                      .object()
+                      .value("pages")
+                      .toArray()
+                      .at(1) == QJsonObject{{"name", "=Menu, 2"}, {"index", 1}, {"title", "菜单"}},
+          "Pages of a project with a free ID\n" + fileBytes(small + "/studio_dictionary.csv"));
+    bare.remove("dictionary");
+    check(studio::exportFirmware(bare, small, &error, font), error);
+    present(false);
+    listing = QString::fromUtf8(fileBytes(small + "/更新清单.md"));
+    check(listing.contains("- 移除  studio_dictionary.csv\n") &&
+              listing.contains("- 移除  studio_dictionary.h\n") &&
+              listing.contains("- 移除  studio_dictionary.json\n") &&
+              listing.contains("- 移除  firmware/core/studio_dictionary.c（请同步移出固件编译列表）\n") &&
+              !listing.contains("## 数据字典"),
+          "Notes of the export that drops the dictionary\n" + listing);
+    // A file of that name which no export wrote belongs to somebody else.
+    bare["dictionary"] = true;
+    for (const auto &name : beside) {
+        QFile foreign(small + "/" + name);
+        check(foreign.open(QIODevice::WriteOnly) && foreign.write("mine") == 4, "Could not write " + name);
+        foreign.close();
+        check(!studio::exportFirmware(bare, small, &error, font) && error.contains("数据字典文件归属未知") &&
+                  error.contains(name) && fileBytes(small + "/" + name) == "mine",
+              "Wrote over a foreign " + name + ": " + error);
+        check(!QFile::exists(small + "/firmware/core/studio_dictionary.c"),
+              "A refused export delivered files");
+        check(foreign.remove(), "Could not remove " + name);
+    }
+    // And one that an export wrote and somebody changed stops the next export.
+    check(studio::exportFirmware(bare, small, &error, font), error);
+    present(true);
+    {
+        QFile edited(small + "/studio_dictionary.csv");
+        check(edited.open(QIODevice::Append) && edited.write("x") == 1, "Could not change the list");
+        edited.close();
+        check(!studio::exportFirmware(bare, small, &error, font) && error.contains("studio_dictionary.csv"),
+              "Wrote over a changed list: " + error);
+        check(edited.remove(), "Could not remove the list");
+    }
+    check(studio::exportFirmware(bare, small, &error, font), error);
+    present(true);
+
+    // Every export target is a delivery of its own, with the dictionary beside
+    // its firmware directory. It is the same one: a target changes the screen
+    // and the LVGL release, and no data point.
+    auto several = bare;
+    several["targets"] =
+        QJsonArray{QJsonObject{{"name", "half"}, {"width", 160}, {"height", 120}, {"layout", "keep"}},
+                   QJsonObject{{"name", "other-lvgl"},
+                               {"lvgl", base["lvgl"].toString() == "8.4.0" ? "9.5.0" : "8.4.0"}}};
+    const auto each = root + "-targets";
+    check(studio::exportTargets(several, each, &error, font), error);
+    check(QDir(each).entryList(QDir::Files | QDir::Hidden).isEmpty(), "A dictionary beside the targets");
+    for (const auto &target : {"half", "other-lvgl"})
+        for (const auto &name :
+             beside + QStringList{"firmware/core/studio_dictionary.c", "firmware/examples/bridge_text.c"})
+            check(fileBytes(each + "/" + target + "/" + name) == fileBytes(small + "/" + name),
+                  QString("Dictionary of target ") + target + ": " + name);
+    check(studio::exportTargets(several, each, &error, font), "Second export of the targets: " + error);
+    return project;
+}
+
+// ---- Every option at once ----
+
+// The project of the dictionary checks with the log, the counters and 4-bit
+// glyphs as well. Each option changes the files it changes alone and no
+// other, so the three do not get in each other's way. dictionary_check.c runs
+// against this export too, there with the part that needs diagnostics, as
+// separate files and as the single file studio_ui_all.c.
+static void allOptionsChecks(QJsonObject project, const QString &named, const QString &root,
+                             const QString &font) {
+    QString error;
+    project["diagnostics"] = true;
+    project["fontBpp"] = 4;
+    check(studio::exportFirmware(project, root, &error, font), error);
+    const auto features = fileBytes(root + "/firmware/core/studio_features.h");
+    check(features.contains("#define STUDIO_GLYPH_BITS 4\n") &&
+              features.contains("#ifndef STUDIO_DIAGNOSTICS\n#define STUDIO_DIAGNOSTICS 1\n#endif\n") &&
+              !fileBytes(named + "/firmware/core/studio_features.h").contains("STUDIO_GLYPH_BITS"),
+          "Switches of the export with every option\n" + features);
+    // Against the export with the dictionary alone: the same files, and other
+    // bytes only where the diagnostics and the fonts write them.
+    const auto all = delivered(root), plain = delivered(named);
+    check(all.keys() == plain.keys(), "Files of the export with every option: " + all.keys().join(' '));
+    static const QRegularExpression theirs(
+        "\\Afirmware/(core/studio_features\\.h|examples/port_(baremetal|freertos|posix)\\.c|"
+        "assets/fonts/studio_fonts\\.c|assets/fonts/studio_font_\\d+\\.c)\\z");
+    int fonts = 0;
+    for (auto it = all.begin(); it != all.end(); ++it) {
+        const bool differs = it.value() != plain.value(it.key());
+        check(differs == theirs.match(it.key()).hasMatch(),
+              "The options together changed, or did not change, " + it.key());
+        fonts += it.key().contains("/studio_font_");
+    }
+    check(fonts > 0, "The project has no font");
+    // The glyphs take half the bytes, and the callbacks are the 4-bit ones.
+    const auto face = QDir(root + "/firmware/assets/fonts").entryList({"studio_font_*.c"}).value(0);
+    const auto half = fileBytes(root + "/firmware/assets/fonts/" + face).count("0x"),
+               full = fileBytes(named + "/firmware/assets/fonts/" + face).count("0x");
+    check(half * 2 >= full && half * 2 < full + full / 10, "Glyph bytes of " + face);
+    check(fileBytes(root + "/firmware/assets/fonts/studio_fonts.c").contains("STUDIO_GLYPH_BITS"),
+          "Callbacks of the 4-bit fonts");
+    // The dictionary is there as a whole, and the notes say all three.
+    for (const auto &name : {"studio_dictionary.csv", "studio_dictionary.h", "studio_dictionary.json",
+                             "firmware/core/studio_dictionary.c", "firmware/examples/bridge_text.c",
+                             "firmware/examples/bridge_binary.c"})
+        check(all.contains(name), QString("Missing with every option: ") + name);
+    for (const auto &name :
+         {"examples/port_baremetal.c", "examples/port_freertos.c", "examples/port_posix.c"})
+        check(fileBytes(root + "/firmware/" + name).contains("    .log = port_log,\n};\n"),
+              QString("Log function of ") + name);
+    const auto notes = QString::fromUtf8(fileBytes(root + "/更新清单.md"));
+    for (const auto *expected : {"\n## 数据字典\n", "\n## 诊断信息\n", "本工程的字库按 4 位灰度导出"})
+        check(notes.contains(expected), QString("The notes do not say: ") + expected + "\n" + notes);
+    check(studio::exportFirmware(project, root, &error, font), "Second export with every option: " + error);
+    check(delivered(root) == all, "The export with every option is not the same the second time");
 }
 
 int main(int argc, char **argv) {
@@ -262,6 +766,79 @@ int main(int argc, char **argv) {
             }
         }
 
+        // Diagnostics: one switch of the project. With it the feature header
+        // defines STUDIO_DIAGNOSTICS and the port examples have a log
+        // function. Without it the export is the one above, file by file.
+        // diagnostics_check.c runs against this export.
+        {
+            auto logged = base;
+            logged["diagnostics"] = true;
+            const auto on = QDir(app.arguments()[1] + "-diagnostics").filePath(version);
+            check(studio::exportFirmware(logged, on, &error, font), error);
+            auto text = [&](const QString &name) {
+                QFile file(name);
+                check(file.open(QIODevice::ReadOnly), "Missing " + name);
+                return file.readAll();
+            };
+            const QByteArray flag = "#ifndef STUDIO_DIAGNOSTICS\n#define STUDIO_DIAGNOSTICS 1\n#endif\n";
+            check(text(on + "/firmware/core/studio_features.h").contains(flag) &&
+                      !text(dir + "/firmware/core/studio_features.h").contains("STUDIO_DIAGNOSTICS"),
+                  "The feature header does not follow the diagnostics option");
+            // The log function of the port and studio_stats are there either way.
+            check(
+                port.contains(
+                    "    void (*log)(void *context, studio_log_level_t level, const char *message);\n"
+                    "} studio_port_t;\n") &&
+                    port.contains("STUDIO_LOG_FAULT, STUDIO_LOG_ERROR, STUDIO_LOG_WARN, STUDIO_LOG_INFO\n") &&
+                    header.contains("bool studio_stats(studio_stats_t *out);\n"),
+                "The port or the public header lacks the diagnostics");
+            const QStringList examples{"examples/port_baremetal.c", "examples/port_freertos.c",
+                                       "examples/port_posix.c"};
+            int compared = 0;
+            QDirIterator entries(on + "/firmware", QDir::Files, QDirIterator::Subdirectories);
+            while (entries.hasNext()) {
+                const auto path = entries.next();
+                const auto name = path.mid(on.size() + 10); // below firmware/
+                const bool differs = text(path) != text(dir + "/firmware/" + name);
+                check(differs == (name == "core/studio_features.h" || examples.contains(name)),
+                      "The diagnostics option changed, or did not change, " + name);
+                ++compared;
+            }
+            check(compared > 20, "Nothing was compared");
+            for (const auto &name : examples) {
+                const auto with = text(on + "/firmware/" + name);
+                check(with.contains("static void port_log(void *context, studio_log_level_t level, "
+                                    "const char *message)\n") &&
+                          with.contains("    .log = port_log,\n};\n") &&
+                          !text(dir + "/firmware/" + name).contains("port_log"),
+                      "Log function of " + name);
+            }
+            const auto notes = QString::fromUtf8(text(on + "/更新清单.md"));
+            check(notes.contains("## 诊断信息") && notes.contains("STUDIO_LOG_FAULT") &&
+                      notes.contains("longest_process_ms") && notes.contains("-DSTUDIO_DIAGNOSTICS=0") &&
+                      !QString::fromUtf8(text(dir + "/更新清单.md")).contains("诊断"),
+                  "Notes of the diagnostics option");
+            // A switch, and nothing else.
+            logged["diagnostics"] = "yes";
+            check(!studio::exportFirmware(logged, on + "-bad", &error, font) &&
+                      error.contains("diagnostics") && !QFile::exists(on + "-bad"),
+                  "Accepted a diagnostics option that is no switch");
+            // Every target of the project is exported with it. A target has
+            // no switch of its own.
+            auto boards = plain;
+            boards["diagnostics"] = true;
+            boards["targets"] =
+                QJsonArray{QJsonObject{{"name", "one"}}, QJsonObject{{"name", "two"}, {"width", 200}}};
+            check(studio::exportTargets(boards, on + "-targets", &error, font), error);
+            for (const QString name : {"one", "two"})
+                check(text(on + "-targets/" + name + "/firmware/core/studio_features.h").contains(flag),
+                      "Target " + name + " lost the diagnostics option");
+            boards["targets"] = QJsonArray{QJsonObject{{"name", "one"}, {"diagnostics", false}}};
+            QString refused;
+            check(studio::resolveProject(boards, &refused).isEmpty() && refused.contains("diagnostics"),
+                  "A target has its own diagnostics option");
+        }
+
         // What the project may not ask for.
         auto reject = [&](const QString &what, const QJsonObject &bad) {
             QString reason;
@@ -320,6 +897,9 @@ int main(int argc, char **argv) {
         check(!studio::resolveProject(withWidget({{"event", "volume"}, {"valueSignal", "power"}}), &reason)
                    .isEmpty(),
               reason);
+        const auto named = QDir(app.arguments()[1] + "-dictionary").filePath(version);
+        allOptionsChecks(dictionaryChecks(base, named, font), named,
+                         QDir(app.arguments()[1] + "-all").filePath(version), font);
     }
     return 0;
 }

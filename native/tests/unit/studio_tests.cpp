@@ -653,6 +653,206 @@ private slots:
         QVERIFY(!opened);
         doc.stop(false);
     }
+    // A code belongs to its data point: moving, adding and removing rows in
+    // the dialog leaves every other code as it was.
+    void dataDictionary() {
+        Window window;
+        window.show();
+        auto &doc = window.doc;
+        auto manage = window.findChild<QPushButton *>("manageData");
+        QVERIFY(manage);
+        QString problem;
+        bool accepted = false;
+        // The dialog is modal: drive it from its own event loop.
+        auto dialogDo = [&](std::function<void(QDialog *, QTableWidget *)> act) {
+            bool reached = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto dialog = window.findChild<QDialog *>("dataPoints");
+                QVERIFY(dialog);
+                auto table = dialog->findChild<QTableWidget *>("dataTable");
+                auto buttons = dialog->findChild<QDialogButtonBox *>();
+                auto label = dialog->findChild<QLabel *>("dataProblem");
+                if (table && buttons && label && dialog->findChild<QAbstractButton *>("dataDictionary") &&
+                    dialog->findChild<QPushButton *>("moveDataUp") &&
+                    dialog->findChild<QPushButton *>("moveDataDown")) {
+                    act(dialog, table);
+                    table->setCurrentCell(-1, -1); // commits an open editor
+                    buttons->button(QDialogButtonBox::Ok)->click();
+                    accepted = dialog->result() == QDialog::Accepted;
+                    problem = label->isHidden() ? QString() : label->text();
+                    reached = true;
+                }
+                if (dialog->isVisible())
+                    dialog->reject();
+            });
+            manage->click();
+            return reached;
+        };
+        auto press = [](QDialog *dialog, const char *name) {
+            dialog->findChild<QPushButton *>(QLatin1String(name))->click();
+        };
+        auto kind = [](QTableWidget *table, int row, const char *type) {
+            auto combo = qobject_cast<QComboBox *>(table->cellWidget(row, 2));
+            combo->setCurrentIndex(combo->findData(type));
+            emit combo->activated(combo->currentIndex());
+        };
+        // The data points in their order, each with its code if it has one.
+        auto listed = [&] {
+            QStringList rows;
+            for (const auto item : doc.project()["data"].toArray()) {
+                const auto row = item.toObject();
+                rows.append(row["id"].toString() +
+                            (row.contains("code") ? "=" + QString::number(row["code"].toInt()) : QString()));
+            }
+            return rows.join(' ');
+        };
+
+        // Three data points, two of them with a code.
+        QVERIFY(dialogDo([&](QDialog *dialog, QTableWidget *table) {
+            auto box = dialog->findChild<QAbstractButton *>("dataDictionary");
+            QVERIFY(!box->isChecked());
+            QCOMPARE(table->columnCount(), 8);
+            QCOMPARE(table->horizontalHeaderItem(7)->text(), QString("编号"));
+            for (int i = 0; i < 3; ++i)
+                press(dialog, "addData");
+            // A new data point has no code until somebody gives it one.
+            QVERIFY(table->item(0, 7)->text().isEmpty() && table->item(2, 7)->text().isEmpty());
+            table->item(0, 0)->setText("flow");
+            table->item(0, 4)->setText("500");
+            table->item(0, 7)->setText("10");
+            table->item(1, 0)->setText("valve");
+            kind(table, 1, "bool");
+            table->item(1, 7)->setText(" 20 ");
+            table->item(2, 0)->setText("note");
+            kind(table, 2, "text");
+            box->setChecked(true);
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(listed(), QString("flow=10 valve=20 note"));
+        QCOMPARE(doc.project()["dictionary"], QJsonValue(true));
+
+        // Moved: the data points change places, and each keeps its code and
+        // everything else of its row.
+        QVERIFY(dialogDo([&](QDialog *dialog, QTableWidget *table) {
+            QVERIFY(dialog->findChild<QAbstractButton *>("dataDictionary")->isChecked());
+            QCOMPARE(table->item(1, 7)->text(), QString("20"));
+            table->setCurrentCell(0, 7);
+            press(dialog, "moveDataDown");
+            QCOMPARE(table->currentRow(), 1);
+            QCOMPARE(table->item(0, 0)->text(), QString("valve"));
+            QVERIFY(!(table->item(0, 3)->flags() & Qt::ItemIsEnabled));
+            QVERIFY(table->item(1, 3)->flags() & Qt::ItemIsEnabled);
+            press(dialog, "moveDataDown");
+            press(dialog, "moveDataDown"); // already the last one
+            QCOMPARE(table->currentRow(), 2);
+            QCOMPARE(table->item(2, 0)->text(), QString("flow"));
+            press(dialog, "moveDataUp");
+            QCOMPARE(table->currentRow(), 1);
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        const QJsonArray moved{
+            QJsonObject{{"id", "valve"}, {"type", "bool"}, {"code", 20}},
+            QJsonObject{{"id", "flow"}, {"type", "int"}, {"min", 0}, {"max", 500}, {"code", 10}},
+            QJsonObject{{"id", "note"}, {"type", "text"}, {"length", 31}}};
+        QCOMPARE(doc.project()["data"].toArray(), moved);
+        QVERIFY(dialogDo([&](QDialog *dialog, QTableWidget *table) {
+            table->setCurrentCell(0, 0);
+            press(dialog, "moveDataUp"); // already the first one
+            QCOMPARE(table->item(0, 0)->text(), QString("valve"));
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(doc.project()["data"].toArray(), moved);
+
+        // Inserted in front of the others.
+        QVERIFY(dialogDo([&](QDialog *dialog, QTableWidget *table) {
+            press(dialog, "addData");
+            QCOMPARE(table->currentRow(), 3);
+            QVERIFY(table->item(3, 7)->text().isEmpty());
+            table->item(3, 0)->setText("extra");
+            for (int i = 0; i < 3; ++i)
+                press(dialog, "moveDataUp");
+            QCOMPARE(table->currentRow(), 0);
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(listed(), QString("extra valve=20 flow=10 note"));
+        // Removed from between them.
+        QVERIFY(dialogDo([&](QDialog *dialog, QTableWidget *table) {
+            table->setCurrentCell(1, 0);
+            press(dialog, "removeData");
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(listed(), QString("extra flow=10 note"));
+
+        // A code is used once, and it is a number from 1 to 65535.
+        const auto kept = doc.project();
+        QVERIFY(dialogDo([&](QDialog *, QTableWidget *table) { table->item(0, 7)->setText("10"); }));
+        QVERIFY2(!accepted && problem.contains("编号重复") && problem.contains("flow") &&
+                     problem.contains("extra") && problem.contains("10"),
+                 qPrintable(problem));
+        QCOMPARE(doc.project(), kept);
+        for (const auto *wrong : {"0", "65536", "-1", "1.5", "abc", "1 2", "0x10"}) {
+            QVERIFY(dialogDo([&](QDialog *, QTableWidget *table) { table->item(2, 7)->setText(wrong); }));
+            QVERIFY2(!accepted && problem.contains("第 3 行“编号”应为 1 至 65535 的整数"), wrong);
+            QCOMPARE(doc.project(), kept);
+        }
+        // Only somebody who types a new code changes one. An empty cell takes it away.
+        QVERIFY(dialogDo([&](QDialog *, QTableWidget *table) {
+            table->item(0, 7)->setText("10");
+            table->item(1, 7)->setText("65535");
+            table->item(2, 7)->setText("1");
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(listed(), QString("extra=10 flow=65535 note=1"));
+        QVERIFY(dialogDo([&](QDialog *, QTableWidget *table) { table->item(2, 7)->setText(""); }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(listed(), QString("extra=10 flow=65535 note"));
+        doc.undo.undo();
+        QCOMPARE(listed(), QString("extra=10 flow=65535 note=1"));
+
+        // The export follows: the place in the enumeration is the place in
+        // the list, and the code is the one of the dialog.
+        auto read = [](const QString &path) {
+            QFile file(path);
+            return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        };
+        QString err;
+        const auto out = home.path() + "/dictionary";
+        QVERIFY2(exportFirmware(doc.project(), out, &err), qPrintable(err));
+        const auto codes = read(out + "/studio_dictionary.h");
+        QVERIFY2(codes.contains("#define STUDIO_CODE_EXTRA 10\n") &&
+                     codes.contains("#define STUDIO_CODE_FLOW 65535\n#define STUDIO_MIN_FLOW 0\n"
+                                    "#define STUDIO_MAX_FLOW 500\n") &&
+                     codes.contains("#define STUDIO_CODE_NOTE 1\n#define STUDIO_BYTES_NOTE 31\n"),
+                 codes.constData());
+        QVERIFY(
+            read(out + "/firmware/studio_ui.h")
+                .contains("    STUDIO_DATA_EXTRA, /* 0 to 100 */\n    STUDIO_DATA_FLOW, /* 0 to 500 */\n"));
+        QVERIFY(read(out + "/firmware/core/studio_dictionary.c")
+                    .contains("    {\"flow\", 65535, STUDIO_TYPE_INT, 0, 500},\n"));
+        QVERIFY(QFile::exists(out + "/studio_dictionary.csv") &&
+                QFile::exists(out + "/studio_dictionary.json"));
+
+        // The box off: the codes stay in the project and the export is the plain one.
+        QVERIFY(dialogDo([&](QDialog *dialog, QTableWidget *) {
+            dialog->findChild<QAbstractButton *>("dataDictionary")->setChecked(false);
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QVERIFY(!doc.project().contains("dictionary"));
+        QCOMPARE(listed(), QString("extra=10 flow=65535 note=1"));
+        QVERIFY2(exportFirmware(doc.project(), out, &err), qPrintable(err));
+        QVERIFY(!QFile::exists(out + "/studio_dictionary.h") &&
+                !QFile::exists(out + "/studio_dictionary.csv") &&
+                !QFile::exists(out + "/studio_dictionary.json") &&
+                !QFile::exists(out + "/firmware/core/studio_dictionary.c") &&
+                !read(out + "/firmware/studio_ui.h").contains("studio_data_find"));
+        doc.undo.undo();
+        QCOMPARE(doc.project()["dictionary"], QJsonValue(true));
+        // Opening and closing the dialog changes nothing.
+        const auto before = doc.project();
+        QVERIFY(dialogDo([](QDialog *, QTableWidget *) {}));
+        QVERIFY2(accepted, qPrintable(problem));
+        QCOMPARE(doc.project(), before);
+    }
     void transactions() {
         Document doc;
         QString err;

@@ -513,6 +513,25 @@ void Window::setupPageInspector() {
         "换帧瞬间多占一帧 RAM 并多一次拷贝。\n"
         "“原地读取”直接读进正在显示的缓冲，不多占内存也不拷贝，读取失败时可能短暂出现半帧画面。"
         "RAM 紧张、存储可靠的板子选这一项");
+    fontBpp = choices({{"8 位（256 级）", "8"}, {"4 位（16 级，字库约减半）", "4"}});
+    fontBpp->setObjectName("fontBpp");
+    form->addRow("字库灰度", fontBpp);
+    fontBpp->setToolTip(
+        "导出的字形每个像素占多少位。\n"
+        "8 位：256 级灰度，文字边缘最平滑。\n"
+        "4 位：16 级灰度，字形数据约为 8 位的一半，文字边缘的过渡略粗，小字号和细笔画上更容易看出来。"
+        "格式与 LVGL 自带的 4 位字体相同，LVGL 8 和 9 都能直接绘制。\n"
+        "预览、逐页核对和 Flash 估算都按所选的灰度计算");
+    diagnostics = new QCheckBox("导出日志和运行统计");
+    diagnostics->setObjectName("diagnostics");
+    form->addRow("诊断信息", diagnostics);
+    diagnostics->setToolTip(
+        "板子上出问题时，让生成的界面说出原因：平台回调 studio_port_t.log 逐行收到英文文本，"
+        "包括启动失败、页面创建失败、存储读取失败和重试、请求被丢弃、数据被拒绝，以及业务代码违反接口约定"
+        "（级别 FAULT，可在回调里打断点或复位）。studio_stats 读取数据写入、事件、页面创建、队列、存储读取、"
+        "最长耗时和 LVGL 堆峰值的计数。\n"
+        "勾选后生成代码约多 4 KB、RAM 约多 0.3 KB（Cortex-M，-Os）。不勾选时这些代码、文本和计数器都不参与编译；"
+        "已经导出的代码也可以用编译选项 -DSTUDIO_DIAGNOSTICS=1 临时打开。所有导出目标共用这一项");
     auto apply = [this] {
         if (updating || !doc.selection().isEmpty())
             return;
@@ -536,27 +555,45 @@ void Window::setupPageInspector() {
     });
     connect(imageFormat, &QComboBox::activated, this, [this] {
         const auto value = imageFormat->currentData().toString();
-        if (value != firmware::imageFormat(doc.project()).id && !doc.changeProject({{"imageFormat", value}}))
+        // Against what is shown, like the font depth below.
+        if (value != firmware::imageFormat(doc.shownProject()).id &&
+            !doc.changeProject({{"imageFormat", value}}))
             refreshPageInspector();
     });
     connect(imageAccess, &QComboBox::activated, this, [this] {
         const auto value = imageAccess->currentData().toString();
-        if (value != doc.project()["imageAccess"].toString("direct") &&
+        if (value != doc.shownProject()["imageAccess"].toString("direct") &&
             !doc.changeProject({{"imageAccess", value}}))
             refreshPageInspector();
     });
     connect(imageSwap, &QComboBox::activated, this, [this] {
         const auto value = imageSwap->currentData().toString();
         // The default is not written, so older projects stay as they are.
-        if (value != doc.project()["imageSwap"].toString("staged") &&
+        if (value != doc.shownProject()["imageSwap"].toString("staged") &&
             !doc.changeProject(
                 {{"imageSwap", value == "staged" ? QJsonValue(QJsonValue::Null) : QJsonValue(value)}}))
             refreshPageInspector();
     });
+    connect(fontBpp, &QComboBox::activated, this, [this] {
+        const int value = fontBpp->currentData().toInt();
+        // The default is not written, so older projects stay as they are.
+        // Against what is shown: a choice made in the view of an export target
+        // reaches the document, which refuses it, and the box shows the target again.
+        if (value != firmware::glyphBits(doc.shownProject()) &&
+            !doc.changeProject({{"fontBpp", value == 8 ? QJsonValue(QJsonValue::Null) : QJsonValue(value)}}))
+            refreshPageInspector();
+    });
+    connect(diagnostics, &QCheckBox::clicked, this, [this](bool on) {
+        // Off is not written, so a project that never used it stays as it is.
+        if (!updating && on != doc.project()["diagnostics"].toBool() &&
+            !doc.changeProject({{"diagnostics", on ? QJsonValue(true) : QJsonValue(QJsonValue::Null)}}))
+            refreshPageInspector();
+    });
     auto targets = button("导出目标…", layout);
     targets->setObjectName("manageTargets");
-    targets->setToolTip("同一份设计导出给多块板子：每个目标可以有自己的屏幕尺寸、LVGL 版本、图片格式和读取方式，"
-                        "导出时各占一个子目录");
+    targets->setToolTip(
+        "同一份设计导出给多块板子：每个目标可以有自己的屏幕尺寸、LVGL 版本、图片格式、读取方式和字库灰度，"
+        "导出时各占一个子目录");
     connect(targets, &QPushButton::clicked, this, &Window::editTargets);
     auto hint = new QLabel("点选画布上的控件可编辑属性，按住 Ctrl 可多选。");
     hint->setWordWrap(true);
@@ -568,6 +605,7 @@ void Window::setupPageInspector() {
     scroll->setWidgetResizable(true);
     scroll->setWidget(page);
     inspection->addWidget(scroll);
+    editors.append(page);
 }
 
 void Window::refreshPageInspector() {
@@ -581,9 +619,11 @@ void Window::refreshPageInspector() {
     pageWidth->setValue(doc.size().width());
     pageHeight->setValue(doc.size().height());
     depth->setValue(doc.project()["keepParents"].toInt());
+    // What is shown: an export target can have image settings of its own.
+    const auto &project = doc.shownProject();
     // An older project can have a layout that is no longer offered.
     auto formats = firmware::imageFormats(doc.version());
-    const auto format = firmware::imageFormat(doc.project());
+    const auto format = firmware::imageFormat(project);
     const bool listed = std::any_of(formats.cbegin(), formats.cend(),
                                     [&](const firmware::ImageFormat &f) { return f.id == format.id; });
     if (!listed)
@@ -598,9 +638,11 @@ void Window::refreshPageInspector() {
     }
     choose(imageFormat, format.id);
     imageFormat->setEnabled(formats.size() > 1);
-    choose(imageAccess, doc.project()["imageAccess"].toString("direct"));
-    choose(imageSwap, doc.project()["imageSwap"].toString("staged"));
+    choose(imageAccess, project["imageAccess"].toString("direct"));
+    choose(imageSwap, project["imageSwap"].toString("staged"));
     // Pixels that the display reads straight from Flash are never replaced.
     imageSwap->setEnabled(imageAccess->currentData() != "direct");
+    choose(fontBpp, QString::number(firmware::glyphBits(project)));
+    diagnostics->setChecked(project["diagnostics"].toBool());
 }
 } // namespace studio

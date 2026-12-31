@@ -72,6 +72,11 @@ static void show_content(lv_obj_t *obj, const widget_t *w, const binding_t *b)
 #else
     char *text = lv_malloc(size);
 #endif
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!text)
+        studio_diag_say(STUDIO_LOG_ERROR, NULL, "data %d: out of memory for %u bytes of content", b->data,
+                        (int32_t)size, 0, 0);
+#endif
     if (!text) return;
     if (studio_data_text(b->data, text)) studio_widget_content(obj, w, text);
 #if LVGL_VERSION_MAJOR == 8
@@ -155,5 +160,8 @@ void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask)
 #endif
             default: break;
         }
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS && defined(STUDIO_HAS_CONTENT_BINDING)
+        studio_diag_content_bound(page, b);
+#endif
     }
 }

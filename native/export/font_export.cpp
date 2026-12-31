@@ -18,7 +18,7 @@ QByteArray resource(const QString &name) {
 } // namespace
 
 bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QByteArray> &files,
-               QString *error) {
+               QString *error, int bits) {
     const auto fail = [error](const QString &text) {
         if (error)
             *error = text;
@@ -43,7 +43,9 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QBy
                 return fail(QStringLiteral("缺少随包字体许可证。"));
             output += "/*\n" + notice + "\n*/\n";
         }
-        const auto callbacks = resource("runtime/glyphs.c.in");
+        // A 4-bit project gets callbacks of its own, so neither kind of
+        // project carries the code of the other.
+        const auto callbacks = resource(bits == 4 ? "runtime/glyphs4.c.in" : "runtime/glyphs.c.in");
         if (callbacks.isEmpty())
             return fail(QStringLiteral("缺少字库输出模板。"));
         const auto header = resource("runtime/glyphs.h.in");
@@ -51,6 +53,10 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QBy
             return fail(QStringLiteral("缺少字库声明模板。"));
         files.insert(dir + "studio_glyphs.h", header);
         output += callbacks;
+        // The faces of a 4-bit project have names of their own: a font file
+        // left from an export of the other kind does not link, where it
+        // would be drawn from bytes in the wrong layout.
+        const QByteArray symbol = bits == 4 ? "studio_face4_" : "studio_face_";
         for (auto it = sets.cbegin(); it != sets.cend(); ++it) {
             raw.setPixelSize(it.key());
             const QByteArray size = QByteArray::number(it.key());
@@ -70,7 +76,7 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QBy
                 for (int metric : {g.width, g.height, g.advance, g.left, g.bottom})
                     rows += ", " + QByteArray::number(metric);
                 rows += "},\n";
-                mask.append(g.mask);
+                mask.append(bits == 4 ? packGlyph(g.mask) : g.mask);
             }
             QByteArray face = "#include \"studio_glyphs.h\"\n\n";
             face += "STUDIO_ASSET_STORAGE static const uint8_t pixels_" + size + "[] = {";
@@ -85,16 +91,16 @@ bool emitFonts(const CharacterSets &sets, const QString &path, QMap<QString, QBy
                     size + " = {glyphs_" + size + ", pixels_" + size + ", " +
                     QByteArray::number(codepoints.size()) +
                     "};\n"
-                    "const lv_font_t studio_face_" +
-                    size +
+                    "const lv_font_t " +
+                    symbol + size +
                     " = {\n"
                     "    .get_glyph_dsc = studio_describe_glyph, .get_glyph_bitmap = studio_glyph_bitmap,\n"
                     "    .line_height = " +
                     QByteArray::number(qCeil(raw.ascent()) + baseline) +
                     ", .base_line = " + QByteArray::number(baseline) + ", .dsc = &set_" + size + "\n};\n";
             files.insert(dir + "studio_font_" + QString::number(it.key()) + ".c", face);
-            output += "extern const lv_font_t studio_face_" + size + ";\n";
-            selector += "        case " + size + ": return &studio_face_" + size + ";\n";
+            output += "extern const lv_font_t " + symbol + size + ";\n";
+            selector += "        case " + size + ": return &" + symbol + size + ";\n";
         }
     }
     output += selector + "        default: return LV_FONT_DEFAULT;\n    }\n}\n";

@@ -2,15 +2,15 @@
 #include <QImage>
 #include <cstring>
 
-FontSet::FontSet(const QString &path) : source(path, 16, QFont::PreferNoHinting) {
+FontSet::FontSet(const QString &path, int depth) : source(path, 16, QFont::PreferNoHinting), bits(depth) {
 }
 
 const lv_font_t *FontSet::at(int size) {
-    return sizes.try_emplace(size, source, size, cache).first->second.handle();
+    return sizes.try_emplace(size, source, size, cache, bits).first->second.handle();
 }
 
-PreviewFont::PreviewFont(QRawFont source, int size, GlyphCache &storage)
-    : raw(std::move(source)), cache(storage) {
+PreviewFont::PreviewFont(QRawFont source, int size, GlyphCache &storage, int depth)
+    : raw(std::move(source)), cache(storage), bits(depth) {
     raw.setPixelSize(size);
     font.get_glyph_dsc = describe;
     font.get_glyph_bitmap = bitmap;
@@ -27,6 +27,10 @@ const Glyph *PreviewFont::glyph(const lv_font_t *font, uint32_t codepoint) {
     auto item = std::make_unique<Glyph>();
     if (!rasterizeGlyph(self->raw, codepoint, *item))
         return nullptr;
+    // The device draws 16 levels from 4-bit fonts, and LVGL draws these
+    // bytes as it draws those glyphs.
+    if (self->bits == 4)
+        quantizeGlyph(item->mask);
     const qsizetype cost = sizeof(Glyph) + item->mask.size();
     if (!self->cache.insert(key, item.release(), cost))
         return nullptr;

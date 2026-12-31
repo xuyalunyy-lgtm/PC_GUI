@@ -167,4 +167,36 @@ void studio_reshow_video(lv_obj_t *obj);
 lv_obj_t *studio_video_object(const widget_t *widget);
 #endif
 
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* Diagnostics. Nothing below exists without STUDIO_DIAGNOSTICS, and every
+   use of it is inside the same condition. */
+/* Counters that are shared with other tasks change inside the lock. */
+extern studio_stats_t studio_diag_stats;
+/* A line of the log: function or NULL, then format with up to four numbers
+   as %d or %u. Both strings must be constants. studio_diag_note may be
+   called by any task: the UI thread reports it at the next studio_process,
+   or at the next studio_start when the UI is stopped. studio_diag_say is for
+   the UI functions, and reports at once when the caller is the UI thread. */
+void studio_diag_note(studio_log_level_t level, const char *function, const char *format,
+                      int32_t a, int32_t b, int32_t c, int32_t d);
+void studio_diag_say(studio_log_level_t level, const char *function, const char *format,
+                     int32_t a, int32_t b, int32_t c, int32_t d);
+/* The rules of a UI function: started, called by the UI thread, and not
+   from inside a handler. True when one of them is broken, and reported. */
+bool studio_diag_misused(const char *function);
+/* studio_data_set, studio_data_set_text and studio_post without a lock in
+   the port: reports a caller that is not the UI thread. */
+void studio_diag_writer(const char *function);
+void studio_diag_event(studio_event_id_t id, int32_t value);
+/* widget is the one that could not be created, or -1 for the page itself. */
+void studio_diag_build_begin(void);
+void studio_diag_build_failed(uint16_t page, int32_t widget);
+void studio_diag_build_done(void);
+#ifdef STUDIO_HAS_CONTENT_BINDING
+/* A list, a table or a chart did not take the text of its data point. */
+void studio_diag_content_refused(void);
+void studio_diag_content_bound(const page_t *page, const binding_t *binding);
+#endif
+#endif
+
 #endif

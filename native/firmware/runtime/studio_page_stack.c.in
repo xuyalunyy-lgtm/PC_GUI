@@ -3,14 +3,38 @@
 
 uint16_t studio_page_index(const char *id)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!id) studio_diag_note(STUDIO_LOG_FAULT, "studio_page_index", "id is NULL", 0, 0, 0, 0);
+#endif
     if (id)
         for (uint16_t i = 0; i < STUDIO_PAGE_COUNT; ++i)
             if (!strcmp(id, studio_pages[i]->id)) return i;
     return STUDIO_PAGE_INVALID;
 }
 
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* The page stack belongs to the UI thread. Asking while stopped is allowed. */
+static void diag_stack(const char *function)
+{
+    if (studio_ctx.host && !studio_is_ui_thread())
+        studio_diag_note(STUDIO_LOG_FAULT, function, "called from the wrong thread", 0, 0, 0, 0);
+}
+
+uint16_t studio_current_page(void)
+{
+    diag_stack("studio_current_page");
+    return studio_ctx.depth ? studio_top()->page : STUDIO_PAGE_INVALID;
+}
+
+uint16_t studio_stack_size(void)
+{
+    diag_stack("studio_stack_size");
+    return studio_ctx.depth;
+}
+#else
 uint16_t studio_current_page(void) { return studio_ctx.depth ? studio_top()->page : STUDIO_PAGE_INVALID; }
 uint16_t studio_stack_size(void) { return studio_ctx.depth; }
+#endif
 
 void studio_release_page(frame_t *entry)
 {

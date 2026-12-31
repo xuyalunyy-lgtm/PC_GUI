@@ -13,6 +13,7 @@
 #include <QTest>
 #include <QEventLoop>
 #include <QElapsedTimer>
+#include <QWheelEvent>
 #include <algorithm>
 
 using namespace studio;
@@ -63,20 +64,46 @@ class AlbumTests : public QObject {
             QCOMPARE(depth, 2);
             QVERIFY(actions.isEmpty());
             const auto list = doc.widgetById("workList");
+            const auto assets = doc.widgetById("assetList");
             const auto table = doc.widgetById("assetTable");
             QCOMPARE(list["type"].toString(), QString("list"));
             QCOMPARE(list["event"].toString(), QString("work_selected"));
             QCOMPARE(table["type"].toString(), QString("table"));
             const auto rows = table["text"].toString().split('\n');
+            const auto items = assets["text"].toString().split('\n');
+            QCOMPARE(assets["type"].toString(), QString("list"));
+            QCOMPARE(assets["event"].toString(), QString("asset_selected"));
             QCOMPARE(rows.size(), 6);
             QCOMPARE(rows.first(), QString("类型\t作品数\t素材数"));
             if (output.isEmpty()) {
                 QCOMPARE(list["text"].toString(), QString("01   示例"));
+                QCOMPARE(items, QStringList({"01   示例 · 海报", "02   示例 · 动图"}));
                 QCOMPARE(rows, QStringList({"类型\t作品数\t素材数", "海报\t1\t1", "壁纸\t0\t0", "动图\t1\t1",
                                             "视频\t0\t0", "合计\t1\t2"}));
             } else {
                 QCOMPARE(list["text"].toString().split('\n').size(), 6);
+                QCOMPARE(items.size(), 21);
+                QVERIFY(items.first().startsWith("01   ") && items.last().startsWith("21   "));
                 QCOMPARE(rows.last(), QString("合计\t6\t21"));
+                auto *canvas = window.findChild<Canvas *>("designCanvas");
+                QVERIFY(canvas);
+                const QRect viewport(assets["x"].toInt(), assets["y"].toInt(), assets["w"].toInt(),
+                                     assets["h"].toInt());
+                const auto p = canvas->fromDevice(viewport.center());
+                const int zoom = doc.zoom();
+                auto wheel = [&](int dy) {
+                    QWheelEvent e(p, canvas->mapToGlobal(p), {}, QPoint(0, dy), Qt::NoButton, Qt::NoModifier,
+                                  Qt::NoScrollPhase, false);
+                    QApplication::sendEvent(canvas, &e);
+                };
+                wheel(-120);
+                QTRY_VERIFY_WITH_TIMEOUT(window.preview.image().copy(viewport) != image.copy(viewport), 3000);
+                const auto sidebar = image.rect().adjusted(viewport.right() + 1, 0, 0, 0);
+                QCOMPARE(window.preview.image().copy(sidebar), image.copy(sidebar));
+                wheel(120);
+                QTRY_COMPARE_WITH_TIMEOUT(window.preview.image(), image, 3000);
+                QCOMPARE(doc.zoom(), zoom);
+                QCOMPARE(doc.pageId(), id);
             }
             return;
         }

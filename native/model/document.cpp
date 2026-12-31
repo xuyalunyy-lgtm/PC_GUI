@@ -103,6 +103,10 @@ static QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded,
         return "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。";
     if (doc.contains("imageSwap") && doc["imageSwap"] != "staged" && doc["imageSwap"] != "inplace")
         return "换帧方式 imageSwap 应为 staged 或 inplace。";
+    if (doc.contains("diagnostics") && !doc["diagnostics"].isBool())
+        return "诊断信息 diagnostics 应为 true 或 false。";
+    if (doc.contains("fontBpp") && doc["fontBpp"] != 4 && doc["fontBpp"] != 8)
+        return "字库灰度 fontBpp 应为 4 或 8。";
     const QJsonArray pages = doc["pages"].toArray();
     if (doc.contains("simulation")) {
         auto config = doc["simulation"].toObject();
@@ -210,14 +214,93 @@ Document::Document(QObject *parent) : QObject(parent) {
     load(exampleProject());
 }
 
+// Verification and the simulator run on this computer, on a 16-bit display in
+// its own byte order. What an export target says about the display of the
+// board only checks the lv_conf.h of that board and orders stored pixels for it.
+static QJsonObject onHost(QJsonObject project) {
+    auto board = project.value("target").toObject();
+    board.remove("colorDepth");
+    board.remove("swap16");
+    project["target"] = board;
+    return project;
+}
+
+QJsonObject Document::hostProject() const {
+    return viewed.isEmpty() ? data : onHost(shown);
+}
+
 std::unique_ptr<Document> Document::verificationSnapshot() const {
     // Both trees are from the same validated revision. Qt's copy-on-write
     // values remain stable when the editor switches projects or edits them.
+    // What is verified is what is shown: the snapshot of an export target is
+    // a project of its own, apart from the one that is edited here.
     auto copy = std::make_unique<Document>();
     copy->values = values;
     copy->reservedIds = reservedIds;
-    copy->restore(data, {data["initialPage"].toString(), {}, 100}, resolved);
+    copy->restore(hostProject(), {shown["initialPage"].toString(), {}, 100},
+                  viewed.isEmpty() ? resolved : onHost(shownScene));
     return copy;
+}
+
+QString Document::readOnlyNotice() const {
+    return viewed.isEmpty() ? QString() : "正在查看导出目标 " + viewed + "，只读；切回“工程本身”后可编辑";
+}
+
+bool Document::viewOnly() {
+    if (viewed.isEmpty())
+        return false;
+    emit message(readOnlyNotice());
+    return true;
+}
+
+// Shows the project itself for an empty name, otherwise that export target.
+// False with the reason when the target is gone or its design does not
+// resolve: what is shown stays as it was.
+bool Document::showTarget(const QString &name, QString *reason) {
+    if (name.isEmpty()) {
+        shown = data;
+        shownScene = resolved;
+    } else {
+        const auto derived = targetProject(data, name);
+        if (derived.isEmpty()) {
+            *reason = "导出目标 " + name + " 已不存在";
+            return false;
+        }
+        QJsonObject scene;
+        const auto issue = validateAndResolve(derived, &scene);
+        if (!issue.isEmpty()) {
+            *reason = "导出目标 " + name + " 无法显示：" + issue;
+            return false;
+        }
+        shown = derived;
+        shownScene = scene;
+    }
+    viewed = name;
+    return true;
+}
+
+bool Document::setViewTarget(const QString &name) {
+    if (name == viewed)
+        return true;
+    if (state != Design) {
+        emit message("请先停止试运行，再切换要查看的导出目标。");
+        return false;
+    }
+    // A copy: operator[] would give a reference that follows the object.
+    const QJsonValue lvgl = shown.value("lvgl");
+    QString reason;
+    if (!showTarget(name, &reason)) {
+        emit message(reason);
+        return false;
+    }
+    // The project, its undo stack and its saved state stay as they are. Page
+    // and selection carry over: a target has the pages and widgets of the project.
+    ++rev;
+    if (shown.value("lvgl") != lvgl)
+        ++epoch;
+    refreshPage();
+    emit viewTargetChanged();
+    return true;
 }
 
 bool Document::load(QJsonObject project, QString *error, const QString &file) {
@@ -256,7 +339,12 @@ bool Document::load(QJsonObject project, QString *error, const QString &file) {
     ++epoch;
     ++serial;
     firstResident = 0;
+    // Another project is shown as itself, also when it has a target of that name.
+    const bool viewing = !viewed.isEmpty();
+    viewed.clear();
     restore(project, {project["initialPage"].toString(), {}, 100}, expanded);
+    if (viewing)
+        emit viewTargetChanged();
     emit modeChanged();
     emit sampleChanged();
     emit zoomChanged();
@@ -304,11 +392,11 @@ bool Document::save(const QString &path, QString *error) {
 }
 
 QJsonObject Document::page() const {
-    const auto pages = data["pages"].toArray();
+    const auto pages = shown["pages"].toArray();
     return pages.at(indexOf(pages, current)).toObject();
 }
 QJsonArray Document::widgets() const {
-    const auto pages = resolved["pages"].toArray();
+    const auto pages = shownScene["pages"].toArray();
     return pages.at(indexOf(pages, current)).toObject()["widgets"].toArray();
 }
 QJsonObject Document::selectedWidget() const {
@@ -332,18 +420,29 @@ void Document::refreshPage() {
     emit resetView();
 }
 void Document::restore(const QJsonObject &project, const Location &view, const QJsonObject &expanded) {
-    const bool swapped = project["lvgl"] != data["lvgl"];
+    const QJsonValue lvgl = shown.value("lvgl");
     data = project;
     resolved = expanded;
     points = studio::dataPoints(expanded);
+    ++edits;
+    // The only place the project changes, so the view follows it from here. A
+    // viewed target that is gone, renamed or no longer resolves leaves the
+    // view on the project itself.
+    QString lost;
+    if (!showTarget(viewed, &lost))
+        showTarget({}, nullptr);
     current = view.page;
     selected = view.widget;
     group = view.group;
     ++rev;
-    if (swapped)
+    if (shown.value("lvgl") != lvgl)
         ++epoch;
     refreshPage();
     emit contentChanged();
+    if (!lost.isEmpty()) {
+        emit viewTargetChanged();
+        emit message(lost + "，已回到工程本身。");
+    }
 }
 // Look at authored references, including unused definitions and masked
 // overrides. A flattened page alone cannot tell whether undoing an override
@@ -371,7 +470,9 @@ QSet<QString> Document::referencedVideos(const QJsonArray &items) {
 
 bool Document::edit(QJsonObject next, QString pageId, QString id, const QString &label,
                     QStringList selection) {
-    if (state == Running || data == next)
+    // Also for an entry point that is added later and does not ask itself:
+    // nothing reaches the undo stack while an export target is viewed.
+    if (viewOnly() || state == Running || data == next)
         return false;
     QJsonObject expanded;
     auto nextImages = imageCache;
@@ -442,7 +543,7 @@ void Document::setZoom(int value) {
     }
 }
 bool Document::changeProject(const QJsonObject &fields) {
-    if (fields.contains("pages") || fields.contains("format") || fields.contains("components"))
+    if (viewOnly() || fields.contains("pages") || fields.contains("format") || fields.contains("components"))
         return false;
     auto next = data;
     // A null takes an optional key out of the project.
@@ -466,6 +567,8 @@ QString Document::nextId(const QString &base) {
 }
 
 bool Document::addPage() {
+    if (viewOnly())
+        return false;
     auto pages = data["pages"].toArray();
     auto key = nextId("page");
     pages.append(QJsonObject{
@@ -475,6 +578,8 @@ bool Document::addPage() {
     return edit(next, key, {}, "添加页面");
 }
 bool Document::configurePage(const QString &name, const QString &bg, bool initial, QSize screen) {
+    if (viewOnly())
+        return false;
     auto pages = data["pages"].toArray();
     const int index = indexOf(pages, current);
     auto pg = pages.at(index).toObject();
@@ -490,6 +595,8 @@ bool Document::configurePage(const QString &name, const QString &bg, bool initia
     return edit(next, current, selected, "页面与屏幕设置");
 }
 bool Document::removePage() {
+    if (viewOnly())
+        return false;
     auto pages = data["pages"].toArray();
     if (pages.size() < 2) {
         emit message("请至少保留一个页面。");

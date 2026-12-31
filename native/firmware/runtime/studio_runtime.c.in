@@ -6,6 +6,457 @@
 
 studio_context_t studio_ctx;
 
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* Diagnostics. The log function of the port is called by the UI thread
+   only, and never inside the lock. What any other caller has to report
+   waits in a short queue that the UI thread empties in studio_process.
+   While the UI is stopped there is neither a log function nor a lock, so
+   those reports wait for the next studio_start. */
+enum { DIAG_WAITING = 8, DIAG_LINE = 96 };
+typedef struct {
+    const char *function, *format; /* constants: compared by address */
+    int32_t value[4];
+    uint16_t times;
+    uint8_t level;
+} diag_report_t;
+static struct {
+    void (*log)(void *context, studio_log_level_t level, const char *message);
+    bool (*is_ui_thread)(void *context);
+    void *context;
+    diag_report_t waiting[DIAG_WAITING];
+    uint32_t lost; /* reports that found the queue full */
+    uint32_t dropped; /* of requests_dropped: already reported */
+    uint32_t began; /* lv_tick_get at the start of the page build */
+    uint32_t offset, size; /* inside asset_lock: the read that failed */
+    uint8_t trouble; /* inside asset_lock: why the attempt failed */
+    uint8_t head, count;
+    bool open; /* the port of this session is known: from start to stop */
+    bool speaking; /* inside the log function */
+    bool read_failed; /* UI thread: a read failed since the page build began */
+    bool refused; /* UI thread: a widget did not take its content */
+} diag;
+studio_stats_t studio_diag_stats;
+
+static void diag_lock(void)
+{
+    if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
+}
+
+static void diag_unlock(void)
+{
+    if (studio_ctx.port.unlock) studio_ctx.port.unlock(studio_ctx.port.context);
+}
+
+static diag_report_t diag_report(studio_log_level_t level, const char *function, const char *format,
+                                 int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    diag_report_t report;
+    report.function = function;
+    report.format = format;
+    report.value[0] = a;
+    report.value[1] = b;
+    report.value[2] = c;
+    report.value[3] = d;
+    report.times = 1;
+    report.level = (uint8_t)level;
+    return report;
+}
+
+/* Lines are put together here: printf would bring in a formatter that a
+   small board does not have otherwise. Text that does not fit is cut. */
+static size_t diag_text(char *line, size_t used, const char *text)
+{
+    while (*text && used < DIAG_LINE - 1u) line[used++] = *text++;
+    return used;
+}
+
+static size_t diag_number(char *line, size_t used, uint32_t value, bool negative)
+{
+    char digits[10];
+    uint8_t count = 0;
+    do {
+        digits[count++] = (char)('0' + value % 10u);
+        value /= 10u;
+    } while (value);
+    if (negative && used < DIAG_LINE - 1u) line[used++] = '-';
+    while (count && used < DIAG_LINE - 1u) line[used++] = digits[--count];
+    return used;
+}
+
+/* UI thread, outside the lock. */
+static void diag_emit(const diag_report_t *report)
+{
+    if (!diag.log) return;
+    char line[DIAG_LINE];
+    size_t used = 0;
+    if (report->function) used = diag_text(line, diag_text(line, used, report->function), ": ");
+    const int32_t *value = report->value;
+    for (const char *p = report->format; *p; ++p) {
+        if (*p == '%' && (p[1] == 'd' || p[1] == 'u')) {
+            const bool negative = *++p == 'd' && *value < 0;
+            used = diag_number(line, used, negative ? 0u - (uint32_t)*value : (uint32_t)*value, negative);
+            ++value;
+        } else if (used < DIAG_LINE - 1u) {
+            line[used++] = *p;
+        }
+    }
+    if (report->times > 1) {
+        used = diag_text(line, used, " (");
+        used = diag_number(line, used, report->times, false);
+        /* The count stops at what it can hold. */
+        used = diag_text(line, used, report->times == UINT16_MAX ? " times or more)" : " times)");
+    }
+    line[used] = 0;
+    /* A log function that calls the UI again gets its report later. */
+    diag.speaking = true;
+    diag.log(diag.context, (studio_log_level_t)report->level, line);
+    diag.speaking = false;
+}
+
+/* Inside the lock, or while the UI is stopped. A report that repeats the
+   one before it is counted there and keeps the latest numbers, so a task
+   that fails a thousand times costs one line. The index is always reduced,
+   which keeps a caller that breaks the rules inside the array. */
+static void diag_push(const diag_report_t *report)
+{
+    if (diag.count) {
+        diag_report_t *last = &diag.waiting[(diag.head + diag.count - 1u) % DIAG_WAITING];
+        if (last->format == report->format && last->function == report->function &&
+            last->value[0] == report->value[0]) {
+            const uint16_t times = last->times;
+            *last = *report;
+            last->times = times < UINT16_MAX ? (uint16_t)(times + 1u) : times;
+            return;
+        }
+    }
+    if (diag.count >= DIAG_WAITING) {
+        ++diag.lost;
+        return;
+    }
+    diag.waiting[(diag.head + diag.count) % DIAG_WAITING] = *report;
+    ++diag.count;
+}
+
+/* UI thread, outside the lock: says what waits. */
+static void diag_flush(void)
+{
+    if (diag.speaking) return;
+    for (unsigned budget = DIAG_WAITING; budget; --budget) {
+        diag_report_t report;
+        diag_lock();
+        const bool any = diag.count != 0;
+        if (any) {
+            report = diag.waiting[diag.head];
+            diag.head = (uint8_t)((diag.head + 1u) % DIAG_WAITING);
+            --diag.count;
+        }
+        diag_unlock();
+        if (!any) break;
+        diag_emit(&report);
+    }
+    diag_lock();
+    const uint32_t dropped = studio_diag_stats.requests_dropped - diag.dropped;
+    const uint32_t lost = diag.lost;
+    diag.dropped = studio_diag_stats.requests_dropped;
+    diag.lost = 0;
+    diag_unlock();
+    if (dropped) {
+        const diag_report_t report =
+            diag_report(STUDIO_LOG_WARN, NULL, "request queue full: %u dropped", (int32_t)dropped, 0, 0, 0);
+        diag_emit(&report);
+    }
+    if (lost) {
+        const diag_report_t report =
+            diag_report(STUDIO_LOG_WARN, NULL, "%u more reports were lost", (int32_t)lost, 0, 0, 0);
+        diag_emit(&report);
+    }
+}
+
+void studio_diag_note(studio_log_level_t level, const char *function, const char *format,
+                      int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    if (diag.open && !diag.log) return; /* this session has nobody to tell */
+    const diag_report_t report = diag_report(level, function, format, a, b, c, d);
+    diag_lock();
+    diag_push(&report);
+    diag_unlock();
+}
+
+void studio_diag_say(studio_log_level_t level, const char *function, const char *format,
+                     int32_t a, int32_t b, int32_t c, int32_t d)
+{
+    if (!diag.open || diag.speaking || (diag.is_ui_thread && !diag.is_ui_thread(diag.context))) {
+        studio_diag_note(level, function, format, a, b, c, d);
+        return;
+    }
+    /* What waited happened first. */
+    diag_flush();
+    const diag_report_t report = diag_report(level, function, format, a, b, c, d);
+    diag_emit(&report);
+}
+
+bool studio_diag_misused(const char *function)
+{
+    if (!studio_ctx.host) studio_diag_note(STUDIO_LOG_FAULT, function, "called while stopped", 0, 0, 0, 0);
+    else if (!studio_is_ui_thread())
+        studio_diag_note(STUDIO_LOG_FAULT, function, "called from the wrong thread", 0, 0, 0, 0);
+    else if (studio_ctx.busy)
+        studio_diag_say(STUDIO_LOG_FAULT, function, "not allowed inside a handler or a callback", 0, 0, 0, 0);
+    else return false;
+    return true;
+}
+
+void studio_diag_writer(const char *function)
+{
+    /* A port without a lock promises that every call comes from one loop. */
+    if (!studio_ctx.port.lock && !studio_is_ui_thread())
+        studio_diag_note(STUDIO_LOG_FAULT, function, "called from the wrong thread", 0, 0, 0, 0);
+}
+
+void studio_diag_event(studio_event_id_t id, int32_t value)
+{
+    ++studio_diag_stats.events;
+    if (id == STUDIO_EVENT_PAGE_ENTER)
+        studio_diag_say(STUDIO_LOG_INFO, NULL, "page %d shown", value, 0, 0, 0);
+}
+
+void studio_diag_build_begin(void)
+{
+    diag.began = lv_tick_get();
+    diag.read_failed = false;
+}
+
+void studio_diag_build_failed(uint16_t page, int32_t widget)
+{
+    ++studio_diag_stats.page_build_failures;
+    if (widget < 0)
+        studio_diag_say(STUDIO_LOG_ERROR, NULL, "page %d build failed: out of memory", page, 0, 0, 0);
+    else if (diag.read_failed)
+        studio_diag_say(STUDIO_LOG_ERROR, NULL, "page %d build failed: asset read failed at widget %d",
+                        page, widget, 0, 0);
+    else
+        studio_diag_say(STUDIO_LOG_ERROR, NULL, "page %d build failed: out of memory at widget %d",
+                        page, widget, 0, 0);
+}
+
+void studio_diag_build_done(void)
+{
+    const uint32_t spent = lv_tick_elaps(diag.began);
+    ++studio_diag_stats.page_builds;
+    if (spent > studio_diag_stats.longest_build_ms) studio_diag_stats.longest_build_ms = spent;
+}
+
+#ifdef STUDIO_HAS_CONTENT_BINDING
+void studio_diag_content_refused(void) { diag.refused = true; }
+
+void studio_diag_content_bound(const page_t *page, const binding_t *binding)
+{
+    if (!diag.refused) return;
+    diag.refused = false;
+    uint16_t index = 0;
+    while (index < STUDIO_PAGE_COUNT && studio_pages[index] != page) ++index;
+    studio_diag_say(STUDIO_LOG_WARN, NULL, "data %d: content rejected by widget %d of page %d",
+                    binding->data, binding->widget, index, 0);
+}
+#endif
+
+/* Where LVGL can tell: its built-in allocator. Any other leaves 0. */
+static void diag_heap(void)
+{
+    lv_mem_monitor_t heap;
+    lv_mem_monitor(&heap);
+    studio_diag_stats.heap_peak = (uint32_t)heap.max_used;
+}
+
+/* The end of a session, and of a start that failed. */
+static void diag_close(void)
+{
+    diag_flush();
+    if (studio_ctx.host) diag_heap(); /* the heap of LVGL is certainly there */
+    diag.log = NULL;
+    diag.is_ui_thread = NULL;
+    diag.context = NULL;
+    diag.open = false;
+}
+
+/* Says why studio_start refuses: the same checks in the same order. A
+   start that may go on opens the log of its session. */
+static void diag_start(lv_obj_t *host, const studio_port_t *port)
+{
+    static const char name[] = "studio_start";
+    const char *refused = NULL;
+    if (studio_ctx.host) {
+        studio_diag_note(STUDIO_LOG_FAULT, name, "already started", 0, 0, 0, 0);
+        return;
+    }
+#ifdef STUDIO_IMAGE_NATIVE
+    const uint16_t order = 1;
+#endif
+    const bool ui = !port || !port->is_ui_thread || port->is_ui_thread(port->context);
+    if (!host) refused = "host is NULL";
+    else if (port && (!port->lock != !port->unlock)) refused = "the port needs lock and unlock together";
+    else if (!ui) refused = "called from the wrong thread";
+#ifdef STUDIO_IMAGE_NATIVE
+    else if (!*(const uint8_t *)&order) refused = "the images of this export need a little-endian CPU";
+#endif
+#ifdef STUDIO_IMAGE_READ
+    else if (!port || !port->read_asset) refused = "the port has no read_asset";
+    else if (!port->asset_lock != !port->asset_unlock)
+        refused = "the port needs asset_lock and asset_unlock together";
+#endif
+#ifdef STUDIO_FRAME_READAHEAD
+    else if (port->asset_pending && !port->lock) refused = "asset_pending needs lock and unlock";
+    else if (port->asset_pending && port->asset_open && !port->asset_lock)
+        refused = "asset_pending with asset_open needs asset_lock and asset_unlock";
+#endif
+    if (!ui) {
+        /* Not the thread of the log function: it waits for the next start. */
+        studio_diag_note(STUDIO_LOG_FAULT, name, refused, 0, 0, 0, 0);
+        return;
+    }
+    diag.log = port ? port->log : NULL;
+    diag.is_ui_thread = port ? port->is_ui_thread : NULL;
+    diag.context = port ? port->context : NULL;
+    diag.open = true;
+    diag_flush(); /* what was called while the UI was stopped */
+    if (refused) studio_diag_say(STUDIO_LOG_FAULT, name, refused, 0, 0, 0, 0);
+    /* A log function that started the UI itself meanwhile: this start is
+       refused as busy, and the log and the counters are the ones of that
+       session. */
+    if (studio_ctx.host) return;
+    if (refused) {
+        diag_close();
+        return;
+    }
+    memset(&studio_diag_stats, 0, sizeof studio_diag_stats);
+    diag.dropped = 0;
+}
+
+/* The end of studio_process: how long it took, and why a request that it
+   took from the queue was not carried out. A page that could not be built
+   has said so itself. */
+static void diag_processed(uint32_t began, studio_status_t result)
+{
+    const uint32_t spent = lv_tick_elaps(began);
+    if (spent > studio_diag_stats.longest_process_ms) studio_diag_stats.longest_process_ms = spent;
+    switch (result) {
+        case STUDIO_STACK_FULL:
+            studio_diag_say(STUDIO_LOG_WARN, NULL, "page request refused: the stack holds %d pages",
+                            STUDIO_STACK_CAPACITY, 0, 0, 0);
+            break;
+        case STUDIO_AT_ROOT:
+            studio_diag_say(STUDIO_LOG_INFO, NULL, "page request ignored: already at the first page", 0, 0,
+                            0, 0);
+            break;
+        case STUDIO_EVENT_REJECTED:
+            if (studio_ctx.port.on_confirm)
+                studio_diag_say(STUDIO_LOG_WARN, NULL, "confirm request refused by on_confirm", 0, 0, 0, 0);
+            else
+                studio_diag_say(STUDIO_LOG_WARN, NULL, "confirm request dropped: the port has no on_confirm",
+                                0, 0, 0, 0);
+            break;
+        case STUDIO_STALE:
+            studio_diag_say(STUDIO_LOG_INFO, NULL, "request of an earlier page dropped", 0, 0, 0, 0);
+            break;
+        default: break;
+    }
+    diag_flush();
+}
+
+bool studio_stats(studio_stats_t *out)
+{
+    static const char name[] = "studio_stats";
+    if (!out) {
+        studio_diag_say(STUDIO_LOG_FAULT, name, "out is NULL", 0, 0, 0, 0);
+        return false;
+    }
+    if (studio_ctx.host && !studio_is_ui_thread()) {
+        studio_diag_note(STUDIO_LOG_FAULT, name, "called from the wrong thread", 0, 0, 0, 0);
+        return false;
+    }
+    if (studio_ctx.host) diag_heap();
+    diag_lock();
+    *out = studio_diag_stats;
+    diag_unlock();
+    return true;
+}
+
+#ifdef STUDIO_IMAGE_READ
+/* Why an attempt of asset_read failed. When neither opening nor reading
+   did, the file is the one of another export. */
+enum { DIAG_FOREIGN, DIAG_OPEN, DIAG_READ };
+
+/* Called by the task that reads, with its own port: a read failed for good,
+   or with again an attempt failed and one more follows. */
+static void diag_read_failed(const studio_port_t *port, uint8_t trouble, uint32_t offset, uint32_t size,
+                             bool again)
+{
+    static const char *const text[][2] = {
+        {"asset file is from another export", "asset file is from another export, trying again"},
+        {"asset open failed", "asset open failed, trying again"},
+        {"asset read failed at offset %u size %u", "asset read failed at offset %u size %u, trying again"},
+    };
+    const diag_report_t report = diag_report(again ? STUDIO_LOG_WARN : STUDIO_LOG_ERROR, NULL,
+                                             text[trouble][again], (int32_t)offset, (int32_t)size, 0, 0);
+    if (port->lock) port->lock(port->context);
+    if (again) ++studio_diag_stats.asset_retries;
+    else ++studio_diag_stats.asset_failures;
+    diag_push(&report);
+    if (port->unlock) port->unlock(port->context);
+    if (!again && port == &studio_ctx.port) diag.read_failed = true;
+}
+
+/* Inside asset_lock: the attempt before this point failed. */
+static void diag_attempt_failed(const studio_port_t *port, bool again)
+{
+    const bool read = diag.trouble == DIAG_READ;
+    diag_read_failed(port, diag.trouble, read ? diag.offset : 0, read ? diag.size : 0, again);
+    diag.trouble = DIAG_FOREIGN;
+}
+
+static bool diag_open(const studio_port_t *port)
+{
+    if (port->asset_open(port->context)) return true;
+    diag.trouble = DIAG_OPEN;
+    return false;
+}
+
+/* Every call of read_asset. */
+static bool diag_read(const studio_port_t *port, uint32_t offset, void *buffer, uint32_t size)
+{
+    const bool ok = port->read_asset(port->context, offset, buffer, size);
+    if (port->lock) port->lock(port->context);
+    ++studio_diag_stats.asset_reads;
+    if (port->unlock) port->unlock(port->context);
+    if (ok) return true;
+    if (!port->asset_open) {
+        diag_read_failed(port, DIAG_READ, offset, size, false); /* nobody tries again */
+    } else {
+        diag.trouble = DIAG_READ;
+        diag.offset = offset;
+        diag.size = size;
+    }
+    return false;
+}
+
+/* studio_start read the first bytes of the file and refuses it. Every read
+   that failed has been counted: without one, the bytes are not the ones of
+   this export. No other task reads yet. */
+static void diag_asset_refused(void)
+{
+    if (studio_diag_stats.asset_failures) return;
+    ++studio_diag_stats.asset_failures;
+    studio_diag_say(STUDIO_LOG_ERROR, NULL, "asset file is from another export", 0, 0, 0, 0);
+}
+#endif
+#else
+bool studio_stats(studio_stats_t *out)
+{
+    (void)out;
+    return false;
+}
+#endif
+
 #ifdef STUDIO_IMAGE_READ
 /* Storage. With asset_open the file is opened at the first read and stays
    open. After a failed read it is closed and opened once more, which covers
@@ -24,7 +475,11 @@ static bool asset_parts(const studio_port_t *port, uint32_t offset, void *buffer
     while (done < size) {
         uint32_t part = size - done;
         if (port->asset_chunk && part > port->asset_chunk) part = port->asset_chunk;
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+        if (!diag_read(port, offset + done, (uint8_t *)buffer + done, part)) return false;
+#else
         if (!port->read_asset(port->context, offset + done, (uint8_t *)buffer + done, part)) return false;
+#endif
         done += part;
     }
     return true;
@@ -37,8 +492,15 @@ static bool asset_read(const studio_port_t *port, uint32_t offset, void *buffer,
     bool complete = false;
     if (port->asset_lock) port->asset_lock(port->context);
     for (int attempt = 0; attempt < 2 && !complete; ++attempt) {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+        if (attempt) diag_attempt_failed(port, true);
+#endif
         if (!asset_ready) {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+            if (!diag_open(port)) continue;
+#else
             if (!port->asset_open(port->context)) continue;
+#endif
             asset_ready = true;
             /* A replacement card may contain a different export. Validate
                this handle before using any offsets, even after a retry. */
@@ -56,6 +518,9 @@ static bool asset_read(const studio_port_t *port, uint32_t offset, void *buffer,
         complete = asset_parts(port, offset, buffer, size);
         if (!complete) asset_release(port);
     }
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!complete) diag_attempt_failed(port, false);
+#endif
     if (port->asset_unlock) port->asset_unlock(port->context);
     return complete;
 }
@@ -222,11 +687,17 @@ static bool ahead_close(void)
 
 static void clear_context(void)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_close();
+#endif
     memset(&studio_ctx, 0, sizeof studio_ctx);
 }
 
 studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_start(host, port);
+#endif
     if (studio_ctx.host) return STUDIO_BUSY;
     if (!host || (port && (!port->lock != !port->unlock))) return STUDIO_INVALID;
     if (port && port->is_ui_thread && !port->is_ui_thread(port->context)) return STUDIO_WRONG_THREAD;
@@ -248,6 +719,9 @@ studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
     if (port) studio_ctx.port = *port;
 #ifdef STUDIO_IMAGE_READ
     if (!asset_file_matches()) {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+        diag_asset_refused();
+#endif
         asset_shutdown(port);
         clear_context();
         return STUDIO_INVALID;
@@ -290,10 +764,17 @@ static void show_data(void)
 
 studio_status_t studio_process(void)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    studio_diag_misused("studio_process");
+#endif
     if (!studio_ctx.host) return STUDIO_INVALID;
     if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
     if (studio_ctx.busy) return STUDIO_BUSY;
     studio_ctx.busy = true;
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_flush(); /* what other tasks did since the last pass */
+    const uint32_t diag_began = lv_tick_get();
+#endif
 #ifdef STUDIO_FRAME_READAHEAD
     ahead_collect();
 #endif
@@ -321,12 +802,18 @@ studio_status_t studio_process(void)
     }
     /* What the page handlers wrote is shown with the page, not a frame later. */
     if (moved) show_data();
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_processed(diag_began, result);
+#endif
     studio_ctx.busy = false;
     return result;
 }
 
 studio_status_t studio_stop(void)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    studio_diag_misused("studio_stop");
+#endif
     if (!studio_ctx.host) return STUDIO_INVALID;
     if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
     if (studio_ctx.busy) return STUDIO_BUSY;
@@ -338,6 +825,9 @@ studio_status_t studio_stop(void)
     while (studio_ctx.depth) studio_release_page(&studio_ctx.stack[--studio_ctx.depth]);
 #ifdef STUDIO_IMAGE_READ
     asset_shutdown(&studio_ctx.port);
+#endif
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    studio_diag_say(STUDIO_LOG_INFO, NULL, "stopped", 0, 0, 0, 0);
 #endif
     clear_context();
     return STUDIO_OK;

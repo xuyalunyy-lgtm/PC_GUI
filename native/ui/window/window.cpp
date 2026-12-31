@@ -98,7 +98,15 @@ Window::Window(QWidget *parent, bool definitionEditor)
     connect(&verifier, &Verifier::completed, this, [this](bool success, const QString &msg) {
         verifyAction->setText("逐页核对");
         checked = success && !stale;
-        checkResult = stale ? QString("工程或模拟输入已改变，本次验证已过期。") : msg;
+        // Not stale: what is viewed is still what was verified. With export
+        // targets the result says which of them that is, as the export
+        // writes them all.
+        const QString subject = doc.readOnly() ? QString("导出目标 %1：").arg(doc.viewTarget())
+                                : targetNames(doc.project()).isEmpty() ? QString()
+                                                                       : QString("工程本身：");
+        checkResult = !stale        ? subject + msg
+                      : viewExpired ? QString("查看的对象已切换，本次验证已过期。")
+                                    : QString("工程或模拟输入已改变，本次验证已过期。");
         checkLabel->setText(stale                    ? "核对已过期"
                             : checked                ? "各页首帧一致"
                             : msg.contains("已取消") ? "已取消核对"
@@ -107,6 +115,7 @@ Window::Window(QWidget *parent, bool definitionEditor)
         status(checkResult.left(120));
     });
     connect(&doc, &Document::contentChanged, this, &Window::expireVerification);
+    connect(&doc, &Document::viewTargetChanged, this, &Window::expireForView);
     connect(&doc, &Document::sampleChanged, this, &Window::expireVerification);
     stateLabel = new QLabel;
     frameLabel = new QLabel;
@@ -115,6 +124,11 @@ Window::Window(QWidget *parent, bool definitionEditor)
     frameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->insertWidget(0, stateLabel);
     statusBar()->addWidget(frameLabel, 1);
+    viewLabel = new QLabel;
+    viewLabel->setObjectName("viewTargetStatus");
+    viewLabel->setTextFormat(Qt::PlainText);
+    statusBar()->insertWidget(1, viewLabel);
+    viewLabel->hide();
     auto view = menuBar()->addMenu("视图");
     addAppearanceMenu(view, this);
     view->addSeparator();
@@ -168,6 +182,7 @@ Window::Window(QWidget *parent, bool definitionEditor)
             else
                 doc.alignSelection(edge.second);
         });
+    editors.append(alignment);
     if (!editingDefinition)
         setupHelp();
     connect(&doc, &Document::resetView, this, &Window::refreshAll);
@@ -264,7 +279,7 @@ void Window::setupAdvanced() {
             doc.changeWidget(patch);
             return;
         }
-        drafts[key] = {patch, doc.revision()};
+        drafts[key] = {patch, doc.projectRevision()};
         advanced->show();
         advanced->raise();
         refreshDraft();
@@ -275,8 +290,8 @@ void Window::setupAdvanced() {
         auto key = draftKey();
         if (!drafts.contains(key))
             return;
-        if (drafts[key].revision != doc.revision()) {
-            drafts[key].revision = doc.revision();
+        if (drafts[key].revision != doc.projectRevision()) {
+            drafts[key].revision = doc.projectRevision();
             refreshDraft();
             status("工程已变化，请核对后再次应用。");
             return;
@@ -325,7 +340,8 @@ void Window::refreshDraft() {
         selectedName->setText(selectedName->text() + "  ·  已锁定");
     if (!w.isEmpty())
         selectedName->setToolTip(key);
-    advanced->widget()->setEnabled(!locked && !w.isEmpty() && doc.mode() != Document::Running);
+    advanced->widget()->setEnabled(!locked && !w.isEmpty() && doc.mode() != Document::Running &&
+                                   !doc.readOnly());
 }
 
 void Window::setupData() {
@@ -483,8 +499,11 @@ void Window::setupData() {
             status("请暂停后将模拟设置写入设计稿。");
             return;
         }
+        // Refused with its own message while an export target is viewed.
+        const bool editable = !doc.readOnly();
         doc.changeProject({{"simulation", QJsonObject{{"interval", interval->value()}, {"groups", rows}}}});
-        status("已应用模拟设置，保存工程后保留。正式 C 不含模拟组。");
+        if (editable)
+            status("已应用模拟设置，保存工程后保留。正式 C 不含模拟组。");
     });
     auto timing = new QVBoxLayout;
     content->addLayout(timing);
@@ -662,8 +681,43 @@ void Window::refreshAll() {
         item->setData(Qt::UserRole + 1, i);
     }
     layers->setUpdatesEnabled(true);
+    refreshViewTarget();
     refreshSelection();
     refreshTitle();
+}
+void Window::refreshViewTarget() {
+    // The list follows the project and the choice follows the document: a
+    // viewed target that was removed or renamed has fallen back there already.
+    QStringList listed;
+    for (int i = 1; i < viewTarget->count(); ++i)
+        listed.append(viewTarget->itemData(i).toString());
+    const auto names = targetNames(doc.project());
+    QSignalBlocker guard(viewTarget);
+    if (listed != names) {
+        while (viewTarget->count() > 1)
+            viewTarget->removeItem(1);
+        for (const auto &name : names)
+            viewTarget->addItem(name, name);
+    }
+    viewTarget->setCurrentIndex(qMax(0, viewTarget->findData(doc.viewTarget())));
+    viewTargetAction->setVisible(!names.isEmpty() && !editingDefinition);
+    const bool viewing = doc.readOnly();
+    for (auto container : editors) {
+        // A tool button takes its state from its action whenever that changes.
+        auto button = qobject_cast<QToolButton *>(container);
+        if (button && button->defaultAction())
+            button->defaultAction()->setEnabled(!viewing);
+        else
+            container->setEnabled(!viewing);
+    }
+    const auto notice = doc.readOnlyNotice();
+    if (viewLabel->text() != notice) {
+        // The notice takes the place of a message that is still up: the
+        // status bar would draw the two on top of each other.
+        statusBar()->clearMessage();
+        viewLabel->setText(notice);
+        viewLabel->setVisible(viewing);
+    }
 }
 void Window::refreshSelection() {
     QScopedValueRollback<bool> guard(updating, true);
@@ -672,7 +726,7 @@ void Window::refreshSelection() {
     right->setWindowTitle(doc.mode() == Document::Running     ? "仿真监视"
                           : w.isEmpty() && !editingDefinition ? "页面属性"
                                                               : "控件属性");
-    properties->setEnabled(!w.value("locked").toBool());
+    properties->setEnabled(!w.value("locked").toBool() && !doc.readOnly());
     inspection->setCurrentIndex(doc.mode() == Document::Running ? 1 : w.isEmpty() ? 2 : 0);
     updateMonitor();
     // The inspector is behind the empty-selection or simulation pane here.
@@ -724,16 +778,19 @@ void Window::refreshTitle() {
     activePage->setText(" /  " + activePage->fontMetrics().elidedText(title, Qt::ElideRight, 150));
     activePage->setToolTip(title);
     setWindowTitle((doc.dirty() ? "* " : "") + name + "   ·   LVGL Studio");
-    const bool edit = doc.mode() != Document::Running;
+    // Undoing would change the project behind the export target that is viewed.
+    const bool edit = doc.mode() != Document::Running && !doc.readOnly();
     undoAction->setEnabled(edit && doc.undo.canUndo());
     redoAction->setEnabled(edit && doc.undo.canRedo());
+    projectSettings->setEnabled(edit);
     stateLabel->setText(doc.mode() == Document::Running  ? "正在仿真"
                         : doc.mode() == Document::Paused ? "暂停编辑"
                                                          : "就绪");
+    // The settings of the project, also while an export target is viewed.
     projectSettings->setToolTip(QString("工程设置   LVGL %1   %2 × %3\n修改版本、屏幕尺寸和设备色深")
-                                    .arg(doc.version())
-                                    .arg(doc.size().width())
-                                    .arg(doc.size().height()));
+                                    .arg(doc.project()["lvgl"].toString())
+                                    .arg(doc.project()["width"].toInt())
+                                    .arg(doc.project()["height"].toInt()));
 }
 void Window::refreshMode() {
     const bool run = doc.mode() == Document::Running, design = doc.mode() == Document::Design;
@@ -754,7 +811,7 @@ void Window::refreshMode() {
     links->setVisible(run);
     for (auto a : designActions)
         a->setEnabled(design);
-    projectSettings->setEnabled(!run);
+    viewTarget->setEnabled(design);
     stopAction->setEnabled(!design);
     stayAction->setEnabled(!design);
     if (!editingDefinition) {
@@ -811,8 +868,21 @@ void Window::expireVerification() {
         return;
     stale = true;
     checked = false;
+    viewExpired = false;
     checkResult = "工程或模拟输入已改变，请重新验证。";
     checkLabel->setText("验证已过期");
+    checkLabel->setToolTip(checkResult);
+}
+void Window::expireForView() {
+    // A target that went with a change of the project comes after that
+    // change, which has ended the verification already and stays the reason.
+    if (stale)
+        return;
+    expireVerification();
+    if (!stale)
+        return;
+    viewExpired = true;
+    checkResult = "查看的对象已切换，请重新验证。";
     checkLabel->setToolTip(checkResult);
 }
 void Window::exportFiles() {
@@ -833,7 +903,7 @@ void Window::startExport(const QString &out) {
     statusBar()->showMessage("正在后台导出当前设计…");
     // Copy-on-write snapshot. A later edit, undo, or project replacement
     // must not change the files being built or make this result look current.
-    exportPool.start([this, out, project = doc.project(), revision = doc.revision()] {
+    exportPool.start([this, out, project = doc.project(), revision = doc.projectRevision()] {
         QString error;
         const bool ok = exportTargets(project, out, &error);
         QMetaObject::invokeMethod(
@@ -865,8 +935,8 @@ void Window::startExport(const QString &out) {
                         close();
                     return;
                 }
-                status((doc.revision() == revision ? QString("生成完成：")
-                                                   : QString("已导出开始时的设计，当前工程已变化：")) +
+                status((doc.projectRevision() == revision ? QString("生成完成：")
+                                                          : QString("已导出开始时的设计，当前工程已变化：")) +
                        out + "/firmware");
                 if (pending)
                     close();

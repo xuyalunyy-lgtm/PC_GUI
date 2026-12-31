@@ -249,7 +249,7 @@ int main(void) {
     lv_obj_t *host = lv_display_get_screen_active(display);
 #endif
     assert(host && studio_current_page() == STUDIO_PAGE_INVALID);
-    const studio_port_t hooks = {NULL, lock, unlock, in_ui, wake, confirm, NULL};
+    const studio_port_t hooks = {NULL, lock, unlock, in_ui, wake, confirm, NULL, NULL};
     studio_port_t broken = hooks;
     broken.unlock = NULL;
     assert(studio_start(host, &broken) == STUDIO_INVALID);

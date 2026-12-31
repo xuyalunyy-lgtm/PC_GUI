@@ -228,6 +228,8 @@ void Window::setupLibrary(QTabWidget *tabs) {
     row->addWidget(use, 1);
     connect(use, &QPushButton::clicked, this, insertInstance);
     tabs->addTab(components, "组件");
+    editors.append(library);
+    editors.append(components);
     if (editingDefinition) {
         help->setText("可嵌套其他组件。保存时会检查循环引用。");
         return;
@@ -393,6 +395,7 @@ void Window::setupStructureTools() {
             status("请先选中独立的组件实例。");
     });
     menu->addAction("取消选择", this, [this] { doc.select({}); });
+    editors.append(menu);
 }
 void Window::updateStructureTools() {
     const auto w = doc.selectedWidget();

@@ -1,4 +1,5 @@
 #include "publish.h"
+#include "dictionary.h"
 
 #include <QByteArrayView>
 #include <QCryptographicHash>
@@ -54,6 +55,9 @@ bool validNames(const QStringList &names) {
             name == "firmware/ui_sources.cmake" || name == "firmware/assets/studio_assets.h" ||
             name == "firmware/assets/studio_assets.c" || name == "firmware/assets/studio_assets.bin" ||
             name == "firmware/studio_page_ids.h" || name == "firmware/studio_ui_all.c")
+            continue;
+        // The data dictionary for the other end of a link, beside firmware/.
+        if (dictionary::fileNames().contains(name))
             continue;
         if (!source.match(name).hasMatch() || distinct.contains(name.toLower()))
             return false;
@@ -454,6 +458,13 @@ bool ownedFiles(const QDir &out, const Files &files, QJsonObject &previous, QStr
     const QFileInfo notes(out.filePath(checklist));
     if (link(notes) || (notes.exists() && !previous.contains(checklist)))
         return fail(error, QStringLiteral("更新清单归属未知，已停止导出。"));
+    // The dictionary files are beside firmware/ too, where inspect() does
+    // not look. One that no earlier export wrote is somebody else's.
+    for (const auto &name : dictionary::fileNames()) {
+        const QFileInfo file(out.filePath(name));
+        if (files.contains(name) && (link(file) || (file.exists() && !previous.contains(name))))
+            return fail(error, QStringLiteral("数据字典文件归属未知，已停止导出。%1").arg(name));
+    }
     // Check removed files as well as replacements. A missing file can be
     // regenerated, but even one locally edited file blocks the transaction.
     for (auto it = previous.constBegin(); it != previous.constEnd(); ++it) {

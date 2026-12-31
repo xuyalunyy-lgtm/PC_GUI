@@ -517,6 +517,18 @@ int main(void) {
     assert(events == 2 && !lv_obj_has_state(lv_obj_get_child(feed, 3), LV_STATE_CHECKED));
     send(lv_obj_get_child(feed, 3), LV_EVENT_CLICKED);
     assert(events == 3 && last.id == STUDIO_EVENT_PICKED && last.value == 3);
+    /* A live data refresh keeps the viewport and never emits a user selection. */
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nL") == STUDIO_OK);
+    process();
+    assert(lv_obj_get_scroll_dir(feed) == LV_DIR_VER);
+    lv_obj_scroll_to_y(feed, 64, LV_ANIM_OFF);
+    assert(lv_obj_get_scroll_y(feed) == 64);
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "A\nB\nC\nD\nE\nF\nG\nH\nI\nJ\nK\nNew") == STUDIO_OK);
+    process();
+    assert(lv_obj_get_scroll_y(feed) == 64 && lv_obj_has_state(lv_obj_get_child(feed, 3), LV_STATE_CHECKED));
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "Short") == STUDIO_OK);
+    process();
+    assert(lv_obj_get_scroll_y(feed) == 0 && events == 3);
     assert(studio_post(STUDIO_BACK, 0) == STUDIO_OK);
     process();
     assert(studio_stack_size() == 1 && page == lv_obj_get_child(host, 0));
@@ -559,6 +571,15 @@ int main(void) {
     send(at(PING), LV_EVENT_CLICKED);
     assert(!events && studio_data_set(STUDIO_DATA_LEVEL, 9) == STUDIO_OK && studio_process() == STUDIO_OK);
     assert(lv_bar_get_value(at(VOLUME)) == 9);
+    /* A table that still shows its design, whose second row is short, gets
+       fewer columns. LVGL 9.1 and 9.2 read every cell they remove. */
+    assert(studio_post(STUDIO_PUSH, STUDIO_PAGE_LIVE) == STUDIO_OK);
+    process();
+    grid = lv_obj_get_child(lv_obj_get_child(host, -1), 1);
+    assert(table_rows(grid) == 2 && table_columns(grid) == 2);
+    assert(studio_data_set_text(STUDIO_DATA_CELLS, "x") == STUDIO_OK);
+    process();
+    assert(table_rows(grid) == 1 && table_columns(grid) == 1 && !strcmp(lv_table_get_cell_value(grid, 0, 0), "x"));
     assert(studio_stop() == STUDIO_OK);
 #if LVGL_VERSION_MAJOR == 8
     lv_disp_remove(display);

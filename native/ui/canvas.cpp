@@ -2,6 +2,7 @@
 #include "appearance.h"
 #include "catalog.h"
 #include "media.h"
+#include "wheel.h"
 #include <QDragEnterEvent>
 #include <QFileInfo>
 #include <QFocusEvent>
@@ -246,7 +247,9 @@ void Canvas::paintEvent(QPaintEvent *) {
 
 void Canvas::dragEnterEvent(QDragEnterEvent *event) {
     // Leave project URLs unaccepted so the window's normal open flow handles them.
-    if (model.mode() == Document::Running || !event->possibleActions().testFlag(Qt::CopyAction) ||
+    // Nothing is added in the read-only view of an export target.
+    if (model.mode() == Document::Running || model.readOnly() ||
+        !event->possibleActions().testFlag(Qt::CopyAction) ||
         (droppedControl(event->mimeData()).isEmpty() && droppedImage(event->mimeData()).isEmpty())) {
         event->ignore();
         return;
@@ -386,7 +389,9 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
     } else if (!ids.contains(target)) {
         model.selectMany({target});
     }
-    if (!selected.isEmpty() && (!single || resizable))
+    // Several widgets have no handles to ask: in the read-only view of an
+    // export target they are not picked up either.
+    if (!selected.isEmpty() && (!single || resizable) && !model.readOnly())
         gesture = Gesture::Move;
 }
 
@@ -497,6 +502,25 @@ void Canvas::focusOutEvent(QFocusEvent *e) {
 
 void Canvas::wheelEvent(QWheelEvent *e) {
     if (!(e->modifiers() & Qt::ControlModifier)) {
+        if (model.mode() == Document::Running && gesture == Gesture::Idle && preview.ready()) {
+            const int dy = wheelPixels(*e, factor());
+            const auto pos = devicePoint(e->position());
+            if (dy && QRect(QPoint(), model.size()).contains(pos)) {
+                // Only consume wheel events over a visible list. Else the surrounding
+                // scroll area should still pan a zoomed canvas.
+                const auto widgets = model.widgets();
+                for (auto it = widgets.constEnd(); it != widgets.constBegin();) {
+                    const auto w = (*--it).toObject();
+                    if (!geometryOf(w).contains(pos) || !model.isVisible(w))
+                        continue;
+                    if (w["type"] != "list")
+                        break;
+                    preview.wheel(pos, dy);
+                    e->accept();
+                    return;
+                }
+            }
+        }
         QWidget::wheelEvent(e);
         return;
     }

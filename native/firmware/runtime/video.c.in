@@ -168,6 +168,10 @@ static video_image_t *active_video(void)
 
 studio_status_t studio_video_get(studio_video_t *out)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if (!out) studio_diag_say(STUDIO_LOG_FAULT, "studio_video_get", "out is NULL", 0, 0, 0, 0);
+    else studio_diag_misused("studio_video_get");
+#endif
     if (!out) return STUDIO_INVALID;
     *out = (studio_video_t){0};
     if (!studio_ctx.host) return STUDIO_INVALID;
@@ -219,8 +223,35 @@ static void copy_opaque_frame(uint8_t *dest, const uint8_t *src, uint32_t count)
 }
 #endif
 
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* Says why a frame is refused: the checks of submit_video_frame. A frame
+   for a video that is no longer on screen is what a decoder task delivers
+   after a page change, and no mistake. */
+static void diag_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes, bool rgb565)
+{
+    const char *const name = rgb565 ? "studio_video_frame_rgb565" : "studio_video_frame";
+    if (studio_diag_misused(name)) return;
+    const video_image_t *video = active_video();
+    if (!video || token != video->token) {
+        studio_diag_say(STUDIO_LOG_INFO, name, "token %u is not the video on screen", (int32_t)token, 0, 0,
+                        0);
+        return;
+    }
+    const uint32_t count = (uint32_t)video->widget->width * (uint32_t)video->widget->height;
+    const uint32_t expected = count * (rgb565 ? 2u : STUDIO_VIDEO_BYTES_PER_PIXEL);
+    if (!pixels && bytes)
+        studio_diag_say(STUDIO_LOG_FAULT, name, "pixels is NULL but bytes is %u", (int32_t)bytes, 0, 0, 0);
+    else if (pixels && bytes != expected)
+        studio_diag_say(STUDIO_LOG_FAULT, name, "%u bytes given, the frame has %u", (int32_t)bytes,
+                        (int32_t)expected, 0, 0);
+}
+
+#endif
 static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels, uint32_t bytes, bool rgb565)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_video_frame(token, pixels, bytes, rgb565);
+#endif
     if (!studio_ctx.host) return STUDIO_INVALID;
     if (!studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
     if (studio_ctx.busy) return STUDIO_BUSY;
@@ -232,6 +263,9 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
     studio_ctx.busy = true;
     if (!pixels) {
         if (!end_presentation(video, false)) {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+            studio_diag_say(STUDIO_LOG_ERROR, NULL, "video poster could not be read back", 0, 0, 0, 0);
+#endif
             studio_ctx.busy = false;
             return STUDIO_BUILD_FAILED;
         }
@@ -245,6 +279,10 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
         studio_uncache_image(&video->image);
         uint8_t *dest = frame_buffer(video, stored);
         if (!dest) {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+            studio_diag_say(STUDIO_LOG_ERROR, NULL, "video frame of %u bytes: out of memory", (int32_t)stored,
+                            0, 0, 0);
+#endif
             studio_ctx.busy = false;
             return STUDIO_BUILD_FAILED;
         }

@@ -16,14 +16,31 @@ static studio_status_t set_handler(unsigned slot, studio_handler_t handler, void
     return STUDIO_OK;
 }
 
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* A handler may be set while the UI is stopped, by the thread that starts it. */
+static void diag_handler(const char *function)
+{
+    if (studio_ctx.host && !studio_is_ui_thread())
+        studio_diag_note(STUDIO_LOG_FAULT, function, "called from the wrong thread", 0, 0, 0, 0);
+}
+
+#endif
 studio_status_t studio_on(studio_event_id_t id, studio_handler_t handler, void *context)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    if ((unsigned)id >= STUDIO_EVENT_COUNT)
+        studio_diag_say(STUDIO_LOG_FAULT, "studio_on", "id %d out of range", (int32_t)id, 0, 0, 0);
+    else diag_handler("studio_on");
+#endif
     if ((unsigned)id >= STUDIO_EVENT_COUNT) return STUDIO_INVALID;
     return set_handler((unsigned)id, handler, context);
 }
 
 studio_status_t studio_on_any(studio_handler_t handler, void *context)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_handler("studio_on_any");
+#endif
     return set_handler(STUDIO_EVENT_COUNT, handler, context);
 }
 
@@ -34,6 +51,9 @@ void studio_emit(studio_event_id_t id, int32_t value, const char *text, bool hel
     event.value = value;
     event.text = text;
     event.held = held;
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    studio_diag_event(id, value);
+#endif
     /* A handler may write data and request pages. It may not run or stop
        the UI: LVGL or a page change is in the middle of its work. */
     const bool busy = studio_ctx.busy;
@@ -51,6 +71,12 @@ studio_status_t studio_enqueue(message_t m)
     if (!studio_ctx.host) return STUDIO_INVALID;
     if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
     bool full = studio_ctx.count == STUDIO_QUEUE_CAPACITY;
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    /* A request that is dropped is reported by the next studio_process. */
+    if (full) ++studio_diag_stats.requests_dropped;
+    else if (studio_ctx.count >= studio_diag_stats.queue_peak)
+        studio_diag_stats.queue_peak = studio_ctx.count + 1u;
+#endif
     if (!full) {
         studio_ctx.fifo[((uint32_t)studio_ctx.head + studio_ctx.count) % STUDIO_QUEUE_CAPACITY] = m;
         ++studio_ctx.count;
@@ -63,6 +89,18 @@ studio_status_t studio_enqueue(message_t m)
 
 studio_status_t studio_post(studio_operation_t op, int32_t value)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    /* The data operations are checked by studio_data_set. */
+    if ((unsigned)op > STUDIO_ROOT)
+        studio_diag_note(STUDIO_LOG_FAULT, "studio_post", "operation %d out of range", (int32_t)op, 0, 0, 0);
+    else if (op > STUDIO_DOOR) {
+        if ((op == STUDIO_PUSH || op == STUDIO_REPLACE) && (uint32_t)value >= STUDIO_PAGE_COUNT)
+            studio_diag_note(STUDIO_LOG_FAULT, "studio_post", "page %d out of range", value, 0, 0, 0);
+        else if (!studio_ctx.host)
+            studio_diag_note(STUDIO_LOG_FAULT, "studio_post", "called while stopped", 0, 0, 0, 0);
+        else studio_diag_writer("studio_post");
+    }
+#endif
     if ((unsigned)op > STUDIO_ROOT) return STUDIO_INVALID;
     if (op <= STUDIO_DOOR) return studio_data_set((studio_data_t)op, value);
     if ((op == STUDIO_PUSH || op == STUDIO_REPLACE) && (uint32_t)value >= STUDIO_PAGE_COUNT)

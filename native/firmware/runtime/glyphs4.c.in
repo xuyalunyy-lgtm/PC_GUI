@@ -1,0 +1,85 @@
+#include "studio_glyphs.h"
+
+/* This project stores its glyphs with 4 bits a pixel (project option
+   fontBpp), in the layout of LVGL's own 4-bit fonts: two pixels a byte, the
+   left one in the high half, the rows of a glyph one after the other without
+   padding. Level n is drawn as coverage n * 17.
+   The fonts are named studio_face4_<size>, not studio_face_<size> as with a
+   byte a pixel: a file left from an export of the other kind does not link. */
+#if !defined(STUDIO_GLYPH_BITS) || STUDIO_GLYPH_BITS != 4
+#error "studio_fonts.c and core/studio_features.h are from different exports. Copy the whole export."
+#endif
+
+static const glyph_t *lookup(const lv_font_t *font, uint32_t cp)
+{
+    const glyph_set_t *set = font->dsc;
+    uint32_t lo = 0, hi = set->count;
+    while (lo < hi) {
+        uint32_t index = lo + (hi - lo) / 2;
+        const glyph_t *g = &set->glyphs[index];
+        if (g->codepoint == cp) return g;
+        if (g->codepoint < cp) lo = index + 1;
+        else hi = index;
+    }
+    return NULL;
+}
+
+bool studio_describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
+                           uint32_t cp, uint32_t next)
+{
+    (void)next;
+    const glyph_t *g = lookup(font, cp);
+    if (!g) return false;
+    out->adv_w = g->advance;
+    out->box_w = g->width;
+    out->box_h = g->height;
+    out->ofs_x = g->left;
+    out->ofs_y = g->bottom;
+    out->is_placeholder = false;
+#if LVGL_VERSION_MAJOR == 8
+    out->bpp = 4;
+#else
+    out->format = LV_FONT_GLYPH_FORMAT_A4;
+    STUDIO_GLYPH_CODE(out) = cp;
+    /* No stride: a row may start in the middle of a byte. */
+    STUDIO_GLYPH_STRIDE(out, 0);
+#endif
+    return true;
+}
+
+#if LVGL_VERSION_MAJOR == 8
+/* LVGL 8 draws from the stored bytes. */
+const uint8_t *studio_glyph_bitmap(const lv_font_t *font, uint32_t cp)
+{
+    const glyph_set_t *set = font->dsc;
+    const glyph_t *g = lookup(font, cp);
+    return g ? set->pixels + g->offset : NULL;
+}
+#else
+#if STUDIO_GLYPH_CALLBACK_HAS_CODE
+const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, uint32_t cp, lv_draw_buf_t *buffer)
+{
+#else
+const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer)
+{
+    const uint32_t cp = STUDIO_GLYPH_CODE(info);
+#endif
+    const glyph_set_t *set = info->resolved_font->dsc;
+    const glyph_t *g = lookup(info->resolved_font, cp);
+    if (!g) return NULL;
+    const uint8_t *src = set->pixels + g->offset;
+    if (STUDIO_GLYPH_RAW(info)) return src;
+    if (!buffer || buffer->header.stride < g->width ||
+        buffer->data_size < (size_t)buffer->header.stride * g->height) return NULL;
+    /* LVGL 9 draws from a byte a pixel, as with its own 4-bit fonts. */
+    uint32_t at = 0;
+    for (uint16_t y = 0; y < g->height; ++y) {
+        uint8_t *row = buffer->data + (size_t)y * buffer->header.stride;
+        for (uint16_t x = 0; x < g->width; ++x, ++at) {
+            const uint8_t pair = src[at >> 1];
+            row[x] = (uint8_t)(((at & 1) ? (pair & 0x0f) : (pair >> 4)) * 17);
+        }
+    }
+    return buffer;
+}
+#endif

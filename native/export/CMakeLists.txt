@@ -11,6 +11,7 @@ endif()
 configure_file("${STUDIO_FIRMWARE_DIR}/templates.qrc" "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc" @ONLY)
 add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp integration.cpp lvgl_config.cpp
             "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc")
+target_sources(studio_export PRIVATE dictionary.cpp)
 studio_warnings(studio_export)
 set_target_properties(studio_export PROPERTIES AUTORCC ON)
 target_compile_features(studio_export PUBLIC cxx_std_17)
@@ -88,8 +89,35 @@ if(BUILD_TESTING)
                 set(archive "${STUDIO_LVGL95_ARCHIVE}")
             endif()
             add_firmware_check(studio_runtime${tag} "${fixtures}" exported_sources firmware_check.c)
+            # The project with 4-bit glyphs: every glyph through the font
+            # callbacks, and its pages drawn.
+            add_firmware_check(studio_glyphs${tag} "${fixtures}-font4" exported_sources glyph_check.c)
             # Data points, bindings and events of every kind.
             add_firmware_check(studio_data${tag} "${datas}" data_sources data_check.c)
+            # The log and the counters: the same project exported with the
+            # option, and the storage of the projects that read their images
+            # with the compiler option alone.
+            add_firmware_check(studio_diagnostics${tag} "${datas}-diagnostics" data_sources
+                               diagnostics_check.c)
+            foreach(kind IN ITEMS read ahead)
+                add_firmware_check(studio_diagnostics_${kind}${tag} "${sequences}-${kind}" sequence_sources
+                                   diagnostics_read_check.c -DSTUDIO_DIAGNOSTICS=1)
+                set_tests_properties(studio_diagnostics_${kind}${tag} PROPERTIES
+                    WORKING_DIRECTORY "${sequences}-${kind}/${version}/firmware")
+            endforeach()
+            # The same for the video functions and for the requests of
+            # buttons, in the projects that have them.
+            add_firmware_check(studio_diagnostics_video${tag} "${videos}-read" video_sources
+                               diagnostics_video_check.c -DSTUDIO_DIAGNOSTICS=1)
+            set_tests_properties(studio_diagnostics_video${tag} PROPERTIES
+                WORKING_DIRECTORY "${videos}-read/${version}/firmware")
+            add_firmware_check(studio_diagnostics_confirm${tag} "${fixtures}" exported_sources
+                               diagnostics_confirm_check.c -DSTUDIO_DIAGNOSTICS=1)
+            # What the simulator of the editor leaves on stderr when it gives
+            # up, for a project without the option and for one with it.
+            add_firmware_check(studio_simulator_log${tag} "${datas}" data_sources simulator_log_check.c)
+            add_firmware_check(studio_simulator_log_diagnostics${tag} "${datas}-diagnostics" data_sources
+                               simulator_log_check.c)
             foreach(kind IN ITEMS list textarea table)
                 set(single "${datas}/${version}-${kind}/firmware")
                 add_test(NAME studio_${kind}_only${tag}
@@ -98,6 +126,41 @@ if(BUILD_TESTING)
                         "-I${single}" -fsyntax-only "${single}/components/studio_widgets.c")
                 set_tests_properties(studio_${kind}_only${tag} PROPERTIES FIXTURES_REQUIRED data_sources)
             endforeach()
+            # The data dictionary: lookups by name and by code, values that
+            # arrive as text, and both bridge examples at run time. Then the
+            # dictionary of a project that has no data point of its own.
+            add_firmware_check(studio_dictionary${tag} "${datas}-dictionary" data_sources dictionary_check.c)
+            set(bare "${datas}-dictionary/${version}-bare/firmware")
+            add_test(NAME studio_dictionary_bare${tag}
+                COMMAND "${STUDIO_TEST_CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror
+                    ${defines} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
+                    "-I${bare}" -fsyntax-only "${bare}/studio_ui_all.c" "${bare}/examples/bridge_text.c"
+                    "${bare}/examples/bridge_binary.c")
+            set_tests_properties(studio_dictionary_bare${tag} PROPERTIES FIXTURES_REQUIRED data_sources)
+            # Every option at once: the same project with the dictionary, the
+            # log and the counters, and 4-bit glyphs. dictionary_check.c holds
+            # for it and then also runs its part for diagnostics. The checks
+            # of the diagnostics and of the glyphs expect the data points and
+            # the fonts of their own projects. First the files of the source
+            # list, then the single file with the check and both bridge
+            # examples, compiled, linked and run.
+            add_firmware_check(studio_all${tag} "${datas}-all" data_sources dictionary_check.c)
+            set(whole "${datas}-all/${version}/firmware")
+            set(whole_runner "${CMAKE_CURRENT_BINARY_DIR}/studio_all_single${tag}${CMAKE_EXECUTABLE_SUFFIX}")
+            set(whole_libraries "")
+            if(CMAKE_HOST_UNIX)
+                set(whole_libraries -lm)
+            endif()
+            add_test(NAME studio_all_single${tag}_compile
+                COMMAND "${STUDIO_TEST_CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror
+                    ${defines} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
+                    "-I${whole}" "${STUDIO_TEST_DIR}/firmware/dictionary_check.c" "${whole}/studio_ui_all.c"
+                    "${archive}" ${whole_libraries} -o "${whole_runner}")
+            set_tests_properties(studio_all_single${tag}_compile PROPERTIES
+                FIXTURES_REQUIRED data_sources FIXTURES_SETUP studio_all_single${tag}_binary TIMEOUT 120)
+            add_test(NAME studio_all_single${tag} COMMAND "${whole_runner}")
+            set_tests_properties(studio_all_single${tag} PROPERTIES
+                FIXTURES_REQUIRED studio_all_single${tag}_binary TIMEOUT 15)
             add_firmware_check(studio_sequence${tag} "${sequences}" sequence_sources sequence_check.c
                                -Woverlength-strings)
             add_firmware_check(studio_video${tag} "${videos}" video_sources video_check.c)

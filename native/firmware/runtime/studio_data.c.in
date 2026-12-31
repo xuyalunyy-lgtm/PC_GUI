@@ -35,13 +35,56 @@ static studio_status_t data_written(bool changed)
     return STUDIO_OK;
 }
 
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+/* Says why a write is refused, with the checks of the function that asks.
+   A value outside its range is a warning: the application may leave that
+   check to the UI. Everything else is a call against the rules. */
+static void diag_data(const char *function, studio_data_t id, bool number, int32_t value, const char *text)
+{
+    if ((unsigned)id >= STUDIO_DATA_COUNT) {
+        studio_diag_note(STUDIO_LOG_FAULT, function, "id %d out of range", (int32_t)id, 0, 0, 0);
+    } else if (!number && !text) {
+        studio_diag_note(STUDIO_LOG_FAULT, function, "text is NULL", 0, 0, 0, 0);
+    } else if ((studio_points[id].type == DATA_TEXT) == number) {
+        studio_diag_note(STUDIO_LOG_FAULT, function, number ? "data %d is text" : "data %d is not text",
+                         (int32_t)id, 0, 0, 0);
+    } else {
+        const data_point_t *point = &studio_points[id];
+        size_t length = 0;
+        if (!number)
+            while (length <= (size_t)point->maximum && text[length]) ++length;
+        if (number && (value < point->minimum || value > point->maximum)) {
+            studio_diag_note(STUDIO_LOG_WARN, NULL, "data %d: value %d outside %d..%d", (int32_t)id, value,
+                             point->minimum, point->maximum);
+        } else if (length > (size_t)point->maximum) {
+            studio_diag_note(STUDIO_LOG_WARN, NULL, "data %d: text longer than %d bytes", (int32_t)id,
+                             point->maximum, 0, 0);
+        } else if (!studio_ctx.host) {
+            studio_diag_note(STUDIO_LOG_FAULT, function, "called while stopped", 0, 0, 0, 0);
+        } else {
+            studio_diag_writer(function);
+            return;
+        }
+    }
+    data_lock();
+    ++studio_diag_stats.data_rejected;
+    data_unlock();
+}
+
+#endif
 studio_status_t studio_data_set(studio_data_t id, int32_t value)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_data("studio_data_set", id, true, value, NULL);
+#endif
     if ((unsigned)id >= STUDIO_DATA_COUNT) return STUDIO_INVALID;
     const data_point_t *point = &studio_points[id];
     if (point->type == DATA_TEXT || value < point->minimum || value > point->maximum) return STUDIO_INVALID;
     if (!studio_ctx.host) return STUDIO_INVALID;
     data_lock();
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    ++studio_diag_stats.data_accepted;
+#endif
     const bool changed = data_differs((uint8_t)id, studio_ctx.value[id] == value);
     if (changed) studio_ctx.value[id] = value;
     data_unlock();
@@ -51,6 +94,9 @@ studio_status_t studio_data_set(studio_data_t id, int32_t value)
 #ifdef STUDIO_TEXT_STORAGE_BYTES
 studio_status_t studio_data_set_text(studio_data_t id, const char *text)
 {
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    diag_data("studio_data_set_text", id, false, 0, text);
+#endif
     if ((unsigned)id >= STUDIO_DATA_COUNT || !text) return STUDIO_INVALID;
     const data_point_t *point = &studio_points[id];
     if (point->type != DATA_TEXT) return STUDIO_INVALID;
@@ -61,6 +107,9 @@ studio_status_t studio_data_set_text(studio_data_t id, const char *text)
     if (!studio_ctx.host) return STUDIO_INVALID;
     char *stored = studio_ctx.text + point->minimum;
     data_lock();
+#if defined(STUDIO_DIAGNOSTICS) && STUDIO_DIAGNOSTICS
+    ++studio_diag_stats.data_accepted;
+#endif
     const bool changed = data_differs((uint8_t)id, !memcmp(stored, text, length + 1));
     if (changed) memcpy(stored, text, length + 1);
     data_unlock();

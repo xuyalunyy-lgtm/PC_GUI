@@ -1,4 +1,5 @@
 #include "simulator.h"
+#include "catalog.h"
 
 #include <QDir>
 #include <QHash>
@@ -6,6 +7,7 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTest>
+#include <QWheelEvent>
 
 using namespace studio;
 
@@ -24,19 +26,61 @@ class SimulatorTests : public QObject {
         return {w["x"].toInt(), w["y"].toInt(), w["w"].toInt(), w["h"].toInt()};
     }
 
-    void click(SimulatorWindow &win, const QRect &button) {
+    QPoint pointOnSurface(SimulatorWindow &win, QPointF p) {
         auto *surface = win.findChild<QWidget *>("firmwareSurface");
-        QVERIFY(surface && surface->isVisible());
         const auto device = win.image().size();
-        QVERIFY(!device.isEmpty() && !button.isEmpty());
         const auto scaled = device.scaled(surface->size(), Qt::KeepAspectRatio);
         const QPoint origin((surface->width() - scaled.width()) / 2,
                             (surface->height() - scaled.height()) / 2);
-        const QPoint p =
-            origin + QPoint(qRound((button.x() + button.width() * 0.5) * scaled.width() / device.width()),
-                            qRound((button.y() + button.height() * 0.5) * scaled.height() / device.height()));
+        return origin + QPoint(qRound(p.x() * scaled.width() / device.width()),
+                               qRound(p.y() * scaled.height() / device.height()));
+    }
+
+    void click(SimulatorWindow &win, const QRect &button) {
+        auto *surface = win.findChild<QWidget *>("firmwareSurface");
+        QVERIFY(surface && surface->isVisible() && !win.image().isNull() && !button.isEmpty());
+        const auto p = pointOnSurface(win, QRectF(button).center());
         QVERIFY(surface->rect().contains(p));
         QTest::mouseClick(surface, Qt::LeftButton, Qt::NoModifier, p);
+    }
+
+    void scrollList(SimulatorWindow &win, const QRect &list, int lastIndex) {
+        auto *surface = win.findChild<QWidget *>("firmwareSurface");
+        auto *event = win.findChild<QLabel *>("simEvent");
+        QVERIFY(surface && event && !win.image().isNull() && !list.isEmpty());
+        const auto report = event->text();
+        const auto initial = win.image().copy(list);
+        auto pos = [&](int y) { return pointOnSurface(win, {double(list.center().x()), double(y)}); };
+        QTest::mousePress(surface, Qt::LeftButton, Qt::NoModifier, pos(list.bottom() - 20));
+        QTest::mouseMove(surface, pos(list.center().y()), 35);
+        QTest::mouseMove(surface, pos(list.top() + 20), 35);
+        QTest::mouseRelease(surface, Qt::LeftButton, Qt::NoModifier, pos(list.top() + 20));
+        QTRY_VERIFY_WITH_TIMEOUT(win.image().copy(list) != initial, 4000);
+        const QPoint p = pos(list.center().y());
+        auto wheel = [&](int dy) {
+            QWheelEvent e(p, surface->mapToGlobal(p), {}, QPoint(0, dy), Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+            QApplication::sendEvent(surface, &e);
+        };
+        // Verify the drag moved the viewport even after the pressed style is gone.
+        QTest::qWait(200);
+        QVERIFY(win.image().copy(list) != initial);
+        QCOMPARE(event->text(), report);
+        // Reverse direction during inertia. Two wheel packets are needed
+        // for a full 128-row list, even when both arrive before the next frame.
+        wheel(12000);
+        wheel(12000);
+        QTRY_COMPARE_WITH_TIMEOUT(win.image().copy(list), initial, 4000);
+        QTest::qWait(100);
+        QCOMPARE(win.image().copy(list), initial);
+        wheel(-12000);
+        wheel(-12000);
+        QTRY_VERIFY_WITH_TIMEOUT(win.image().copy(list) != initial, 4000);
+        QCOMPARE(event->text(), report);
+        click(win, {list.left(), list.bottom() - 23, list.width(), 20});
+        QTRY_VERIFY_WITH_TIMEOUT(event->text().contains("STUDIO_EVENT_ASSET_SELECTED") &&
+                                     event->text().endsWith("值 " + QString::number(lastIndex)),
+                                 4000);
     }
 
     void thermostat(SimulatorWindow &win) {
@@ -160,6 +204,41 @@ class SimulatorTests : public QObject {
     }
 
 private slots:
+    void longList_data() {
+        QTest::addColumn<QString>("version");
+        QTest::newRow("8.4") << QString("8.4.0");
+        QTest::newRow("9.5") << QString("9.5.0");
+    }
+
+    void longList() {
+        QFETCH(QString, version);
+        auto project = blankProject();
+        project["lvgl"] = version;
+        const QRect area(10, 12, 260, 180);
+        QStringList lines;
+        for (int i = 0; i < 128; ++i)
+            lines << QString("Item %1").arg(i);
+        auto list = makeWidget("assets", "list", area, lines.join('\n'));
+        list["event"] = "asset_selected";
+        auto page = project["pages"].toArray().first().toObject();
+        page["widgets"] = QJsonArray{list};
+        project["pages"] = QJsonArray{page};
+        Document doc;
+        QString error;
+        QVERIFY2(doc.load(project, &error), qPrintable(error));
+        QVERIFY(doc.select("assets"));
+        QVERIFY(!doc.changeWidget({{"text", lines.join('\n') + "\nOverflow"}}));
+        SimulatorWindow win(doc);
+        connect(&win, &SimulatorWindow::error, &win, [&](const QString &what) { error = what; });
+        win.show();
+        win.start();
+        QTRY_VERIFY_WITH_TIMEOUT(win.ready() || !error.isEmpty(), 120000);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+        scrollList(win, area, 127);
+        QCOMPARE(win.depth(), 1);
+        QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+
     void interaction_data() {
         QTest::addColumn<QString>("version");
         QTest::addColumn<bool>("read");
@@ -242,7 +321,17 @@ private slots:
                 QVERIFY(win.grab().save(output + "/overview.png"));
                 auto *event = win.findChild<QLabel *>("simEvent");
                 QVERIFY(event && event->isVisible());
-                click(win, {20, 185, 248, 24});
+                QVERIFY(doc.switchPage("overview"));
+                const auto works = area(doc.widgetById("workList"));
+                const auto assets = area(doc.widgetById("assetList"));
+                QVERIFY(doc.switchPage("home"));
+                if (!assets.isEmpty()) {
+                    scrollList(win, assets, 20);
+                    if (QTest::currentTestFailed())
+                        return;
+                    QVERIFY(win.grab().save(output + "/overview-end.png"));
+                }
+                click(win, {works.x(), works.y() + 44, works.width(), 22});
                 QTRY_VERIFY_WITH_TIMEOUT(event->text().contains("STUDIO_EVENT_WORK_SELECTED") &&
                                              event->text().endsWith("值 1"),
                                          4000);

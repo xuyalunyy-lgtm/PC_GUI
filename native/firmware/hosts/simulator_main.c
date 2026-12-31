@@ -3,6 +3,7 @@
    one frame at a time, with no unsolicited frame on startup. */
 #include "studio_ui.h"
 #include "core/studio_features.h"
+#include "list_scroll.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,12 +46,19 @@ static bool pressed;
 static lv_obj_t *pressed_button;
 static uint16_t initial_page;
 
-static lv_obj_t *button_at_pointer(void) {
+static lv_obj_t *active_screen(void) {
 #if LVGL_VERSION_MAJOR == 8
-    lv_obj_t *obj = lv_indev_search_obj(lv_disp_get_scr_act(display), &position);
+    return lv_disp_get_scr_act(display);
+#else
+    return lv_display_get_screen_active(display);
+#endif
+}
+
+static lv_obj_t *button_at_pointer(void) {
+    lv_obj_t *obj = lv_indev_search_obj(active_screen(), &position);
+#if LVGL_VERSION_MAJOR == 8
     return obj && lv_obj_check_type(obj, &lv_btn_class) ? obj : NULL;
 #else
-    lv_obj_t *obj = lv_indev_search_obj(lv_display_get_screen_active(display), &position);
     return obj && lv_obj_check_type(obj, &lv_button_class) ? obj : NULL;
 #endif
 }
@@ -98,6 +106,36 @@ static bool confirm(void *context, const char *page, const char *widget) {
     (void)widget;
     /* Simulate an acknowledgement via the same FIFO used by firmware. */
     return studio_post(STUDIO_ALARM, 0) == STUDIO_OK;
+}
+
+/* What the UI of a project with diagnostics reports. Frames and answers go
+   to stdout, so stderr does not disturb them. The editor reads stderr only
+   when this process ends unexpectedly, and shows its first 500 bytes: lines
+   written as they come would push the reason out of that message. So the
+   newest lines wait here, and main writes them after the reason. A line
+   takes up to two bytes more than it has here: its end on Windows. */
+enum { LOG_BYTES = 384 };
+static char log_tail[LOG_BYTES];
+static size_t log_used;
+
+static void log_line(void *context, studio_log_level_t level, const char *message) {
+    static const char prefix[] = "studio: ";
+    const size_t length = strlen(message), need = sizeof prefix + length; /* with the line end */
+    (void)context;
+    (void)level;
+    if (need > LOG_BYTES)
+        return;
+    /* The oldest lines make room. */
+    while (log_used + need > LOG_BYTES) {
+        const char *end = memchr(log_tail, '\n', log_used);
+        const size_t drop = (size_t)(end - log_tail) + 1;
+        memmove(log_tail, log_tail + drop, log_used - drop);
+        log_used -= drop;
+    }
+    memcpy(log_tail + log_used, prefix, sizeof prefix - 1);
+    memcpy(log_tail + log_used + sizeof prefix - 1, message, length);
+    log_used += need;
+    log_tail[log_used - 1] = '\n';
 }
 
 static bool start(void) {
@@ -153,6 +191,7 @@ static bool start(void) {
 #ifdef STUDIO_IMAGE_READ
         .read_asset = read_asset,
 #endif
+        .log = log_line,
     };
 #ifdef STUDIO_HAS_EVENTS
     studio_on_any(on_event, NULL);
@@ -211,9 +250,10 @@ static bool send_frame(void) {
 #ifdef STUDIO_HAS_EVENTS
     event_id = -1;
 #endif
-    return printf("FRAME %u %u %u %u %s %u %u %d %ld %d\n", bytes, (unsigned)studio_current_page(),
+    /* Only an active LVGL animation or scroll needs additional idle ticks. */
+    return printf("FRAME %u %u %u %u %s %u %u %d %ld %d%s\n", bytes, (unsigned)studio_current_page(),
                   (unsigned)studio_stack_size(), token, id, width, height, reported, (long)event_value,
-                  (int)event_held) > 0 &&
+                  (int)event_held, studio_input_animating(pointer) ? " 1" : "") > 0 &&
            fwrite(rgba, 1, bytes, stdout) == bytes && fflush(stdout) == 0;
 }
 
@@ -302,6 +342,10 @@ static bool execute(const char *op, const int64_t *arg, int count) {
     if (!strcmp(op, "tick") && count == 1 && arg[0] >= 0 && arg[0] <= 3600000) {
         lv_tick_inc((uint32_t)arg[0]);
         lv_timer_handler();
+    } else if (!strcmp(op, "wheel") && count == 3 && arg[0] >= 0 && arg[0] < STUDIO_WIDTH && arg[1] >= 0 &&
+               arg[1] < STUDIO_HEIGHT && arg[2] >= -4096 && arg[2] <= 4096) {
+        if (!pressed)
+            studio_wheel_list(pointer, active_screen(), (int)arg[0], (int)arg[1], (int)arg[2]);
     } else if (!strcmp(op, "pointer") && count == 3 && arg[0] >= INT16_MIN && arg[0] <= INT16_MAX &&
                arg[1] >= INT16_MIN && arg[1] <= INT16_MAX && (arg[2] == 0 || arg[2] == 1)) {
         position.x = (int)arg[0];
@@ -444,6 +488,8 @@ int main(void) {
                 : status == 2 ? "command"
                               : "output");
     stop();
+    /* What the UI said last, with what it said while it stopped. */
+    fwrite(log_tail, 1, log_used, stderr);
 #ifdef STUDIO_HAS_VIDEO
     free(frame);
 #endif

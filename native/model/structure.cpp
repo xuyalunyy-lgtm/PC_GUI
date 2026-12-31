@@ -95,7 +95,7 @@ QJsonObject Document::sourceWidget(const QString &path) const {
     for (int i = 0; i < parts.size(); ++i) {
         auto items = node.value("widgets").toArray();
         if (node.value("type") == "component") {
-            auto def = lookup(data["components"].toArray(), node.value("componentId").toString());
+            auto def = lookup(shown["components"].toArray(), node.value("componentId").toString());
             items = def.value("widgets").toArray();
             patches.prepend(node.value("overrides").toObject().value(parts.mid(i).join('/')).toObject());
         }
@@ -146,6 +146,8 @@ bool Document::applyEdits(const QHash<QString, QJsonObject> &changes, const QStr
     return edit(withPage(data, pg), current, selected, title);
 }
 bool Document::changeWidget(const QJsonObject &fields) {
+    if (viewOnly())
+        return false;
     static const QSet<QString> blocked{"id", "type", "nodeKind", "componentId", "overrides", "widgets"};
     for (auto key : fields.keys())
         if (blocked.contains(key))
@@ -174,7 +176,8 @@ bool Document::protectedLayer(const QString &path, bool descendants) {
     return false;
 }
 bool Document::toggleLayer(const QString &path, const QString &field) {
-    if (state == Running || !positions.contains(path) || (field != "locked" && field != "canvasVisible"))
+    if (viewOnly() || state == Running || !positions.contains(path) ||
+        (field != "locked" && field != "canvasVisible"))
         return false;
     const auto parent = widgetById(parentOf(path));
     if (field == "locked" && parent.value(field).toBool()) {
@@ -189,6 +192,8 @@ bool Document::toggleLayer(const QString &path, const QString &field) {
     return applyEdits({{path, {{field, value}}}}, field == "locked" ? "锁定或解锁图层" : "切换画布可见性");
 }
 bool Document::setPageLayout(const QJsonObject &fields) {
+    if (viewOnly())
+        return false;
     auto pg = page();
     static const QSet<QString> allowed{"layout", "columns", "align", "justify",
                                        "gap",    "padding", "wrap",  "reverse"};
@@ -200,11 +205,12 @@ bool Document::setPageLayout(const QJsonObject &fields) {
 }
 bool Document::canMove(const QString &id) const {
     const auto parent = parentOf(id);
-    return !widgetById(id).value("locked").toBool() && instanceParent(id).isEmpty() &&
+    // Nothing moves in the view of an export target: no handles on the canvas.
+    return viewed.isEmpty() && !widgetById(id).value("locked").toBool() && instanceParent(id).isEmpty() &&
            sourceWidget(parent).value("layout").toString("absolute") == "absolute";
 }
 bool Document::moveSelection(QPoint delta) {
-    if (group.isEmpty() || delta.isNull() || state == Running)
+    if (group.isEmpty() || delta.isNull() || state == Running || viewOnly())
         return false;
     QHash<QString, QJsonObject> changes;
     for (const auto &id : rootsOf(group)) {
@@ -223,7 +229,7 @@ QRect Document::contentArea(const QString &parent) const {
     return box.adjusted(pad, pad, -pad, -pad);
 }
 bool Document::setAnchor(const QString &horizontal, const QString &vertical) {
-    if (selected.isEmpty() || !canMove(selected))
+    if (viewOnly() || selected.isEmpty() || !canMove(selected))
         return false;
     const auto area = contentArea(parentOf(selected)), r = bounds(selectedWidget());
     return changeWidget({{"anchorX", horizontal},
@@ -232,6 +238,8 @@ bool Document::setAnchor(const QString &horizontal, const QString &vertical) {
                          {"y", r.y() - area.y() - anchorOffset(vertical, area.height(), r.height())}});
 }
 bool Document::resizeSelection(QRect r) {
+    if (viewOnly())
+        return false;
     if (group.size() != 1 || !canMove(selected)) {
         emit message("该位置由布局或组件控制。");
         return false;
@@ -248,7 +256,7 @@ bool Document::resizeSelection(QRect r) {
 }
 bool Document::alignSelection(Qt::AlignmentFlag edge) {
     auto ids = rootsOf(group);
-    if (ids.size() < 2 || state == Running)
+    if (ids.size() < 2 || state == Running || viewOnly())
         return false;
     QHash<QString, QJsonObject> changes;
     auto target = bounds(widgetById(ids.last()));
@@ -352,11 +360,12 @@ bool Document::insertItem(QJsonObject w, std::optional<QPoint> drop) {
     return replaceSiblings(parent, a, childOf(parent, w.value("id").toString()), "添加控件");
 }
 bool Document::addWidget(const QString &type) {
-    return insertItem(newControl(type, nextId(type)));
+    return !viewOnly() && insertItem(newControl(type, nextId(type)));
 }
 
 bool Document::capture(SelectionCopy &copy) {
-    if (state == Running || group.isEmpty())
+    // A copy would hold the widgets as the target has them, not as the project does.
+    if (state == Running || group.isEmpty() || viewOnly())
         return false;
     SelectionCopy result;
     result.page = current;
@@ -392,7 +401,7 @@ bool Document::duplicateSelection() {
     return capture(local) && paste(local, true);
 }
 bool Document::paste(const SelectionCopy &copy, bool inPlace) {
-    if (state == Running || copy.nodes.isEmpty())
+    if (state == Running || copy.nodes.isEmpty() || viewOnly())
         return false;
     QString destination;
     if (!inPlace && !selected.isEmpty()) {
@@ -495,7 +504,7 @@ bool Document::paste(const SelectionCopy &copy, bool inPlace) {
 }
 
 bool Document::dropControl(const QString &type, QPoint point, const QJsonObject &image) {
-    if (state == Running || (!image.isEmpty() && type != "image"))
+    if (state == Running || (!image.isEmpty() && type != "image") || viewOnly())
         return false;
     auto w = newControl(type, nextId(type));
     if (w.isEmpty())
@@ -511,7 +520,7 @@ bool Document::dropControl(const QString &type, QPoint point, const QJsonObject 
 }
 bool Document::insertComponent(const QString &id) {
     auto def = lookup(data.value("components").toArray(), id);
-    if (def.isEmpty())
+    if (def.isEmpty() || viewOnly())
         return false;
     auto w = def.value("root").toObject();
     if (w.isEmpty()) {
@@ -530,7 +539,7 @@ bool Document::insertComponent(const QString &id) {
 bool Document::updateDefinition(const QString &id, const QString &name, const QJsonArray &widgets) {
     auto defs = data.value("components").toArray();
     int row = find(defs, id);
-    if (row < 0 || state == Running)
+    if (row < 0 || state == Running || viewOnly())
         return false;
     auto def = defs.at(row).toObject();
     def["name"] = name.trimmed();
@@ -558,7 +567,7 @@ bool Document::updateDefinition(const QString &id, const QString &name, const QJ
 bool Document::removeDefinition(const QString &id) {
     auto defs = data.value("components").toArray();
     int row = find(defs, id);
-    if (row < 0)
+    if (row < 0 || viewOnly())
         return false;
     defs.removeAt(row);
     auto next = data;
@@ -567,7 +576,7 @@ bool Document::removeDefinition(const QString &id) {
 }
 bool Document::removeWidget() {
     auto ids = rootsOf(group);
-    if (ids.isEmpty())
+    if (ids.isEmpty() || viewOnly())
         return false;
     QHash<QString, QSet<QString>> removals;
     for (auto &path : ids) {
@@ -597,7 +606,7 @@ bool Document::removeWidget() {
     return edit(withPage(data, pg), current, {}, "删除选区");
 }
 bool Document::reorder(int direction) {
-    if (selected.isEmpty() || protectedLayer(selected))
+    if (viewOnly() || selected.isEmpty() || protectedLayer(selected))
         return false;
     auto parent = parentOf(selected);
     auto a = sourceWidget(parent).value("widgets").toArray();
@@ -608,6 +617,8 @@ bool Document::reorder(int direction) {
     return replaceSiblings(parent, a, selected, "调整顺序");
 }
 bool Document::groupSelection(const QString &layout, const QString &name) {
+    if (viewOnly())
+        return false;
     auto ids = rootsOf(group);
     for (const auto &id : ids)
         if (protectedLayer(id))
@@ -691,7 +702,7 @@ bool Document::groupSelection(const QString &layout, const QString &name) {
                 name.isEmpty() ? "创建布局容器" : "创建组件");
 }
 bool Document::detachComponent() {
-    if (protectedLayer(selected, true))
+    if (viewOnly() || protectedLayer(selected, true))
         return false;
     if (kindOf(selectedWidget()) != "component" || !instanceParent(selected).isEmpty())
         return false;
@@ -705,7 +716,7 @@ bool Document::detachComponent() {
     return applyEdits({{selected, replacement}}, "解除组件关联");
 }
 bool Document::clearOverride() {
-    if (protectedLayer(selected))
+    if (viewOnly() || protectedLayer(selected))
         return false;
     auto parent = instanceParent(selected);
     if (parent.isEmpty())
@@ -715,7 +726,7 @@ bool Document::clearOverride() {
     return applyEdits({{parent, {{"overrides", overrides}}}}, "恢复组件默认值");
 }
 bool Document::publishOverride() {
-    if (protectedLayer(selected))
+    if (viewOnly() || protectedLayer(selected))
         return false;
     auto parent = instanceParent(selected);
     if (parent.isEmpty())

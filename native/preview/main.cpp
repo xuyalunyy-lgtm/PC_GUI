@@ -58,6 +58,7 @@ bool sameLayout(const preview_widget &left, const preview_widget &right) {
 
 class Worker {
     QString fontPath;
+    int fontDepth = 8; // bits a pixel of the glyphs, as the project exports them
     std::unique_ptr<FontSet> fonts;
     std::unique_ptr<preview_display, decltype(&preview_destroy)> display{nullptr, preview_destroy};
     QString session, page;
@@ -78,18 +79,22 @@ class Worker {
         if (!integer(request["width"], 1, 2048) || !integer(request["height"], 1, 2048) ||
             !color(request["bg"], background) || !request["widgets"].isArray() ||
             (request.contains("resetPointer") && !request["resetPointer"].isBool()) ||
-            (request.contains("alpha565") && !request["alpha565"].isBool()))
+            (request.contains("alpha565") && !request["alpha565"].isBool()) ||
+            (request.contains("fontBpp") && request["fontBpp"] != 4 && request["fontBpp"] != 8))
             return "Invalid display settings";
         const auto path = request["fontPath"].toString();
+        const int depth = request["fontBpp"].toInt(8);
+        // Another depth is another set of glyphs, like another file.
+        const bool sameFonts = path == fontPath && depth == fontDepth;
         std::unique_ptr<FontSet> nextFonts;
-        if (path != fontPath && !path.isEmpty()) {
+        if (!sameFonts && !path.isEmpty()) {
             if (!QFileInfo(path).isFile())
                 return "Preview font file not found";
-            nextFonts = std::make_unique<FontSet>(path);
+            nextFonts = std::make_unique<FontSet>(path, depth);
             if (!nextFonts->valid())
                 return "Cannot load preview font";
         }
-        auto currentFonts = path == fontPath ? fonts.get() : nextFonts.get();
+        auto currentFonts = sameFonts ? fonts.get() : nextFonts.get();
         const auto widgets = request["widgets"].toArray();
         QStringList nextIds;
         QHash<QString, int> nextIndices;
@@ -200,8 +205,8 @@ class Worker {
             width = newWidth;
             height = newHeight;
         }
-        if (!resized && revision == request["revision"].toInteger() && page == request["page"] &&
-            path == fontPath && sceneBackground == background && ids == nextIds && scenePixels == images &&
+        if (!resized && revision == request["revision"].toInteger() && page == request["page"] && sameFonts &&
+            sceneBackground == background && ids == nextIds && scenePixels == images &&
             std::equal(items.begin(), items.end(), sceneItems.begin(), sameLayout)) {
             if (request["resetPointer"].toBool()) {
                 preview_cancel_pointer(display.get());
@@ -223,8 +228,9 @@ class Worker {
             }
             streamed.clear();
         }
-        if (path != fontPath) {
+        if (!sameFonts) {
             fontPath = path;
+            fontDepth = depth;
             fonts = std::move(nextFonts);
         }
         ids = std::move(nextIds);
@@ -304,6 +310,12 @@ class Worker {
                     return "Invalid pointer";
                 clicked = preview_pointer(display.get(), request["x"].toInt(), request["y"].toInt(),
                                           request["pressed"].toBool());
+            } else if (op == "wheel") {
+                if (!integer(request["x"], 0, width - 1) || !integer(request["y"], 0, height - 1) ||
+                    !integer(request["dy"], -4096, 4096))
+                    return "Invalid wheel input";
+                preview_wheel(display.get(), request["x"].toInt(), request["y"].toInt(),
+                              request["dy"].toInt());
             } else if (op == "tick") {
                 if (!integer(request["ms"], 0, 3600000))
                     return "Invalid clock advance";
@@ -317,7 +329,7 @@ class Worker {
             }
         }
         reply["clicked"] = ids.value(clicked);
-        reply["animating"] = visibleSequence || lv_anim_count_running() > 0;
+        reply["animating"] = visibleSequence || preview_animating(display.get());
         return {};
     }
 

@@ -538,6 +538,7 @@ void ResourcePanel::setCompiled(quint64 rev, qint64 flash, qint64 ram, const QSt
     if (rev != doc.revision())
         return;
     compiledRevision = rev;
+    compiledProject = doc.projectRevision();
     measuredFlash = flash;
     measuredRam = ram;
     measurementNote = message;
@@ -553,8 +554,10 @@ void ResourcePanel::presentCompiled() {
         measured->setToolTip("主机生成模块 Flash / 静态 RAM\n" + exact(measuredFlash) + " / " +
                              exact(measuredRam));
     } else {
+        const bool known = compiledRevision && serial == doc.projectSerial();
         measured->setText(current                                             ? "编译数据不可用"
-                          : compiledRevision && serial == doc.projectSerial() ? "工程已变更，请重新核对"
+                          : known && compiledProject == doc.projectRevision() ? "查看的对象已切换，请重新核对"
+                          : known                                             ? "工程已变更，请重新核对"
                                                                               : "尚无编译实测");
         measured->setToolTip(current ? measurementNote : "逐页核对时统计生成模块 Flash 与静态 RAM");
     }
@@ -623,7 +626,7 @@ void ResourcePanel::updateDevice() {
     html += "<p><b>设备峰值 " + sizeText(peak.total()) + "</b>　" + r.devicePeakPath.toHtmlEscaped() + "</p>";
     if (r.poolMissing())
         html += "<p><b>" + shortage(r) + "</b></p>";
-    const auto project = doc.project();
+    const auto project = doc.shownProject();
     const int height = project["height"].toInt();
     auto mode = displays.at(int(s.display));
     if (s.display == RamSettings::Display::PartialSingle || s.display == RamSettings::Display::PartialDouble)
@@ -633,6 +636,15 @@ void ResourcePanel::updateDevice() {
                 .arg(height)
                 .arg(s.depth)
                 .arg(mode, videoModes(project).at(int(s.video)));
+    // The depth is a device setting of this computer. What an export target
+    // says about its display checks the lv_conf.h of the board, and can differ.
+    const auto board = project["target"].toObject();
+    if (const int declared = board["colorDepth"].toInt(); declared && declared != s.depth)
+        html += QString("<p>导出目标 %1 填写的屏幕色深是 %2 位。显示缓冲按“设备参数”里的 %3 位估算，"
+                        "两者各自设置。</p>")
+                    .arg(board["name"].toString().toHtmlEscaped())
+                    .arg(declared)
+                    .arg(s.depth);
     if (r.readImages)
         html += QString("<p>图片从 SD 卡或外部 Flash 读入 LVGL 堆，%1。"
                         "视频帧不大于封面时复用封面缓冲，%2。"
@@ -660,9 +672,10 @@ void ResourcePanel::configureDevice() {
     auto body = new QVBoxLayout(dialog);
     body->setContentsMargins(18, 16, 18, 16);
     body->setSpacing(12);
-    const auto project = doc.project();
+    const auto project = doc.shownProject();
     const int height = project["height"].toInt();
-    auto header = plain(QString("工程分辨率  %1 × %2　·　LVGL %3")
+    auto header = plain(QString("%1  %2 × %3　·　LVGL %4")
+                            .arg(doc.readOnly() ? "导出目标 " + doc.viewTarget() : QString("工程分辨率"))
                             .arg(project["width"].toInt())
                             .arg(height)
                             .arg(doc.version()));
@@ -685,7 +698,7 @@ void ResourcePanel::configureDevice() {
     rows->setRange(1, height);
     rows->setSuffix(" 行");
     auto video = new QComboBox;
-    video->addItems(videoModes(doc.project()));
+    video->addItems(videoModes(project));
     field(0, 0, "显示色深", depth, "deviceDepth");
     field(1, 0, "刷新方式", display, "deviceDisplay");
     field(2, 0, "局部缓冲", rows, "deviceRows");

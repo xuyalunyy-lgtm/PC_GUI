@@ -342,5 +342,6 @@ void Window::setupEditing() {
     connect(&doc, &Document::selectionChanged, menu, refresh);
     connect(&doc, &Document::resetView, menu, refresh);
     refresh();
+    editors.append(menu);
 }
 } // namespace studio

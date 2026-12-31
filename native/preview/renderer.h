@@ -43,6 +43,8 @@ void preview_update(preview_display *view, const preview_widget *before, const p
 bool preview_video(preview_display *view, int index, const uint8_t *rgba, size_t bytes, bool refresh);
 /* Returns a zero-based widget index, or -1 if LVGL emitted no click. */
 int preview_pointer(preview_display *view, int x, int y, bool pressed);
+void preview_wheel(preview_display *view, int x, int y, int dy);
+bool preview_animating(preview_display *view);
 void preview_cancel_pointer(preview_display *view);
 void preview_tick(preview_display *view, unsigned milliseconds);
 void preview_read_rows(preview_display *view, int first, int rows, uint8_t *destination);

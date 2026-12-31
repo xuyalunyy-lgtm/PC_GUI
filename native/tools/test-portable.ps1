@@ -6,9 +6,9 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $app = (Resolve-Path -LiteralPath $Directory).Path
 
-function Invoke-PortableTest([string[]]$Arguments) {
+function Invoke-PortableTest([string[]]$Arguments, [string]$Program = 'LVGLStudio.exe') {
     $start = [Diagnostics.ProcessStartInfo]::new()
-    $start.FileName = Join-Path $app 'LVGLStudio.exe'
+    $start.FileName = Join-Path $app $Program
     $start.WorkingDirectory = $app
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -32,11 +32,11 @@ function Invoke-PortableTest([string[]]$Arguments) {
         $stderr = $child.StandardError.ReadToEndAsync()
         if (!$child.WaitForExit(360000)) {
             $child.Kill($true)
-            throw "LVGLStudio $Arguments timed out."
+            throw "$Program $Arguments timed out."
         }
         Write-Output $stdout.Result.Trim()
         if ($stderr.Result) { Write-Output $stderr.Result.Trim() }
-        if ($child.ExitCode) { throw "LVGLStudio $Arguments returned $($child.ExitCode)." }
+        if ($child.ExitCode) { throw "$Program $Arguments returned $($child.ExitCode)." }
     } finally {
         $child.Dispose()
     }
@@ -46,4 +46,6 @@ Invoke-PortableTest @('--verify-package')
 foreach ($version in @('8.4.0', '9.5.0')) {
     $gallery = Join-Path $root "build/native-studio/evidence/gallery-$version.json"
     Invoke-PortableTest @('--verify', $gallery)
+    # The console program finds the font and the Qt libraries in the same way.
+    Invoke-PortableTest @('estimate', $gallery) 'studio-cli.exe'
 }

@@ -78,18 +78,23 @@ QList<DataPoint> dataPoints(const QJsonObject &project) {
             point.length = row["length"].toInt(31);
             point.chars = row["chars"].toString();
         }
+        point.code = row["code"].toInt();
         points.append(point);
     }
     return points;
 }
 
 QString dataError(const QJsonObject &project) {
+    const auto dictionary = project["dictionary"];
+    if (!dictionary.isUndefined() && !dictionary.isBool())
+        return "数据字典开关 dictionary 应为 true 或 false";
     const auto value = project["data"];
     if (value.isUndefined())
         return {};
     if (!value.isArray() || value.toArray().size() > 252)
         return "数据点列表无效，最多 252 个";
     QSet<QString> seen{"temperature", "alarm", "door", "count"};
+    QHash<int, QString> codes;
     for (const auto item : value.toArray()) {
         const auto row = item.toObject();
         const auto id = row["id"].toString(), type = row["type"].toString();
@@ -98,6 +103,16 @@ QString dataError(const QJsonObject &project) {
         if (seen.contains(id))
             return "数据点标识重复或与内置数据点同名：" + id;
         seen.insert(id);
+        // The code is what the other end of a link knows the data point by.
+        const auto code = row["code"];
+        if (!code.isUndefined()) {
+            if (!wholeNumber(code, 1, 65535))
+                return "数据点 " + id + " 的编号须为 1 至 65535 的整数";
+            const auto owner = codes.value(code.toInt());
+            if (!owner.isEmpty())
+                return QString("数据点 %1 和 %2 的编号重复：%3").arg(owner, id).arg(code.toInt());
+            codes.insert(code.toInt(), id);
+        }
         const auto name = row["name"];
         if (!name.isUndefined() && (!name.isString() || name.toString().size() > 40))
             return "数据点 " + id + " 的名称最多 40 个字符";
@@ -126,8 +141,9 @@ QString dataError(const QJsonObject &project) {
 namespace {
 // One export target, or what targetProject() leaves under "target".
 QString targetError(const QJsonObject &row, const QString &name, const QJsonValue &projectLvgl) {
-    static const QSet<QString> known{"name",        "width",     "height",     "layout", "lvgl",
-                                     "imageFormat", "imageAccess", "imageSwap", "colorDepth", "swap16"};
+    static const QSet<QString> known{"name",       "width",       "height",      "layout",
+                                     "lvgl",       "imageFormat", "imageAccess", "imageSwap",
+                                     "colorDepth", "swap16",      "fontBpp"};
     for (auto it = row.begin(); it != row.end(); ++it)
         if (!known.contains(it.key()))
             return "导出目标 " + name + " 含有不支持的设置 " + it.key().left(40);
@@ -156,6 +172,9 @@ QString targetError(const QJsonObject &row, const QString &name, const QJsonValu
     if (swap.toBool() && (lvgl != "8.4.0" || (!depth.isUndefined() && depth != 16)))
         return "导出目标 " + name +
                " 的字节交换 swap16 只用于 LVGL 8 的 16 位屏。LVGL 9 的字节交换由显示驱动处理，这里不用设置";
+    const auto glyphs = row["fontBpp"];
+    if (!glyphs.isUndefined() && glyphs != 4 && glyphs != 8)
+        return "导出目标 " + name + " 的字库灰度 fontBpp 应为 4 或 8";
     return {};
 }
 
@@ -208,7 +227,7 @@ QString targetsError(const QJsonObject &project) {
         const auto row = single.toObject();
         if (!single.isObject() || row.contains("width") || row.contains("height") || row.contains("lvgl") ||
             row.contains("layout") || row.contains("imageFormat") || row.contains("imageAccess") ||
-            row.contains("imageSwap"))
+            row.contains("imageSwap") || row.contains("fontBpp"))
             return "导出目标 target 无效";
         const auto issue = targetError(row, row["name"].toString().left(40), project["lvgl"]);
         if (!issue.isEmpty())
@@ -252,7 +271,8 @@ QJsonObject targetProject(const QJsonObject &project, const QString &name) {
         auto next = project;
         next.remove("targets");
         const int fromW = project["width"].toInt(), fromH = project["height"].toInt();
-        for (const auto key : {"width", "height", "lvgl", "imageFormat", "imageAccess", "imageSwap"})
+        for (const auto key :
+             {"width", "height", "lvgl", "imageFormat", "imageAccess", "imageSwap", "fontBpp"})
             if (!row[key].isUndefined())
                 next[key] = row[key];
         const int toW = next["width"].toInt(), toH = next["height"].toInt();
@@ -397,7 +417,7 @@ QString controlError(const QJsonObject &w) {
     if (t == "dropdown" || t == "roller" || t == "tabview" || t == "tileview" || t == "list" ||
         t == "table") {
         const QStringList lines = text.split('\n');
-        const int maxRows = t == "tabview" || t == "tileview" ? 16 : 64;
+        const int maxRows = t == "list" ? 128 : (t == "tabview" || t == "tileview" ? 16 : 64);
         if (lines.size() > maxRows || text.trimmed().isEmpty())
             return QString("内容须有 1 至 %1 行").arg(maxRows);
         if (t != "table" && lines.contains(""))

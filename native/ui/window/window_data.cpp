@@ -106,19 +106,20 @@ void Window::editDataPoints() {
     QDialog dialog(this);
     dialog.setObjectName("dataPoints");
     dialog.setWindowTitle("数据点");
-    dialog.resize(760, 420);
+    dialog.resize(860, 420);
     auto layout = new QVBoxLayout(&dialog);
     auto intro =
         new QLabel("数据点是业务层写给界面的值。界面只保留每个数据点的最新值，控件通过“显示内容”“数值来源”"
                    "“显隐信号”绑定它。temperature、alarm、door 三个内置数据点始终存在，不在此列出。\n"
-                   "标识导出为 STUDIO_DATA_<标识>，按表中顺序编号。改名或删除前请先解除控件上的绑定。");
+                   "标识导出为 STUDIO_DATA_<标识>，枚举值按表中顺序排列。改名或删除前请先解除控件上的绑定。\n"
+                   "编号是链路上代表数据点的固定数值，可以留空。移动、增删数据点都不会改变已填的编号。");
     intro->setWordWrap(true);
     intro->setProperty("muted", true);
     layout->addWidget(intro);
-    auto table = new QTableWidget(0, 7);
+    auto table = new QTableWidget(0, 8);
     table->setObjectName("dataTable");
     table->setHorizontalHeaderLabels(
-        {"标识", "名称", "类型", "最小值", "最大值", "文本字节数", "可能出现的字符"});
+        {"标识", "名称", "类型", "最小值", "最大值", "文本字节数", "可能出现的字符", "编号"});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -128,6 +129,9 @@ void Window::editDataPoints() {
         "文本数据点最多容纳的 UTF-8 字节数，1 至 1024。一个汉字占 3 字节。列表、表格的内容按行书写，需要留够长度");
     table->horizontalHeaderItem(6)->setToolTip(
         "文本数据点除英文、数字和常用符号外还会出现的字符，用于生成字库");
+    table->horizontalHeaderItem(7)->setToolTip(
+        "串口、蓝牙、HTTP 等链路上代表这个数据点的数值，1 至 65535，工程内不能重复，留空表示没有。"
+        "对端按编号收发，所以分配后不要改动，也不要把删掉的编号给别的数据点用");
     layout->addWidget(table, 1);
     auto append = [table](const QJsonObject &row) {
         const int at = table->rowCount();
@@ -142,7 +146,8 @@ void Window::editDataPoints() {
                                 number ? QString::number(row["min"].toInt(0)) : QString(),
                                 number ? QString::number(row["max"].toInt(100)) : QString(),
                                 text ? QString::number(row["length"].toInt(31)) : QString(),
-                                text ? row["chars"].toString() : QString()};
+                                text ? row["chars"].toString() : QString(),
+                                row["code"].isDouble() ? QString::number(row["code"].toInt()) : QString()};
         for (int column = 0; column < cells.size(); ++column)
             if (column != 2)
                 table->setItem(at, column, new QTableWidgetItem(cells.at(column)));
@@ -173,7 +178,42 @@ void Window::editDataPoints() {
     add->setObjectName("addData");
     auto remove = button("删除选中项", actions);
     remove->setObjectName("removeData");
+    // The order of the rows is the order of the enumerators. A row moves
+    // as a whole, so its code goes with it.
+    auto move = [table](int step) {
+        const int from = table->currentRow(), to = from + step, column = table->currentColumn();
+        if (from < 0 || to < 0 || to >= table->rowCount())
+            return;
+        table->setCurrentCell(-1, -1); // commits an open editor before its row moves
+        for (int cell = 0; cell < table->columnCount(); ++cell) {
+            if (cell == 2) {
+                auto first = qobject_cast<QComboBox *>(table->cellWidget(from, cell));
+                auto second = qobject_cast<QComboBox *>(table->cellWidget(to, cell));
+                const int kind = first->currentIndex();
+                first->setCurrentIndex(second->currentIndex());
+                second->setCurrentIndex(kind);
+                continue;
+            }
+            auto first = table->takeItem(from, cell), second = table->takeItem(to, cell);
+            table->setItem(from, cell, second);
+            table->setItem(to, cell, first);
+        }
+        table->setCurrentCell(to, column);
+    };
+    auto up = button("上移", actions);
+    up->setObjectName("moveDataUp");
+    auto down = button("下移", actions);
+    down->setObjectName("moveDataDown");
+    connect(up, &QPushButton::clicked, table, [move] { move(-1); });
+    connect(down, &QPushButton::clicked, table, [move] { move(1); });
     actions->addStretch();
+    auto dictionary = new QCheckBox("导出数据字典");
+    dictionary->setObjectName("dataDictionary");
+    dictionary->setToolTip(
+        "导出时另外生成按标识或编号访问数据点的函数，给链路另一端使用的 CSV、JSON 和头文件，"
+        "以及文本行、定长帧两个通信示例。不勾选时导出的代码和以前完全一样");
+    dictionary->setChecked(doc.project()["dictionary"].toBool());
+    actions->addWidget(dictionary);
     connect(add, &QPushButton::clicked, table, [table, append] {
         QSet<QString> used;
         for (int row = 0; row < table->rowCount(); ++row)
@@ -227,6 +267,15 @@ void Window::editDataPoints() {
                 if (!table->item(row, 6)->text().isEmpty())
                     point["chars"] = table->item(row, 6)->text();
             }
+            // An empty cell: the data point has no code.
+            const auto code = table->item(row, 7)->text().trimmed();
+            if (!code.isEmpty()) {
+                bool ok = false;
+                const int number = code.toInt(&ok);
+                if (issue.isEmpty() && (!ok || number < 1 || number > 65535))
+                    issue = QString("第 %1 行“编号”应为 1 至 65535 的整数，或留空。").arg(row + 1);
+                point["code"] = number;
+            }
             rows.append(point);
         }
         auto next = doc.project();
@@ -234,6 +283,15 @@ void Window::editDataPoints() {
             next.remove("data");
         else
             next["data"] = rows;
+        // Null takes the key out. Only a change of the box touches it: a
+        // file may say false.
+        auto listed = next.contains("dictionary") ? next.value("dictionary") : QJsonValue(QJsonValue::Null);
+        if (dictionary->isChecked() != listed.toBool())
+            listed = dictionary->isChecked() ? QJsonValue(true) : QJsonValue(QJsonValue::Null);
+        if (listed.isNull())
+            next.remove("dictionary");
+        else
+            next["dictionary"] = listed;
         if (issue.isEmpty())
             issue = dataError(next);
         if (issue.isEmpty() && next != doc.project()) {
@@ -241,8 +299,9 @@ void Window::editDataPoints() {
             // reported by the document. Show it here, next to the table.
             const auto listen =
                 connect(&doc, &Document::message, &dialog, [&issue](const QString &text) { issue = text; });
-            const bool done = doc.changeProject(
-                {{"data", rows.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(rows)}});
+            const bool done =
+                doc.changeProject({{"data", rows.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(rows)},
+                                   {"dictionary", listed}});
             disconnect(listen);
             if (!done && issue.isEmpty())
                 issue = "未能应用数据点。";
@@ -270,21 +329,22 @@ void Window::editTargets() {
     QDialog dialog(this);
     dialog.setObjectName("targets");
     dialog.setWindowTitle("导出目标");
-    dialog.resize(940, 380);
+    dialog.resize(1030, 380);
     auto layout = new QVBoxLayout(&dialog);
     auto intro = new QLabel(
         "同一份设计导出给多块板子。每个目标导出到所选目录下以名称命名的子目录，是一份完整、独立的代码。"
         "留空或选“跟随工程”的设置沿用工程的值。没有目标时按工程设置导出到所选目录本身。\n"
         "屏幕尺寸与工程不同时，“按比例缩放”把位置和大小按宽高各自的比例换算，字号、圆角和间距按较小的比例；"
-        "宽高比不同会改变控件的形状，导出后请在目标屏上看一遍。画布和预览显示的始终是工程的尺寸。");
+        "宽高比不同会改变控件的形状。应用后在工具栏选一个目标，就能在画布、预览、资源估算、逐页核对和"
+        "独立模拟器里只读地查看它，导出后仍请在目标屏上看一遍。");
     intro->setWordWrap(true);
     intro->setProperty("muted", true);
     layout->addWidget(intro);
-    enum { Name, Width, Height, Layout, Lvgl, Format, Access, Depth, Swap, Columns };
+    enum { Name, Width, Height, Layout, Lvgl, Format, Access, Depth, Swap, Glyphs, Columns };
     auto table = new QTableWidget(0, Columns);
     table->setObjectName("targetTable");
-    table->setHorizontalHeaderLabels(
-        {"名称", "宽度", "高度", "布局", "LVGL", "图片格式", "图片读取", "屏幕色深", "RGB565 字节交换"});
+    table->setHorizontalHeaderLabels({"名称", "宽度", "高度", "布局", "LVGL", "图片格式", "图片读取",
+                                      "屏幕色深", "RGB565 字节交换", "字库灰度"});
     table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
     table->verticalHeader()->setVisible(false);
     table->setSelectionBehavior(QAbstractItemView::SelectRows);
@@ -296,6 +356,8 @@ void Window::editTargets() {
     table->horizontalHeaderItem(Swap)->setToolTip(
         "只用于 LVGL 8 且 lv_conf.h 里 LV_COLOR_16_SWAP 为 1 的屏：图片按交换后的字节顺序导出。"
         "LVGL 9 的字节交换由显示驱动处理，不用设置");
+    table->horizontalHeaderItem(Glyphs)->setToolTip(
+        "字形每个像素占多少位。4 位的字库约为 8 位的一半，文字边缘的过渡略粗");
     layout->addWidget(table, 1);
     const QString follow = "跟随工程";
     auto append = [table, follow](const QJsonObject &row) {
@@ -330,6 +392,7 @@ void Window::editTargets() {
               {{follow, ""}, {"直接寻址 Flash", "direct"}, {"读入 RAM", "read"}, {"读入 RAM，后台预读", "readahead"}});
         combo(Depth, "colorDepth", {{"不核对", ""}, {"8 位", "8"}, {"16 位", "16"}, {"24 位", "24"}, {"32 位", "32"}});
         combo(Swap, "swap16", {{"否", ""}, {"是", "true"}});
+        combo(Glyphs, "fontBpp", {{follow, ""}, {"8 位", "8"}, {"4 位", "4"}});
     };
     for (const auto item : doc.project()["targets"].toArray())
         append(item.toObject());
@@ -405,6 +468,10 @@ void Window::editTargets() {
                 target.remove("swap16");
             else
                 target["swap16"] = true;
+            if (chosen(Glyphs).isEmpty())
+                target.remove("fontBpp");
+            else
+                target["fontBpp"] = chosen(Glyphs).toInt();
             rows.append(target);
         }
         auto next = doc.project();

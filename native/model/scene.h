@@ -20,6 +20,7 @@ struct DataPoint {
     int length = 0;               // text: UTF-8 bytes it may hold
     QString chars;                // text: what it may contain besides ASCII
     bool builtin = false;
+    int code = 0; // 1 to 65535: what a link calls it, whatever its place in the list. 0: none
 };
 // The built-in points, then project["data"] in its order: the firmware IDs.
 QList<DataPoint> dataPoints(const QJsonObject &project);

@@ -371,6 +371,73 @@ int main(int argc, char **argv) {
         assert(deliver(reading, assets));
         assert(!QFile::exists(reading.filePath("firmware/assets/studio_assets.bin")));
     }
+    // The data dictionary is delivered beside firmware/: three names and no
+    // other. They are recorded, replaced and removed like the files of the
+    // firmware, and a file of that name which no delivery wrote stays.
+    {
+        const QDir named(tmp.filePath("字典"));
+        assert(named.mkpath("."));
+        const Files plain{{header, "API"},
+                          {"更新清单.md", "v1"},
+                          {"firmware/ui_sources.txt", "list"},
+                          {"firmware/ui_sources.cmake", "sources"},
+                          {"firmware/core/studio_runtime.c", "runtime"}};
+        auto with = plain;
+        with.insert("studio_dictionary.csv", "list");
+        with.insert("studio_dictionary.json", "{}");
+        with.insert("studio_dictionary.h", "codes");
+        with.insert("firmware/core/studio_dictionary.c", "tables");
+        with.insert("firmware/examples/bridge.h", "bridge");
+        const QStringList beside{"studio_dictionary.csv", "studio_dictionary.json", "studio_dictionary.h"};
+        assert(deliver(named, with));
+        assert(read(named.filePath("studio_dictionary.csv")) == "list" &&
+               read(named.filePath("studio_dictionary.json")) == "{}" &&
+               read(named.filePath("studio_dictionary.h")) == "codes");
+        for (const auto *name : {"studio_dictionary.txt", "studio_dictionary.H", "Studio_Dictionary.h",
+                                 "dictionary.csv", "studio_dictionary.h.bak", "studio_dictionary.csv/x",
+                                 "firmware/studio_dictionary.h", "notes.md", "studio_codes.h"}) {
+            auto wrong = with;
+            wrong.insert(name, "other");
+            assert(!deliver(named, wrong));
+        }
+        // Two of these names are the header's own where case does not count.
+        assert(named.entryList(QDir::Files | QDir::Hidden).size() == 5 &&
+               !QFile::exists(named.filePath("firmware/studio_dictionary.h")) &&
+               read(named.filePath("studio_dictionary.h")) == "codes");
+        with["studio_dictionary.h"] = "codes 2";
+        assert(deliver(named, with) && read(named.filePath("studio_dictionary.h")) == "codes 2");
+        // The project drops the dictionary.
+        assert(deliver(named, plain));
+        for (const auto &name : beside)
+            assert(!QFile::exists(named.filePath(name)));
+        assert(!QFile::exists(named.filePath("firmware/core/studio_dictionary.c")) &&
+               !QFile::exists(named.filePath("firmware/examples/bridge.h")));
+        // Somebody else's file: left alone while the project has no
+        // dictionary, and in the way of one.
+        for (const auto &name : beside) {
+            write(named.filePath(name), "mine");
+            assert(deliver(named, plain) && read(named.filePath(name)) == "mine");
+            assert(!deliver(named, with) && read(named.filePath(name)) == "mine");
+            assert(!QFile::exists(named.filePath("firmware/core/studio_dictionary.c")));
+            assert(QFile::remove(named.filePath(name)));
+        }
+        std::error_code failed;
+        const auto alias = named.filePath("studio_dictionary.h");
+        std::filesystem::create_symlink(std::filesystem::u8path(outside.toStdString()),
+                                        std::filesystem::u8path(alias.toStdString()), failed);
+        if (!failed) {
+            assert(!deliver(named, with) && read(outside) == "user");
+            assert(std::filesystem::remove(std::filesystem::u8path(alias.toStdString())));
+        }
+        assert(deliver(named, with));
+        // A file that a delivery wrote and somebody changed stops the next
+        // one, with or without the dictionary. A missing one is written again.
+        write(named.filePath("studio_dictionary.csv"), "edited");
+        assert(!deliver(named, with) && !deliver(named, plain));
+        assert(read(named.filePath("studio_dictionary.csv")) == "edited");
+        assert(QFile::remove(named.filePath("studio_dictionary.csv")));
+        assert(deliver(named, with) && read(named.filePath("studio_dictionary.csv")) == "list");
+    }
     std::error_code ec;
     const auto alias = out.filePath("firmware/assets/fonts");
     const auto unrelated = tmp.filePath("unrelated");

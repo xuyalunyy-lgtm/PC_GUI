@@ -68,5 +68,6 @@ private:
     qint64 position = 0;
     int page = -1, stack = 0;
     bool failed = false, paused = false, waiting = false, moving = false, animated = false;
+    bool inputAnimating = false;
 };
 } // namespace studio
