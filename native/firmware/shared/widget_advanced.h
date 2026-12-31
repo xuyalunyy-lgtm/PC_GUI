@@ -77,6 +77,16 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
     if (value < 0 || value >= rows)
         value = refill ? -1 : 0;
     (void)value;
+    /* Obtain the parser's scratch space before discarding anything on screen. */
+    const size_t size = strlen(text) + 1;
+#if LVGL_VERSION_MAJOR == 8
+    char *copy = (char *)lv_mem_alloc(size);
+#else
+    char *copy = (char *)lv_malloc(size);
+#endif
+    if (!copy)
+        return false;
+    memcpy(copy, text, size);
 #if STUDIO_USE_ALL || STUDIO_USE_LIST
     /* New rows replace the old ones. Nothing is changed before this point. */
     if (refill && kind == STUDIO_WIDGET_LIST)
@@ -85,6 +95,12 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
     (void)w;
     (void)ink;
 #if STUDIO_USE_ALL || STUDIO_USE_TABLE
+    bool fill_empty = refill;
+#if LVGL_VERSION_MAJOR == 8 && LV_USE_USER_DATA && (STUDIO_USE_ALL || defined(STUDIO_HAS_CONTENT_BINDING))
+    /* LVGL 8 reads user_data from every cell it removes, even an omitted
+     * trailing cell. Give short rows real empty cells from the first draw. */
+    fill_empty = true;
+#endif
     if (kind == STUDIO_WIDGET_TABLE) {
         lv_obj_set_style_pad_all(obj, 4, LV_PART_ITEMS);
         lv_obj_set_style_border_width(obj, 1, LV_PART_ITEMS);
@@ -94,6 +110,10 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
         lv_obj_set_style_bg_opa(obj, LV_OPA_TRANSP, LV_PART_ITEMS);
         lv_obj_set_style_bg_opa(obj, LV_OPA_30, LV_PART_ITEMS | LV_STATE_PRESSED);
 #if LVGL_VERSION_MAJOR == 8
+        /* Remove surplus rows before adding columns. Otherwise the new
+         * columns on those rows would still contain null cell pointers. */
+        if (rows < lv_table_get_row_cnt(obj))
+            lv_table_set_row_cnt(obj, (uint16_t)rows);
         lv_table_set_col_cnt(obj, (uint16_t)columns);
         lv_table_set_row_cnt(obj, (uint16_t)rows);
 #else
@@ -112,15 +132,6 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
         }
     }
 #endif
-    const size_t size = strlen(text) + 1;
-#if LVGL_VERSION_MAJOR == 8
-    char *copy = (char *)lv_mem_alloc(size);
-#else
-    char *copy = (char *)lv_malloc(size);
-#endif
-    if (!copy)
-        return false;
-    memcpy(copy, text, size);
     int row = 0, column = 0;
     (void)column; /* a list has rows only */
     bool ok = true;
@@ -220,7 +231,7 @@ static inline bool studio_fill_rows(lv_obj_t *obj, int kind, const char *text, i
         }
 #if STUDIO_USE_ALL || STUDIO_USE_TABLE
         /* A shorter row must not keep the cells of the text before. */
-        if (refill && kind == STUDIO_WIDGET_TABLE && delimiter != '\t')
+        if (fill_empty && kind == STUDIO_WIDGET_TABLE && delimiter != '\t')
             for (int rest = column + 1; rest < columns; rest++)
                 lv_table_set_cell_value(obj, (studio_index_t)row, (studio_index_t)rest, "");
 #endif

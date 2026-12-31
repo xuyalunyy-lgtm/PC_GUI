@@ -97,7 +97,7 @@ class Worker {
         std::vector<QByteArray> images;
         qint64 remainingImageBytes = 64 * 1024 * 1024;
         bool hasSequence = false;
-        texts.reserve(widgets.size());
+        texts.reserve(2 * widgets.size());
         std::vector<preview_widget> items;
         items.reserve(widgets.size());
         for (const auto &value : widgets) {
@@ -140,6 +140,13 @@ class Worker {
             item.radius = w["radius"].toInt();
             item.opacity = w["opacity"].toInt();
             item.text = texts.emplace_back(w["text"].toString().toUtf8()).constData();
+            if (w.contains("contentSample")) {
+                const auto sample = w["contentSample"];
+                if ((type != "list" && type != "table" && type != "chart") || !sample.isString() ||
+                    sample.toString().contains(QChar(0)))
+                    return "Invalid content sample: " + id;
+                item.content_sample = texts.emplace_back(sample.toString().toUtf8()).constData();
+            }
             item.font = currentFonts ? currentFonts->at(w["fontSize"].toInt()) : nullptr;
             if (type == "image") {
                 if (item.width > 2047 || item.height > 2047)

@@ -472,6 +472,15 @@ int main(void) {
     lv_obj_t *ring = lv_obj_get_child(live, 4);
     assert(studio_current_page() == STUDIO_PAGE_LIVE && child_count(feed) == 2);
     assert(lv_chart_get_point_count(trend) == 3 && about(gauge_value(needle), 40) && gauge_value(ring) == 40);
+    /* Removing a row while adding columns must not discard an uninitialized
+       cell in LVGL 8. A shorter row must also clear any old trailing text. */
+    assert(studio_data_set_text(STUDIO_DATA_CELLS, "one\ttwo\tthree") == STUDIO_OK);
+    process();
+    assert(table_rows(grid) == 1 && table_columns(grid) == 3);
+    assert(!strcmp(lv_table_get_cell_value(grid, 0, 2), "three"));
+    assert(studio_data_set_text(STUDIO_DATA_CELLS, "a\tb\tc\nd\te\tf") == STUDIO_OK);
+    process();
+    assert(!strcmp(lv_table_get_cell_value(grid, 1, 2), "f"));
     assert(studio_data_set(STUDIO_DATA_LEVEL, 80) == STUDIO_OK);
     assert(studio_data_set_text(STUDIO_DATA_ROWS, "A\nB\nC") == STUDIO_OK);
     assert(studio_data_set_text(STUDIO_DATA_CELLS, "x\ty\tz\nq") == STUDIO_OK);
@@ -480,7 +489,9 @@ int main(void) {
     assert(about(gauge_value(needle), 80) && gauge_value(ring) == 80);
     assert(child_count(feed) == 3 && !strcmp(row_text(feed, 2), "C"));
     assert(table_columns(grid) == 3 && table_rows(grid) == 2 && !strcmp(lv_table_get_cell_value(grid, 0, 2), "z"));
-    assert(!strcmp(lv_table_get_cell_value(grid, 1, 0), "q") && !strcmp(lv_table_get_cell_value(grid, 1, 2), ""));
+    assert(!strcmp(lv_table_get_cell_value(grid, 1, 0), "q") &&
+           !strcmp(lv_table_get_cell_value(grid, 1, 1), "") &&
+           !strcmp(lv_table_get_cell_value(grid, 1, 2), ""));
     assert(lv_chart_get_point_count(trend) == 4);
     /* The row the user chose stays chosen when the rows change. */
     events = 0;
@@ -500,6 +511,12 @@ int main(void) {
     assert(studio_data_set_text(STUDIO_DATA_ROWS, "") == STUDIO_OK);
     process();
     assert(lv_chart_get_point_count(trend) == 4 && child_count(feed) == 1);
+    assert(events == 2 && !lv_obj_has_state(lv_obj_get_child(feed, 0), LV_STATE_CHECKED));
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "A\nB\nC\nD") == STUDIO_OK);
+    process();
+    assert(events == 2 && !lv_obj_has_state(lv_obj_get_child(feed, 3), LV_STATE_CHECKED));
+    send(lv_obj_get_child(feed, 3), LV_EVENT_CLICKED);
+    assert(events == 3 && last.id == STUDIO_EVENT_PICKED && last.value == 3);
     assert(studio_post(STUDIO_BACK, 0) == STUDIO_OK);
     process();
     assert(studio_stack_size() == 1 && page == lv_obj_get_child(host, 0));

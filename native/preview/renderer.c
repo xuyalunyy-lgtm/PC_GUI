@@ -40,6 +40,8 @@ bool preview_can_set_value(int kind) {
     case STUDIO_WIDGET_SPINBOX:
     case STUDIO_WIDGET_DROPDOWN:
     case STUDIO_WIDGET_ROLLER:
+    case STUDIO_WIDGET_METER:
+    case STUDIO_WIDGET_SCALE:
         return true;
     default:
         return false;
@@ -257,6 +259,8 @@ static bool add_widget(preview_display *view, const preview_widget *item) {
         }
         if (!control)
             return false;
+        if (item->content_sample)
+            studio_advanced_content(control, item->kind, item->content_sample, item->width, item->foreground);
         if (!item->visible)
             lv_obj_add_flag(control, LV_OBJ_FLAG_HIDDEN);
         lv_obj_add_event_cb(control, button_event, LV_EVENT_PRESSED, view);
@@ -336,9 +340,15 @@ void preview_update(preview_display *view, const preview_widget *before, const p
     for (int i = 0; i < count; ++i) {
         bool new_text = strcmp(before[i].text, after[i].text) != 0;
         bool new_value = after[i].value != before[i].value;
-        if (!new_text && !new_value && after[i].visible == before[i].visible)
+        const char *old_sample = before[i].content_sample;
+        const char *sample = after[i].content_sample;
+        bool new_content = old_sample && sample ? strcmp(old_sample, sample) != 0 : old_sample != sample;
+        if (!new_text && !new_value && !new_content && after[i].visible == before[i].visible)
             continue;
         lv_obj_t *obj = lv_obj_get_child(view->screen, i);
+        if (new_content)
+            studio_advanced_content(obj, after[i].kind, sample ? sample : after[i].text, after[i].width,
+                                    after[i].foreground);
         if (new_value) {
             const preview_widget *item = &after[i];
             if (view->held == obj && view->down) {

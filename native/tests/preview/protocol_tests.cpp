@@ -385,6 +385,38 @@ void exercise(QProcess &worker, const QString &version, const QString &fontPath)
     CHECK(inputPixels(keyboardScene({keyboard, input, level})) == dragging);
     CHECK(inputPixels(request("pointer", {{"pressed", false}, {"x", 192}, {"y", 22}})) == changed);
 
+    // Live tables, rows, charts and gauges share the page with an editor.
+    // A bad first sample must leave the design intact, as on the device.
+    for (const QString kind : {"list", "table", "chart", "meter", "scale"}) {
+        auto live = level;
+        live["type"] = kind;
+        live["y"] = 2;
+        live["w"] = 52;
+        live["h"] = 52;
+        live["value"] = 0;
+        live["text"] = kind == "chart" ? "10,90" : "A";
+        auto picture = [&] { return inputPixels(keyboardScene({keyboard, input, live})); };
+        const auto initial = picture();
+        if (kind == "chart") {
+            live["contentSample"] = "not a series";
+            CHECK(picture() == initial);
+        }
+        const auto edited = pressOne();
+        CHECK(edited != initial);
+        if (kind == "meter" || kind == "scale")
+            live["value"] = 80;
+        else
+            live["contentSample"] = kind == "chart" ? "90,20,50" : "B\nC";
+        const auto updated = picture();
+        CHECK(updated != edited);
+        for (int y = 0; y < 55; ++y)
+            CHECK(updated.mid(y * 320 * 4, 160 * 4) == edited.mid(y * 320 * 4, 160 * 4));
+        if (kind == "chart") {
+            live["contentSample"] = "120,130";
+            CHECK(picture() == updated);
+        }
+    }
+
     keyboard["inputIndex"] = 0; // Same binding in reversed layer order.
     keyboardScene({input, keyboard});
     CHECK(pressOne() == typed);

@@ -557,11 +557,21 @@ QJsonArray Document::renderList() const {
     for (const auto &obj : widgets()) {
         auto w = obj.toObject();
         w["visible"] = isVisible(w);
+        w.remove("contentSample");
         if (state != Design) {
             // The same result as the bindings of the firmware.
             const auto *text = findData(points, w["textSignal"].toString());
-            if (text && !dataValue(*text).isUndefined())
-                w["text"] = boundText(w, *text, dataValue(*text));
+            if (text) {
+                const auto value = dataValue(*text);
+                // A structured sample is applied after creation, as on the board.
+                // Invalid rows or chart points must not replace the design.
+                if (!value.isUndefined()) {
+                    if (acceptsContent(w["type"].toString()))
+                        w["contentSample"] = value;
+                    else
+                        w["text"] = boundText(w, *text, value);
+                }
+            }
             const auto *source = findData(points, w["valueSignal"].toString());
             if (source && !dataValue(*source).isUndefined()) {
                 const auto type = w["type"].toString();

@@ -67,7 +67,7 @@ static QJsonObject project(const QString &version) {
       ]},
       {"id":"live","widgets":[
        {"id":"feed","type":"list","w":100,"h":100,"text":"One\nTwo","textSignal":"rows","event":"picked"},
-       {"id":"grid","type":"table","w":120,"h":100,"x":100,"text":"a\tb\nc\td","textSignal":"cells"},
+       {"id":"grid","type":"table","w":120,"h":100,"x":100,"text":"a\tb\nc","textSignal":"cells"},
        {"id":"trend","type":"chart","w":100,"h":60,"x":220,"text":"10,20,30","textSignal":"series"},
        {"id":"needle","type":"meter","w":100,"h":100,"y":120,"value":5,"valueSignal":"level"},
        {"id":"ring","type":"scale","w":100,"h":100,"x":110,"y":120,"value":5,"valueSignal":"level"}

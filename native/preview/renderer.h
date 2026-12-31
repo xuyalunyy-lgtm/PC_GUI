@@ -23,6 +23,7 @@ typedef struct {
     /* Images: draw from RGB565 + A8, as a project that stores them so does,
        instead of ARGB8888. LVGL 8 has no other layout and ignores it. */
     bool alpha565;
+    const char *content_sample; /* List, table or chart. NULL until the first sample. */
 } preview_widget;
 
 /* 0 for the basic label/button/box path, -1 for an unknown type. */
