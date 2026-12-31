@@ -464,7 +464,10 @@ void Window::updateStructureTools() {
     if (propertyType != category) {
         propertyType = category;
         inputs["text"]->setProperty("irrelevant", !(simple || type == "checkbox"));
-        for (auto key : {"textSignal", "textFormat", "textDecimals"})
+        // A list, a table and a chart take their content from a text data
+        // point as it is, without a format.
+        inputs["textSignal"]->setProperty("irrelevant", !simple && !acceptsContent(type));
+        for (auto key : {"textFormat", "textDecimals"})
             inputs.value(key)->setProperty("irrelevant", !simple);
         inputs["valueSignal"]->setProperty("irrelevant", !acceptsValue(type));
         inputs["event"]->setProperty("irrelevant", !reportsEvent(type));

@@ -1,16 +1,78 @@
 #include "core/studio_internal.h"
-#ifdef STUDIO_IMAGE_READ
 #include <string.h>
+#ifdef STUDIO_IMAGE_READ
 #include "assets/studio_assets.h"
 #endif
 
 studio_context_t studio_ctx;
 
 #ifdef STUDIO_IMAGE_READ
+/* Storage. With asset_open the file is opened at the first read and stays
+   open. After a failed read it is closed and opened once more, which covers
+   a card that was taken out and put back. */
+static bool asset_ready; /* inside asset_lock when a second task reads */
+
+static void asset_release(const studio_port_t *port)
+{
+    if (asset_ready && port->asset_close) port->asset_close(port->context);
+    asset_ready = false;
+}
+
+static bool asset_parts(const studio_port_t *port, uint32_t offset, void *buffer, uint32_t size)
+{
+    uint32_t done = 0;
+    while (done < size) {
+        uint32_t part = size - done;
+        if (port->asset_chunk && part > port->asset_chunk) part = port->asset_chunk;
+        if (!port->read_asset(port->context, offset + done, (uint8_t *)buffer + done, part)) return false;
+        done += part;
+    }
+    return true;
+}
+
+static bool asset_read(const studio_port_t *port, uint32_t offset, void *buffer, uint32_t size)
+{
+    static const uint8_t expected[] = STUDIO_ASSET_HEADER;
+    if (!port->asset_open) return asset_parts(port, offset, buffer, size);
+    bool complete = false;
+    if (port->asset_lock) port->asset_lock(port->context);
+    for (int attempt = 0; attempt < 2 && !complete; ++attempt) {
+        if (!asset_ready) {
+            if (!port->asset_open(port->context)) continue;
+            asset_ready = true;
+            /* A replacement card may contain a different export. Validate
+               this handle before using any offsets, even after a retry. */
+            uint8_t header[sizeof expected];
+            if (!asset_parts(port, 0, header, sizeof header) || memcmp(header, expected, sizeof header)) {
+                asset_release(port);
+                continue;
+            }
+            if (offset == 0 && size == sizeof header) {
+                memcpy(buffer, header, sizeof header); /* studio_start */
+                complete = true;
+                break;
+            }
+        }
+        complete = asset_parts(port, offset, buffer, size);
+        if (!complete) asset_release(port);
+    }
+    if (port->asset_unlock) port->asset_unlock(port->context);
+    return complete;
+}
+
+/* UI thread, while no other task reads. */
+static void asset_shutdown(const studio_port_t *port)
+{
+    if (!port->asset_open) return;
+    if (port->asset_lock) port->asset_lock(port->context);
+    asset_release(port);
+    if (port->asset_unlock) port->asset_unlock(port->context);
+}
+
 bool studio_read_asset(uint32_t offset, void *buffer, uint32_t size)
 {
     if (offset > STUDIO_ASSET_BYTES || size > STUDIO_ASSET_BYTES - offset) return false;
-    return studio_ctx.port.read_asset(studio_ctx.port.context, offset, buffer, size);
+    return asset_read(&studio_ctx.port, offset, buffer, size);
 }
 
 /* Pixels of another export would be drawn without any error. */
@@ -119,7 +181,7 @@ bool studio_asset_service(void)
     if (waiting) ahead.state = AHEAD_READING;
     port.unlock(port.context);
     if (!waiting) return false;
-    const bool ok = port.read_asset(port.context, offset, buffer, size);
+    const bool ok = asset_read(&port, offset, buffer, size);
     port.lock(port.context);
     if (ahead.state == AHEAD_READING) {
         *ahead.result = ok ? STUDIO_AHEAD_READY : STUDIO_AHEAD_FAILED;
@@ -158,23 +220,36 @@ static bool ahead_close(void)
 }
 #endif
 
+static void clear_context(void)
+{
+    memset(&studio_ctx, 0, sizeof studio_ctx);
+}
+
 studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
 {
     if (studio_ctx.host) return STUDIO_BUSY;
-    if (!host || (port && ((!!port->lock != !!port->unlock) ||
-        (!!port->lock != !!port->is_ui_thread)))) return STUDIO_INVALID;
+    if (!host || (port && (!port->lock != !port->unlock))) return STUDIO_INVALID;
     if (port && port->is_ui_thread && !port->is_ui_thread(port->context)) return STUDIO_WRONG_THREAD;
+#ifdef STUDIO_IMAGE_NATIVE
+    {
+        /* Pixels are stored as little-endian words. */
+        const uint16_t order = 1;
+        if (!*(const uint8_t *)&order) return STUDIO_INVALID;
+    }
+#endif
 #ifdef STUDIO_IMAGE_READ
-    if (!port || !port->read_asset) return STUDIO_INVALID;
+    if (!port || !port->read_asset || (!port->asset_lock != !port->asset_unlock)) return STUDIO_INVALID;
 #endif
 #ifdef STUDIO_FRAME_READAHEAD
-    /* The reader task and the UI thread share the request through the lock. */
-    if (port->asset_pending && !port->lock) return STUDIO_INVALID;
+    /* The reader task and the UI thread share the request through the lock,
+       and an open file through a lock of its own. */
+    if (port->asset_pending && (!port->lock || (port->asset_open && !port->asset_lock))) return STUDIO_INVALID;
 #endif
     if (port) studio_ctx.port = *port;
 #ifdef STUDIO_IMAGE_READ
     if (!asset_file_matches()) {
-        studio_ctx = (studio_context_t){0};
+        asset_shutdown(port);
+        clear_context();
         return STUDIO_INVALID;
     }
 #endif
@@ -186,17 +261,31 @@ studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port)
         /* The reader is still closed, so there is no outstanding I/O. */
         ahead_close();
 #endif
-        studio_ctx = (studio_context_t){0};
+#ifdef STUDIO_IMAGE_READ
+        asset_shutdown(port);
+#endif
+        clear_context();
         return STUDIO_BUILD_FAILED;
     }
-    studio_ctx.stack[0] = (frame_t){root, INITIAL_PAGE};
+    studio_ctx.stack[0].root = root;
+    studio_ctx.stack[0].page = INITIAL_PAGE;
     studio_ctx.depth = 1;
     studio_ctx.presentation = 1;
 #ifdef STUDIO_FRAME_READAHEAD
     ahead_open();
 #endif
+    studio_emit(STUDIO_EVENT_PAGE_ENTER, INITIAL_PAGE, NULL, false);
     studio_ctx.busy = false;
     return STUDIO_OK;
+}
+
+/* Only on the page that is shown. A page that a request builds or returns
+   to takes its values from the data center. */
+static void show_data(void)
+{
+    uint8_t changed[STUDIO_DATA_MASK_BYTES];
+    if (studio_data_take(changed))
+        studio_bind_page(studio_top()->root, studio_pages[studio_top()->page], changed);
 }
 
 studio_status_t studio_process(void)
@@ -208,16 +297,13 @@ studio_status_t studio_process(void)
 #ifdef STUDIO_FRAME_READAHEAD
     ahead_collect();
 #endif
-    /* Data first, and only on the page that is shown. A page that a request
-       below builds or returns to takes its values from the data center. */
 #if defined(STUDIO_CONTROL_EVENTS) && defined(STUDIO_USE_SPINBOX) && STUDIO_USE_SPINBOX
     studio_ctx.stepped = NULL;
 #endif
-    uint8_t changed[STUDIO_DATA_MASK_BYTES];
-    if (studio_data_take(changed))
-        studio_bind_page(studio_top()->root, studio_pages[studio_top()->page], changed);
+    show_data();
     studio_status_t result = studio_ctx.input_error;
     studio_ctx.input_error = STUDIO_OK;
+    bool moved = false;
     /* Bound each UI iteration even when producers run continuously. */
     for (uint16_t budget = STUDIO_QUEUE_CAPACITY; budget && result == STUDIO_OK; --budget) {
         if (studio_ctx.port.lock) studio_ctx.port.lock(studio_ctx.port.context);
@@ -225,13 +311,16 @@ studio_status_t studio_process(void)
         message_t message;
         if (!empty) {
             message = studio_ctx.fifo[studio_ctx.head];
-            studio_ctx.head = (studio_ctx.head + 1u) % STUDIO_QUEUE_CAPACITY;
+            studio_ctx.head = (uint16_t)((studio_ctx.head + 1u) % STUDIO_QUEUE_CAPACITY);
             --studio_ctx.count;
         }
         if (studio_ctx.port.unlock) studio_ctx.port.unlock(studio_ctx.port.context);
         if (empty) break;
         result = studio_dispatch(message);
+        moved = true;
     }
+    /* What the page handlers wrote is shown with the page, not a frame later. */
+    if (moved) show_data();
     studio_ctx.busy = false;
     return result;
 }
@@ -245,7 +334,11 @@ studio_status_t studio_stop(void)
     if (!ahead_close()) return STUDIO_BUSY;
 #endif
     studio_ctx.busy = true;
+    studio_emit(STUDIO_EVENT_PAGE_LEAVE, studio_top()->page, NULL, false);
     while (studio_ctx.depth) studio_release_page(&studio_ctx.stack[--studio_ctx.depth]);
-    studio_ctx = (studio_context_t){0};
+#ifdef STUDIO_IMAGE_READ
+    asset_shutdown(&studio_ctx.port);
+#endif
+    clear_context();
     return STUDIO_OK;
 }

@@ -1,6 +1,6 @@
 #include "studio_ui.h"
 #include "assets/studio_assets.h"
-#include "port/studio_app_template.h"
+#include "examples/app_example.h"
 #include "stubs/ff.h"
 
 #undef NDEBUG
@@ -32,8 +32,8 @@ static void flush(lv_display_t *display, const lv_area_t *area, uint8_t *data) {
 #endif
 
 static FILE *file;
-/* The enabled integration starter is linked against this in-memory card
-   state and the fixture's real asset bytes. No FatFs installation is needed. */
+/* examples/storage_fatfs.c is linked against this in-memory card state and
+   the fixture's real asset bytes. No FatFs installation is needed. */
 static enum { CARD_OK, CARD_WRONG_FILE, CARD_REMOVED } card;
 static bool file_open;
 FRESULT f_open(FIL *fp, const TCHAR *path, BYTE mode) {
@@ -358,11 +358,14 @@ int main(void) {
 
     /* Wrong file at startup: the card must be released even though the UI
        never started. Retrying in the same process can then open a good file. */
+    /* A chunk shorter than the file header: reopening obeys the driver limit. */
+    const studio_port_t sd = {
+        .read_asset = storage_read, .asset_open = storage_open, .asset_close = storage_close, .asset_chunk = 7};
     card = CARD_WRONG_FILE;
-    assert(studio_app_start(host) == STUDIO_INVALID && !file_open);
+    assert(studio_start(host, &sd) == STUDIO_INVALID && !file_open);
     card = CARD_OK;
-    assert(studio_app_start(host) == STUDIO_OK && file_open);
-    assert(studio_app_start(host) == STUDIO_BUSY && file_open);
+    assert(studio_start(host, &sd) == STUDIO_OK && file_open);
+    assert(studio_start(host, &sd) == STUDIO_BUSY && file_open);
     /* The next animation read fails. Reopening with another export must
        reject its header before consuming any of its image data. */
     card = CARD_REMOVED;
@@ -373,7 +376,11 @@ int main(void) {
     lv_tick_inc(FAST);
     lv_timer_handler();
     assert(file_open && shown(image(0)) == 2);
-    assert(studio_app_stop() == STUDIO_OK && !file_open);
+    assert(studio_stop() == STUDIO_OK && !file_open);
+    /* A reader task shares the open file through a lock of its own. */
+    const studio_port_t unguarded = {.context = &context, .lock = lock, .unlock = unlock, .read_asset = storage_read,
+                                     .asset_open = storage_open, .asset_pending = asset_pending};
+    assert(studio_start(host, &unguarded) == STUDIO_INVALID && !file_open);
 #if LVGL_VERSION_MAJOR == 8
     lv_disp_remove(display);
     if (driver.draw_ctx)

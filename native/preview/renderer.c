@@ -238,12 +238,17 @@ static bool add_widget(preview_display *view, const preview_widget *item) {
     if (item->kind != STUDIO_WIDGET_BASIC) {
         lv_obj_t *control;
         if (item->kind == STUDIO_WIDGET_IMAGE) {
-            control =
-                item->frame_count > 1
-                    ? studio_create_sequence(view->screen, item->x, item->y, item->width, item->height,
-                                             item->opacity, item->pixels, item->frame_count, item->frame_ms)
-                    : studio_create_image(view->screen, item->x, item->y, item->width, item->height,
-                                          item->opacity, item->pixels);
+#ifdef PREVIEW_LVGL8
+            const studio_pixels_t format = STUDIO_PIXELS_RGB565A8;
+#else
+            const studio_pixels_t format = item->alpha565 ? STUDIO_PIXELS_RGB565A8 : STUDIO_PIXELS_ARGB8888;
+#endif
+            control = item->frame_count > 1
+                          ? studio_create_sequence(view->screen, item->x, item->y, item->width, item->height,
+                                                   item->opacity, item->pixels, item->frame_count,
+                                                   item->frame_ms, format)
+                          : studio_create_image(view->screen, item->x, item->y, item->width, item->height,
+                                                item->opacity, item->pixels, format);
         } else {
             control = studio_create_control(view->screen, item->kind, item->x, item->y, item->width,
                                             item->height, item->background, item->foreground, item->radius,
@@ -390,10 +395,11 @@ bool preview_video(preview_display *view, int index, const uint8_t *rgba, size_t
     if (!img || img->data != (const uint8_t *)(img + 1))
         return false;
     const uint32_t count = (uint32_t)img->header.w * img->header.h;
-    if (bytes != (size_t)count * 4 || img->data_size != count * STUDIO_IMAGE_BYTES)
+    const studio_pixels_t format = studio_image_pixels(img);
+    if (bytes != (size_t)count * 4 || img->data_size != count * studio_pixel_bytes(format))
         return false;
     studio_uncache_image(img);
-    studio_copy_rgba((uint8_t *)(img + 1), rgba, count);
+    studio_copy_rgba((uint8_t *)(img + 1), rgba, count, format);
     lv_obj_invalidate(obj);
     if (refresh)
         lv_refr_now(view->display);

@@ -3,11 +3,9 @@
 
 #include <stdint.h>
 #include <stdbool.h>
-#include "lvgl.h"
-
-#if LVGL_VERSION_MAJOR != @MAJOR@ || LVGL_VERSION_MINOR != @MINOR@
-#error "This layout targets LVGL @MAJOR@.@MINOR@"
-#endif
+/* lvgl.h, the check of its version and the differences between releases. */
+#include "core/studio_lvgl.h"
+#include "studio_page_ids.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,7 +13,6 @@ extern "C" {
 
 #define STUDIO_WIDTH @WIDTH@
 #define STUDIO_HEIGHT @HEIGHT@
-#define STUDIO_PAGE_COUNT @PAGE_COUNT@
 #define STUDIO_KEEP_PARENTS @KEEP@
 #define STUDIO_PAGE_INVALID UINT16_MAX
 #ifndef STUDIO_STACK_CAPACITY
@@ -41,13 +38,10 @@ typedef enum {
 @DATA_TYPES@
 #include "port/studio_port.h"
 
-/* ---- Any task. Not from interrupt context. ----
-   These are the only functions another task may call. */
-
-/* Stable for this build. Never pass page/widget pointers across tasks. */
-uint16_t studio_page_index(const char *id);
-
-/* The three below work after start and before stop. */
+/* ---- Data in and page requests -------------------------------------------
+   The three below work after start and before stop. Who may call them is
+   decided by studio_port_t.lock: the UI loop only, any task, or any task
+   and any interrupt handler. */
 
 /* Data in: the UI keeps the latest value of each data point and shows it on
    the next studio_process. A value of the wrong type or outside the range of
@@ -57,9 +51,24 @@ uint16_t studio_page_index(const char *id);
    STUDIO_QUEUE_FULL. */
 studio_status_t studio_data_set(studio_data_t id, int32_t value);
 @DATA_API@/* Page requests keep their order in a queue of STUDIO_QUEUE_CAPACITY. A full
-   queue is reported to the caller. The data operations are passed on to
-   studio_data_set. */
+   queue is reported to the caller. value is a studio_page_t for STUDIO_PUSH
+   and STUDIO_REPLACE. The data operations are passed on to studio_data_set. */
 studio_status_t studio_post(studio_operation_t operation, int32_t value);
+
+/* ---- Events out ----------------------------------------------------------
+   What the user did, and which page is shown. Register a function for an
+   event, or one for all of them, at any time in the UI thread: before
+   studio_start as well, and registrations survive studio_stop. Each event
+   has one handler: registering again replaces it, NULL removes it. An event
+   goes to its own handler first and then to the one for all events.
+
+   Handlers run in the UI thread. They may call studio_data_set,
+   studio_data_set_text and studio_post. studio_process and studio_stop
+   return STUDIO_BUSY there. A value that a data point writes into a control
+   is never reported. */
+typedef void (*studio_handler_t)(void *context, const studio_event_t *event);
+studio_status_t studio_on(studio_event_id_t id, studio_handler_t handler, void *context);
+studio_status_t studio_on_any(studio_handler_t handler, void *context);
 
 /* ---- UI thread only. ----
    The host must outlive the UI. Stop producers before stop.
@@ -67,8 +76,11 @@ studio_status_t studio_post(studio_operation_t operation, int32_t value);
 studio_status_t studio_start(lv_obj_t *host, const studio_port_t *port);
 studio_status_t studio_process(void);
 studio_status_t studio_stop(void);
+/* A studio_page_t, or STUDIO_PAGE_INVALID while stopped. */
 uint16_t studio_current_page(void);
 uint16_t studio_stack_size(void);
+/* The studio_page_t of a page ID of the design, or STUDIO_PAGE_INVALID. */
+uint16_t studio_page_index(const char *id);
 @VIDEO_API@
 
 #ifdef __cplusplus

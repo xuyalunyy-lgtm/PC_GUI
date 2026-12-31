@@ -835,7 +835,7 @@ void Window::startExport(const QString &out) {
     // must not change the files being built or make this result look current.
     exportPool.start([this, out, project = doc.project(), revision = doc.revision()] {
         QString error;
-        const bool ok = exportFirmware(project, out, &error);
+        const bool ok = exportTargets(project, out, &error);
         QMetaObject::invokeMethod(
             this,
             [this, out, revision, ok, error] {

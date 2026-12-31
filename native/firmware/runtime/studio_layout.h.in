@@ -12,18 +12,20 @@
 enum { NO_ACTION, PUSH_PAGE, GO_BACK, CONFIRM };
 /* BOUND_TEXT: the label exists even when the designed text is empty.
    BOUND_VALUE: a data point writes the value of this control. */
-enum { BUTTON = 1, INITIAL_HIDDEN = 2, BOUND_TEXT = 4, IMAGE_ASSET = 8, IMAGE_RGB565 = 16, BOUND_VALUE = 32 };
+enum { BUTTON = 1, INITIAL_HIDDEN = 2, BOUND_TEXT = 4, IMAGE_ASSET = 8, IMAGE_OPAQUE = 16, BOUND_VALUE = 32 };
 /* What a data point drives on a widget. */
-enum { BIND_VISIBLE, BIND_TEXT, BIND_VALUE };
+/* BIND_CONTENT: the rows of a list or a table, or the values of a chart. */
+enum { BIND_VISIBLE, BIND_TEXT, BIND_VALUE, BIND_CONTENT };
 
 typedef struct {
     const void *data; /* UTF-8 text or immutable native image pixels */
     const char *intent_id; /* confirmation target or video ID */
     uint32_t bg, fg;
     int16_t x, y, width, height;
-    /* A sequence has neither a navigation target nor a font. */
-    union { uint16_t target; uint16_t frame_count; };
-    union { uint16_t pixels; uint16_t frame_ms; };
+    /* A sequence has neither a navigation target nor a font: it keeps its
+       frame count in target and the milliseconds per frame in pixels. */
+    uint16_t target;
+    uint16_t pixels;
     uint16_t radius;
     uint8_t opacity;
 #ifdef STUDIO_USE_CONTROLS

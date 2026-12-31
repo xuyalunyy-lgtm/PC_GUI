@@ -1,5 +1,6 @@
 #include "window.h"
 #include "draft_store.h"
+#include "resource_estimate.h"
 #include <QMenu>
 #include "catalog.h"
 #include "appearance.h"
@@ -386,6 +387,95 @@ private slots:
         QVERIFY(system->isChecked());
         QCOMPARE(doc.project(), original);
         QVERIFY(!doc.dirty());
+    }
+    void exportTargetsDialog() {
+        Window window;
+        window.show();
+        auto &doc = window.doc;
+        auto manage = window.findChild<QPushButton *>("manageTargets");
+        QVERIFY(manage);
+        QString problem;
+        bool accepted = false;
+        // The dialog is modal: drive it from its own event loop.
+        auto dialogDo = [&](std::function<void(QTableWidget *, QPushButton *, QPushButton *)> act) {
+            bool reached = false;
+            QTimer::singleShot(0, &window, [&] {
+                auto dialog = window.findChild<QDialog *>("targets");
+                QVERIFY(dialog);
+                auto table = dialog->findChild<QTableWidget *>("targetTable");
+                auto add = dialog->findChild<QPushButton *>("addTarget");
+                auto remove = dialog->findChild<QPushButton *>("removeTarget");
+                auto buttons = dialog->findChild<QDialogButtonBox *>();
+                auto label = dialog->findChild<QLabel *>("targetProblem");
+                if (table && add && remove && buttons && label) {
+                    act(table, add, remove);
+                    table->setCurrentCell(-1, -1); // commits an open editor
+                    buttons->button(QDialogButtonBox::Ok)->click();
+                    accepted = dialog->result() == QDialog::Accepted;
+                    problem = label->isHidden() ? QString() : label->text();
+                    reached = true;
+                }
+                if (dialog->isVisible())
+                    dialog->reject();
+            });
+            manage->click();
+            return reached;
+        };
+        auto pick = [](QTableWidget *table, int row, int column, const QString &value) {
+            auto combo = qobject_cast<QComboBox *>(table->cellWidget(row, column));
+            combo->setCurrentIndex(combo->findData(value));
+        };
+        const bool v8 = doc.version() == "8.4.0";
+        QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *add, QPushButton *) {
+            QCOMPARE(table->rowCount(), 0);
+            add->click();
+            add->click();
+            QCOMPARE(table->item(1, 0)->text(), QString("board2"));
+            table->item(0, 0)->setText("small");
+            table->item(0, 1)->setText("240");
+            table->item(0, 2)->setText("160");
+            table->item(1, 0)->setText("panel");
+            pick(table, 1, 3, "keep");
+            pick(table, 1, 6, "read");
+            pick(table, 1, 7, v8 ? "16" : "32");
+            if (v8)
+                pick(table, 1, 8, "true");
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QJsonObject panel{{"name", "panel"}, {"layout", "keep"}, {"imageAccess", "read"}, {"colorDepth", v8 ? 16 : 32}};
+        if (v8)
+            panel["swap16"] = true;
+        const QJsonArray expected{QJsonObject{{"name", "small"}, {"width", 240}, {"height", 160}}, panel};
+        QCOMPARE(doc.project()["targets"].toArray(), expected);
+        QVERIFY(doc.dirty());
+        // Each target becomes a project of its own, at its own size.
+        const auto small = targetProject(doc.project(), "small");
+        QCOMPARE(small["width"].toInt(), 240);
+        QVERIFY(!small.contains("targets") && small["target"].toObject()["name"] == "small");
+        QString reason;
+        QVERIFY2(!resolveProject(small, &reason).isEmpty(), qPrintable(reason));
+        // What cannot be exported is refused in the dialog, and nothing changes.
+        const auto before = doc.project();
+        QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *, QPushButton *) {
+            QCOMPARE(table->rowCount(), 2);
+            table->item(1, 0)->setText("small");
+        }));
+        QVERIFY(!accepted && problem.contains("small"));
+        QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *, QPushButton *) {
+            table->item(0, 1)->setText("wide");
+        }));
+        QVERIFY(!accepted && !problem.isEmpty());
+        QCOMPARE(doc.project(), before);
+        // Without rows the key goes.
+        QVERIFY(dialogDo([&](QTableWidget *table, QPushButton *, QPushButton *remove) {
+            table->setCurrentCell(0, 0);
+            remove->click();
+            table->setCurrentCell(0, 0);
+            remove->click();
+            QCOMPARE(table->rowCount(), 0);
+        }));
+        QVERIFY2(accepted, qPrintable(problem));
+        QVERIFY(!doc.project().contains("targets"));
     }
     void dataPointsAndBindings() {
         Window window;
@@ -886,6 +976,72 @@ private slots:
         const auto result = results.takeFirst();
         QVERIFY2(result.at(0).toBool(), qPrintable(result.at(1).toString()));
         QVERIFY(result.at(1).toString().contains("全部 2 页"));
+    }
+    // Every image layout a project can choose: the firmware draws from the
+    // packed pixels, the preview from RGBA, and both must give the same frame.
+    void imageFormats() {
+        const auto picture = [](int w, int h, int phase, bool alpha) {
+            QByteArray rgba;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    rgba.append(char(x * 255 / (w - 1)));
+                    rgba.append(char((y * 255 / (h - 1) + phase) & 255));
+                    rgba.append(char((x * 37 + y * 91 + phase) & 255));
+                    rgba.append(alpha ? char((x * 255 / (w - 1) + y * 13) & 255) : char(255));
+                }
+            return QString::fromLatin1(rgba.toBase64());
+        };
+        const auto image = [&](const QString &id, QRect rect, bool alpha) {
+            auto w = makeWidget(id, "image", rect);
+            w["pixels"] = picture(rect.width(), rect.height(), 0, alpha);
+            return w;
+        };
+        auto faded = image("faded", {70, 40, 48, 32}, false);
+        faded["opacity"] = 120;
+        auto frames = image("frames", {190, 40, 48, 32}, true);
+        frames["frames"] = QJsonArray{picture(48, 32, 90, true)};
+        frames["frameMs"] = 500;
+        const QJsonArray widgets{image("plain", {10, 40, 48, 32}, false), faded,
+                                 image("soft", {130, 40, 48, 32}, true), frames,
+                                 makeWidget("under", "label", {10, 90, 300, 30}, "RGB565 888 A8")};
+        struct Case {
+            const char *lvgl, *format, *opaque, *alpha;
+            int bytes; // pixels of all four images
+        };
+        const int count = 48 * 32;
+        for (const auto &c : {Case{"8.4.0", "rgb565", "RGB565", "RGB565A8", count * (2 + 3 + 3 + 6)},
+                              Case{"9.5.0", "rgb565", "RGB565", "RGB565A8", count * (2 + 3 + 3 + 6)},
+                              Case{"9.5.0", "rgb565-argb8888", "RGB565", "ARGB8888", count * (2 + 4 + 4 + 8)},
+                              Case{"9.5.0", "rgb888", "RGB888", "ARGB8888", count * (3 + 4 + 4 + 8)},
+                              // One layout for all: the faded image shares the pixels of the plain one.
+                              Case{"9.5.0", "argb8888", "ARGB8888", "ARGB8888", count * 4 * 4}}) {
+            auto project = exampleProject();
+            project["lvgl"] = c.lvgl;
+            project["imageFormat"] = c.format;
+            project["pages"] = QJsonArray{
+                QJsonObject{{"id", "home"}, {"name", "首页"}, {"bg", "#3fa9d8"}, {"widgets", widgets}}};
+            Document doc;
+            QString error;
+            QVERIFY2(doc.load(project, &error), qPrintable(error));
+            QTemporaryDir out;
+            QVERIFY2(exportFirmware(doc.project(), out.path(), &error), qPrintable(error));
+            QFile features(out.filePath("firmware/core/studio_features.h"));
+            QVERIFY(features.open(QIODevice::ReadOnly));
+            const auto flags = features.readAll();
+            QVERIFY2(flags.contains(QByteArray("#define STUDIO_IMAGE_OPAQUE STUDIO_PIXELS_") + c.opaque + "\n") &&
+                         flags.contains(QByteArray("#define STUDIO_IMAGE_ALPHA STUDIO_PIXELS_") + c.alpha + "\n"),
+                     c.format);
+            FlashEstimator estimator;
+            const auto flash = estimator.estimate(resolveProject(doc.project(), &error));
+            QCOMPARE(flash.images + flash.animations, qint64(c.bytes));
+            Verifier verifier;
+            QSignalSpy results(&verifier, &Verifier::completed);
+            verifier.start(doc);
+            QTRY_COMPARE_WITH_TIMEOUT(results.size(), 1, 60000);
+            const auto result = results.takeFirst();
+            QVERIFY2(result.at(0).toBool(),
+                     qPrintable(QString("%1 %2: %3").arg(c.lvgl, c.format, result.at(1).toString())));
+        }
     }
     void realWorkers() {
         Window window;

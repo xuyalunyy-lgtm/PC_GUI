@@ -64,17 +64,15 @@ struct Features {
 struct Picture {
     QByteArray digest, stillDigest;
     qint64 bytes = 0, stillBytes = 0;
-    bool rgb565 = false;
+    bool opaque = false;
 };
 
 struct CachedPicture {
     QJsonObject widget;
     Picture picture;
-    bool v8, compact;
-    bool matches(const QJsonObject &w, bool isV8, bool enabled) const {
-        // Once the full asset is known to be RGB565, switching LVGL versions
-        // cannot change either its packed pixels or its possible still frame.
-        if (compact != enabled || (v8 != isV8 && !picture.rgb565))
+    QString format; // id and LVGL version of the layout it was packed for
+    bool matches(const QJsonObject &w, const QString &wanted) const {
+        if (format != wanted)
             return false;
         // Qt JSON snapshots are implicitly shared. Position, bindings and
         // frame interval can change without affecting the pixel payload.
@@ -83,21 +81,21 @@ struct CachedPicture {
     }
 };
 
-Picture measurePicture(const QJsonObject &w, bool v8, bool compact) {
-    const auto packed = firmware::packImage(w, v8, compact);
+Picture measurePicture(const QJsonObject &w, const firmware::ImageFormat &format) {
+    const auto packed = firmware::packImage(w, format);
     if (packed.bytes.isEmpty())
         return {};
     Picture result;
-    result.rgb565 = packed.rgb565;
+    result.opaque = packed.opaque;
     result.bytes = packed.bytes.size();
     result.digest = QCryptographicHash::hash(packed.bytes, QCryptographicHash::Sha256);
     const int frames = 1 + w["frames"].toArray().size();
     if (frames > 1) {
         // A later translucent frame may prevent packing an opaque first frame.
         // Re-evaluate the poster alone only when that can change its format.
-        if (compact && !packed.rgb565) {
+        if (format.separateOpaque && !packed.opaque) {
             const QJsonObject still{{"w", w["w"]}, {"h", w["h"]}, {"pixels", w["pixels"]}};
-            auto first = firmware::packImage(still, v8, true);
+            auto first = firmware::packImage(still, format);
             result.stillBytes = first.bytes.size();
             result.stillDigest = QCryptographicHash::hash(first.bytes, QCryptographicHash::Sha256);
         } else {
@@ -164,7 +162,8 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
     Features features;
     features.v8 = scene["lvgl"] == "8.4.0";
     features.points = int(points.size());
-    features.compact = firmware::compactImages(scene);
+    const auto format = firmware::imageFormat(scene);
+    features.compact = format.separateOpaque;
     for (const auto page : pages) {
         for (const auto value : page.toObject()["widgets"].toArray()) {
             const auto type = value.toObject()["type"].toString();
@@ -244,16 +243,18 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
             if (type == "image") {
                 const int frames = 1 + w["frames"].toArray().size();
                 const QString key = id + "/" + name;
-                const bool compact = features.compact && w["opacity"].toInt(255) == 255;
+                // Full opacity decides, with the pixels, which layout is used.
+                const QString layout = format.id + (features.v8 ? "/8" : "/9") +
+                                       (w["opacity"].toInt(255) == 255 ? "/opaque" : "/alpha");
                 const auto old = cache->images.constFind(key);
-                const auto picture = old != cache->images.cend() && old->matches(w, features.v8, compact)
+                const auto picture = old != cache->images.cend() && old->matches(w, layout)
                                          ? old->picture
-                                         : measurePicture(w, features.v8, compact);
+                                         : measurePicture(w, format);
                 if (picture.bytes == 0)
                     return fail("无法读取图片像素 " + key);
                 const qint64 pixels = qint64(width) * height * frames * 4;
                 if (next.size() < maxCachedImages && retained + pixels <= maxCachedPixels) {
-                    next.insert(key, {w, picture, features.v8, compact});
+                    next.insert(key, {w, picture, layout});
                     retained += pixels;
                 }
                 features.sequence |= frames > 1;
@@ -267,9 +268,7 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                 item.detail = QString("%1 × %2 · %3 · %4 帧")
                                   .arg(width)
                                   .arg(height)
-                                  .arg(picture.rgb565 ? "RGB565"
-                                       : features.v8  ? "RGB565 + A8"
-                                                      : "BGRA8888")
+                                  .arg(firmware::pixelName(picture.opaque ? format.opaque : format.alpha))
                                   .arg(frames);
                 if (!video.isEmpty())
                     item.detail += " · 仅含视频封面";

@@ -190,17 +190,74 @@ int main(int argc, char **argv) {
         const auto before = fixtureBytes(out);
         assert(before.contains("studio_page_more") && before.contains("studio_enqueue"));
         assert(!c.contains("lv_obj_") && !c.contains("glyphs_") && c.contains(".action = CONFIRM"));
-        // The integration starter follows this project and ships switched off.
-        const auto starter = readFile(out + "/firmware/port/studio_app_template.c");
-        const auto starterApi = readFile(out + "/firmware/port/studio_app_template.h");
-        assert(starter.contains("\n#if 0\n") &&
-               starter.contains("typedef int studio_app_template_disabled;"));
-        assert(starter.contains("strcmp(page_id, \"detail\") == 0 && strcmp(widget_id, \"ack\") == 0"));
-        assert(starter.contains(version == "8.4.0" ? "lv_scr_act()" : "lv_screen_active()"));
-        assert(starterApi.contains("studio_app_set_temperature") &&
-               starterApi.contains("studio_app_set_alarm") && starterApi.contains("studio_app_set_door") &&
-               starterApi.contains("\"home\", \"detail\", \"more\""));
-        assert(readFile(out + "/更新清单.md").contains("## 接入框架"));
+        // The examples follow this project. Nothing of the UI needs them, and
+        // nothing is left to copy and edit.
+        const auto example = readFile(out + "/firmware/examples/app_example.c");
+        assert(!QFile::exists(out + "/firmware/port/studio_app_template.c"));
+        assert(example.contains("studio_on(STUDIO_EVENT_PAGE_ENTER, on_page_enter, NULL);") &&
+               example.contains("    case STUDIO_PAGE_DETAIL:\n") && !example.contains("@"));
+        assert(example.contains("studio_data_set(STUDIO_DATA_TEMPERATURE, 0 + step % 101);") &&
+               example.contains("studio_data_set(STUDIO_DATA_ALARM, 0 + step % 2);") &&
+               example.contains("studio_data_set(STUDIO_DATA_DOOR,") &&
+               example.contains("studio_post(STUDIO_PUSH, STUDIO_PAGE_DETAIL);"));
+        for (const auto name : {"port_baremetal.c", "port_freertos.c", "port_posix.c"}) {
+            const auto port = readFile(out + "/firmware/examples/" + name);
+            assert(!port.contains("@") && port.contains(".lock = port_lock,") &&
+                   !port.contains("read_asset"));
+            assert(port.contains(version == "8.4.0" ? "lv_scr_act()" : "lv_screen_active()") ||
+                   QString(name) == "port_posix.c");
+        }
+        const auto pageIds = readFile(out + "/firmware/studio_page_ids.h");
+        assert(pageIds.contains("    STUDIO_PAGE_HOME, /* \"home\" */\n    STUDIO_PAGE_DETAIL, /* \"detail\" */\n"
+                                "    STUDIO_PAGE_MORE, /* \"more\" */\n    STUDIO_PAGE_COUNT\n} studio_page_t;"));
+        assert(h.contains("    STUDIO_EVENT_PAGE_ENTER,\n") && h.contains("    STUDIO_EVENT_PAGE_LEAVE,\n") &&
+               h.contains("studio_status_t studio_on(studio_event_id_t id, studio_handler_t handler, void *context);"));
+        const auto portApi = readFile(out + "/firmware/port/studio_port.h");
+        assert(!portApi.contains("on_event") && !portApi.contains("@") && !portApi.contains("read_asset"));
+        // The same sources as one file, and the examples in neither list.
+        const auto sourceList = readFile(out + "/firmware/ui_sources.txt");
+        const auto unity = readFile(out + "/firmware/studio_ui_all.c");
+        assert(!sourceList.contains("examples/") && !sourceList.contains("studio_ui_all") &&
+               !unity.contains("examples/"));
+        for (const auto &line : sourceList.split('\n'))
+            assert(line.isEmpty() || unity.contains("#include \"" + line + "\"\n"));
+        assert(readFile(out + "/更新清单.md").contains("## 接入方式"));
+        // The same needs as a compile-time check of the board's lv_conf.h.
+        const auto selfCheck = readFile(out + "/firmware/core/studio_check.h");
+        const QByteArray buttonSwitch = version == "8.4.0" ? "LV_USE_BTN" : "LV_USE_BUTTON";
+        assert(selfCheck.contains("#if !defined(LV_USE_LABEL) || !(LV_USE_LABEL)\n"
+                                  "#error \"LVGL Studio: this UI needs LV_USE_LABEL 1 in lv_conf.h.\"\n") &&
+               selfCheck.contains("#if !defined(" + buttonSwitch + ") || !(" + buttonSwitch + ")\n") &&
+               !selfCheck.contains("LV_USE_ARC") && !selfCheck.contains("LV_MEM_SIZE") &&
+               selfCheck.contains("#ifndef STUDIO_NO_CONFIG_CHECK\n"));
+        assert(readFile(out + "/firmware/core/studio_internal.h").contains("#include \"core/studio_check.h\"\n"));
+        // The LVGL switches of a project with labels and buttons only.
+        const auto conf = readFile(out + "/firmware/core/studio_lv_conf.h");
+        const auto button = version == "8.4.0" ? "LV_USE_BTN" : "LV_USE_BUTTON";
+        const auto set = [&](const QByteArray &name, int value) {
+            return conf.contains("#undef " + name + "\n#define " + name + " " + QByteArray::number(value) + "\n");
+        };
+        assert(set("LV_USE_LABEL", 1) && set(button, 1) && set("LV_USE_ARC", 0) && set("LV_USE_CHART", 0));
+        assert(set(version == "8.4.0" ? "LV_USE_IMG" : "LV_USE_IMAGE", 0) && set("LV_USE_FLEX", 0) &&
+               set("LV_USE_GRID", 0) && set("LV_USE_THEME_DEFAULT", 0));
+        // The two switches and the one in the comment. LVGL 9 also keeps the
+        // two pixel formats that drawing on a 16-bit display needs, and the
+        // button matrix that LVGL 9.1 does not compile without.
+        assert(conf.count(" 1\n") == (version == "8.4.0" ? 3 : 6));
+        assert(version == "8.4.0" || (set("LV_USE_BUTTONMATRIX", 1) && set("LV_USE_OBSERVER", 0)));
+        const auto compat = readFile(out + "/firmware/core/studio_lvgl.h");
+        assert(compat.contains(version == "8.4.0" ? "#define STUDIO_LVGL_MAJOR 8\n" : "#define STUDIO_LVGL_MAJOR 9\n") &&
+               compat.contains("STUDIO_LVGL_UNCHECKED") && !compat.contains("@"));
+        assert(readFile(header).contains("#include \"core/studio_lvgl.h\"") &&
+               !readFile(header).contains("This layout targets"));
+        assert(conf.contains("#if LV_COLOR_DEPTH == 16\n") == (version != "8.4.0"));
+        if (version != "8.4.0")
+            assert(set("LV_DRAW_SW_SUPPORT_RGB565", 1) && set("LV_DRAW_SW_SUPPORT_ARGB8888", 1) &&
+                   set("LV_DRAW_SW_SUPPORT_RGB888", 0) && set("LV_DRAW_SW_SUPPORT_L8", 0) &&
+                   !conf.contains("LV_DRAW_SW_SUPPORT_A8") && !conf.contains("RGB565_SWAPPED"));
+        assert(conf.contains(version == "8.4.0" ? "LV_USE_THEME_BASIC" : "LV_USE_THEME_SIMPLE") &&
+               conf.contains("LV_USE_OBSERVER") == (version != "8.4.0"));
+        assert(readFile(out + "/更新清单.md").contains("#include \"core/studio_lv_conf.h\""));
         const auto homePath = out + "/firmware/pages/studio_page_home.c";
         const auto runtime = out + "/firmware/core/studio_runtime.c";
         assert(!readFile(runtime).contains("static const widget_t"));
@@ -277,9 +334,11 @@ int main(int argc, char **argv) {
             assert(!gallery.contains("const page_t studio_page_stack "));
             assert(gallery.contains("#define STUDIO_USE_TABLE 1") && gallery.contains("status/ack"));
             assert(!gallery.contains("#include \"widget_advanced.h\""));
-            assert(gallery.count("const uint8_t studio_img_") == 1);
-            assert(gallery.contains(version.startsWith("8") ? "0x00,0xf8,0xff,0xe0,0x07,0x80,"
-                                                            : "0x00,0x00,0xff,0xff,0x00,0xff,0x00,0x80,"));
+            // Pixels are words: aligned for LVGL without any compiler extension.
+            assert(gallery.count("const uint64_t studio_img_") == 1 && !gallery.contains("_Alignas") &&
+                   !gallery.contains("_Static_assert"));
+            assert(gallery.contains(version.startsWith("8") ? "    0x00008007e0fff800ULL,\n"
+                                                            : "    0x8000ff00ffff0000ULL,\n"));
             for (const auto *name : {"firmware/core/studio_runtime.c", "firmware/studio_ui.h", "更新清单.md",
                                      ".studio-export.json"}) {
                 const QString path = QDir(dir).filePath(name);

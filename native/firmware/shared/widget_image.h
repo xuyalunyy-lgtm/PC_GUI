@@ -11,18 +11,76 @@ typedef lv_img_dsc_t studio_image_t;
 #define STUDIO_IMAGE_ALLOC lv_mem_alloc
 #define STUDIO_IMAGE_FREE lv_mem_free
 #define STUDIO_IMAGE_DELETE lv_obj_del
-#define STUDIO_IMAGE_BYTES 3
-#if LV_COLOR_DEPTH != 16 || LV_COLOR_16_SWAP
-#error "Studio 8.4 images require RGB565, LV_COLOR_16_SWAP == 0"
-#endif
 #else
+/* lv_image_cache_drop. Up to 9.3 lvgl.h declares it. The header below
+   exists from 9.3 on, and from 9.4 on lvgl.h no longer includes it. */
+#if LVGL_VERSION_MINOR >= 3
 #include "src/misc/cache/instance/lv_image_cache.h"
+#endif
 typedef lv_image_dsc_t studio_image_t;
 #define STUDIO_IMAGE_ALLOC lv_malloc
 #define STUDIO_IMAGE_FREE lv_free
 #define STUDIO_IMAGE_DELETE lv_obj_delete
-#define STUDIO_IMAGE_BYTES 4
 #endif
+
+/* How the pixels of an image are laid out, rows packed with no padding.
+ * RGB565   2 bytes, little-endian.
+ * RGB565A8 3 bytes. LVGL 8: every pixel is followed by its alpha. LVGL 9:
+ *          the colours of the whole frame come first, then all the alpha.
+ * RGB888   3 bytes: blue, green, red. LVGL 9 only.
+ * ARGB8888 4 bytes: blue, green, red, alpha. LVGL 9 only. */
+#define STUDIO_PIXELS_RGB565 0
+#define STUDIO_PIXELS_RGB565A8 1
+#define STUDIO_PIXELS_RGB888 2
+#define STUDIO_PIXELS_ARGB8888 3
+typedef uint8_t studio_pixels_t;
+
+/* The project decides, in studio_features.h, what an image with no
+ * transparency is stored as and what the other ones are. */
+#ifndef STUDIO_IMAGE_ALPHA
+#define STUDIO_IMAGE_OPAQUE STUDIO_PIXELS_RGB565
+#if LVGL_VERSION_MAJOR == 8
+#define STUDIO_IMAGE_ALPHA STUDIO_PIXELS_RGB565A8
+#else
+#define STUDIO_IMAGE_ALPHA STUDIO_PIXELS_ARGB8888
+#endif
+#endif
+#define STUDIO_IMAGE_PIXELS(opaque) ((studio_pixels_t)((opaque) ? STUDIO_IMAGE_OPAQUE : STUDIO_IMAGE_ALPHA))
+
+#if LVGL_VERSION_MAJOR == 8
+/* LVGL 8 has one true-colour layout, that of the display. */
+/* An export target may be a display with LV_COLOR_16_SWAP. Its pixels are
+   then stored with their two bytes swapped as well. */
+#ifndef STUDIO_IMAGE_SWAP16
+#define STUDIO_IMAGE_SWAP16 0
+#endif
+#if LV_COLOR_DEPTH != 16 || LV_COLOR_16_SWAP != STUDIO_IMAGE_SWAP16
+#error "LVGL 8 images are RGB565 in the byte order of the export target: check LV_COLOR_DEPTH and LV_COLOR_16_SWAP"
+#endif
+#if STUDIO_IMAGE_OPAQUE > STUDIO_PIXELS_RGB565A8 || STUDIO_IMAGE_ALPHA != STUDIO_PIXELS_RGB565A8
+#error "LVGL 8.4 stores images as RGB565 and RGB565 + A8 only"
+#endif
+#elif defined(STUDIO_IMAGE_NATIVE) && LV_USE_DRAW_SW
+/* The software renderer leaves out the code of a layout that is switched off,
+ * and the image would then not be drawn at all. */
+#define STUDIO_USES_PIXELS(p) (STUDIO_IMAGE_OPAQUE == (p) || STUDIO_IMAGE_ALPHA == (p))
+/* RGB565A8 is drawn as RGB565 through a mask. Its own switch is for images
+ * that are rotated or scaled, which a generated page never does. */
+#if (STUDIO_USES_PIXELS(STUDIO_PIXELS_RGB565) || STUDIO_USES_PIXELS(STUDIO_PIXELS_RGB565A8)) &&              \
+    !LV_DRAW_SW_SUPPORT_RGB565
+#error "This project stores images as RGB565: set LV_DRAW_SW_SUPPORT_RGB565 to 1 in lv_conf.h"
+#endif
+#if STUDIO_USES_PIXELS(STUDIO_PIXELS_RGB888) && !LV_DRAW_SW_SUPPORT_RGB888
+#error "This project stores images as RGB888: set LV_DRAW_SW_SUPPORT_RGB888 to 1 in lv_conf.h"
+#endif
+#if STUDIO_USES_PIXELS(STUDIO_PIXELS_ARGB8888) && !LV_DRAW_SW_SUPPORT_ARGB8888
+#error "This project stores images as ARGB8888: set LV_DRAW_SW_SUPPORT_ARGB8888 to 1 in lv_conf.h"
+#endif
+#endif
+
+static inline uint32_t studio_pixel_bytes(studio_pixels_t pixels) {
+    return pixels == STUDIO_PIXELS_RGB565 ? 2u : pixels == STUDIO_PIXELS_ARGB8888 ? 4u : 3u;
+}
 
 /* Distance between the two frames of an animation that reads ahead. */
 #define STUDIO_FRAME_STEP(bytes) (((bytes) + 3u) & ~3u)
@@ -77,43 +135,69 @@ static void studio_drop_image(lv_event_t *event) {
 }
 
 #ifndef STUDIO_IMAGE_NATIVE
-/* Shared by the initial desktop image and subsequent streamed frames. */
-static inline void studio_copy_rgba(uint8_t *dest, const uint8_t *pixels, uint32_t count) {
-    for (uint32_t i = 0; i < count; ++i, pixels += 4) {
+/* Shared by the initial desktop image and subsequent streamed frames. One
+ * frame of straight RGBA becomes one frame of a layout that has alpha. */
+static inline void studio_copy_rgba(uint8_t *dest, const uint8_t *pixels, uint32_t count,
+                                    studio_pixels_t format) {
 #if LVGL_VERSION_MAJOR == 8
-        *dest++ = (uint8_t)(((pixels[1] & 28u) << 3) | (pixels[2] >> 3));
-        *dest++ = (uint8_t)((pixels[0] & 248u) | (pixels[1] >> 5));
+    uint8_t *alpha = NULL;
 #else
-        *dest++ = pixels[2];
-        *dest++ = pixels[1];
-        *dest++ = pixels[0];
+    uint8_t *alpha = format == STUDIO_PIXELS_RGB565A8 ? dest + count * 2u : NULL;
 #endif
-        *dest++ = pixels[3];
+    for (uint32_t i = 0; i < count; ++i, pixels += 4) {
+        if (format == STUDIO_PIXELS_RGB565A8) {
+            *dest++ = (uint8_t)(((pixels[1] & 28u) << 3) | (pixels[2] >> 3));
+            *dest++ = (uint8_t)((pixels[0] & 248u) | (pixels[1] >> 5));
+        } else {
+            *dest++ = pixels[2];
+            *dest++ = pixels[1];
+            *dest++ = pixels[0];
+        }
+        if (alpha)
+            *alpha++ = pixels[3];
+        else
+            *dest++ = pixels[3];
     }
 }
 #endif
 
-/* Also used when streamed video switches between opaque and alpha frames. */
-static inline void studio_image_format(studio_image_t *img, bool rgb565) {
-    const uint32_t stride = img->header.w * (rgb565 ? 2u : STUDIO_IMAGE_BYTES);
-    img->data_size = stride * img->header.h;
+static inline studio_pixels_t studio_image_pixels(const studio_image_t *img) {
 #if LVGL_VERSION_MAJOR == 8
-    img->header.cf = rgb565 ? LV_IMG_CF_TRUE_COLOR : LV_IMG_CF_TRUE_COLOR_ALPHA;
+    return img->header.cf == LV_IMG_CF_TRUE_COLOR ? STUDIO_PIXELS_RGB565 : STUDIO_PIXELS_RGB565A8;
+#else
+    return img->header.cf == LV_COLOR_FORMAT_RGB565     ? STUDIO_PIXELS_RGB565
+           : img->header.cf == LV_COLOR_FORMAT_RGB565A8 ? STUDIO_PIXELS_RGB565A8
+           : img->header.cf == LV_COLOR_FORMAT_RGB888   ? STUDIO_PIXELS_RGB888
+                                                        : STUDIO_PIXELS_ARGB8888;
+#endif
+}
+
+/* Also used when streamed video switches between opaque and alpha frames. */
+static inline void studio_image_format(studio_image_t *img, studio_pixels_t format) {
+    const uint32_t count = (uint32_t)img->header.w * img->header.h;
+    img->data_size = count * studio_pixel_bytes(format);
+#if LVGL_VERSION_MAJOR == 8
+    img->header.cf = format == STUDIO_PIXELS_RGB565 ? LV_IMG_CF_TRUE_COLOR : LV_IMG_CF_TRUE_COLOR_ALPHA;
 #else
     img->header.magic = LV_IMAGE_HEADER_MAGIC;
-    img->header.stride = (uint16_t)stride;
-    img->header.cf = rgb565 ? LV_COLOR_FORMAT_RGB565 : LV_COLOR_FORMAT_ARGB8888;
+    /* The stride of RGB565A8 is that of its colours. The alpha has none. */
+    img->header.stride =
+        (uint16_t)(img->header.w * (format == STUDIO_PIXELS_RGB565A8 ? 2u : studio_pixel_bytes(format)));
+    img->header.cf = format == STUDIO_PIXELS_RGB565     ? LV_COLOR_FORMAT_RGB565
+                     : format == STUDIO_PIXELS_RGB565A8 ? LV_COLOR_FORMAT_RGB565A8
+                     : format == STUDIO_PIXELS_RGB888   ? LV_COLOR_FORMAT_RGB888
+                                                        : LV_COLOR_FORMAT_ARGB8888;
 #endif
 }
 
 static inline studio_image_t *studio_prepare_image(int w, int h, const void *source, uint16_t frame_count,
-                                                   size_t header_size, bool rgb565) {
+                                                   size_t header_size, studio_pixels_t format) {
     if (!source || w < 1 || h < 1 || w > 2047 || h > 2047)
         return NULL;
     size_t size = header_size;
 #if defined(STUDIO_IMAGE_READ)
     const uint32_t *offset = (const uint32_t *)source;
-    const uint32_t bytes = (uint32_t)w * (uint32_t)h * (rgb565 ? 2u : STUDIO_IMAGE_BYTES);
+    const uint32_t bytes = (uint32_t)w * (uint32_t)h * studio_pixel_bytes(format);
     size += bytes;
 #ifdef STUDIO_FRAME_READAHEAD
     if (frame_count > 1 && studio_ahead_enabled())
@@ -124,10 +208,11 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const void *sou
 #elif defined(STUDIO_IMAGE_NATIVE)
     (void)frame_count;
 #else
+    /* The desktop preview converts straight RGBA, always to a layout with alpha. */
     const uint8_t *pixels = (const uint8_t *)source;
     const uint32_t count = (uint32_t)w * h;
-    size += count * STUDIO_IMAGE_BYTES * frame_count;
-    rgb565 = false; /* the desktop preview always converts RGBA with alpha */
+    const uint32_t bytes = count * studio_pixel_bytes(format);
+    size += (size_t)bytes * frame_count;
 #endif
     studio_image_t *img = (studio_image_t *)STUDIO_IMAGE_ALLOC(size);
     if (!img)
@@ -136,7 +221,7 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const void *sou
     /* Both are 1..2047 here. The mask shows that they fit the 11-bit fields of LVGL 8. */
     img->header.w = (uint32_t)w & 0x7ffu;
     img->header.h = (uint32_t)h & 0x7ffu;
-    studio_image_format(img, rgb565);
+    studio_image_format(img, format);
 #if defined(STUDIO_IMAGE_READ)
     uint8_t *dest = (uint8_t *)img + header_size;
     img->data = dest;
@@ -149,7 +234,8 @@ static inline studio_image_t *studio_prepare_image(int w, int h, const void *sou
 #else
     uint8_t *dest = (uint8_t *)img + header_size;
     img->data = dest;
-    studio_copy_rgba(dest, pixels, count * frame_count);
+    for (uint16_t i = 0; i < frame_count; ++i)
+        studio_copy_rgba(dest + (size_t)i * bytes, pixels + (size_t)i * count * 4u, count, format);
 #endif
     return img;
 }
@@ -194,15 +280,16 @@ static inline lv_obj_t *studio_show_image(lv_obj_t *parent, int x, int y, int w,
 }
 
 static inline lv_obj_t *studio_create_image_format(lv_obj_t *parent, int x, int y, int w, int h, int opacity,
-                                                   const void *source, bool rgb565) {
-    studio_image_t *img = studio_prepare_image(w, h, source, 1, sizeof(studio_image_t), rgb565);
+                                                   const void *source, studio_pixels_t format) {
+    studio_image_t *img = studio_prepare_image(w, h, source, 1, sizeof(studio_image_t), format);
     return studio_show_image(parent, x, y, w, h, opacity, img, studio_drop_image);
 }
 
 #ifndef STUDIO_IMAGE_NATIVE
+/* format: STUDIO_PIXELS_RGB565A8 or, on LVGL 9, STUDIO_PIXELS_ARGB8888. */
 static inline lv_obj_t *studio_create_image(lv_obj_t *parent, int x, int y, int w, int h, int opacity,
-                                            const uint8_t *pixels) {
-    return studio_create_image_format(parent, x, y, w, h, opacity, pixels, false);
+                                            const uint8_t *pixels, studio_pixels_t format) {
+    return studio_create_image_format(parent, x, y, w, h, opacity, pixels, format);
 }
 #endif
 
@@ -335,10 +422,10 @@ static void studio_drop_sequence(lv_event_t *event) {
 
 static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, int y, int w, int h,
                                                       int opacity, const void *source, uint16_t frame_count,
-                                                      uint16_t frame_ms, bool rgb565) {
+                                                      uint16_t frame_ms, studio_pixels_t format) {
     if (frame_count < 2 || frame_count > 32 || frame_ms < 20 || frame_ms > 5000)
         return NULL;
-    studio_image_t *img = studio_prepare_image(w, h, source, frame_count, sizeof(studio_sequence_t), rgb565);
+    studio_image_t *img = studio_prepare_image(w, h, source, frame_count, sizeof(studio_sequence_t), format);
     lv_obj_t *obj = studio_show_image(parent, x, y, w, h, opacity, img, studio_drop_sequence);
     if (!obj)
         return NULL;
@@ -369,8 +456,8 @@ static inline lv_obj_t *studio_create_sequence_format(lv_obj_t *parent, int x, i
 #ifndef STUDIO_IMAGE_NATIVE
 static inline lv_obj_t *studio_create_sequence(lv_obj_t *parent, int x, int y, int w, int h, int opacity,
                                                const uint8_t *pixels, uint16_t frame_count,
-                                               uint16_t frame_ms) {
-    return studio_create_sequence_format(parent, x, y, w, h, opacity, pixels, frame_count, frame_ms, false);
+                                               uint16_t frame_ms, studio_pixels_t format) {
+    return studio_create_sequence_format(parent, x, y, w, h, opacity, pixels, frame_count, frame_ms, format);
 }
 #endif
 #endif

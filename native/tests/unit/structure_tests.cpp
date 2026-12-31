@@ -1137,7 +1137,7 @@ private slots:
               QJsonObject{{"id", "alarm"}, {"type", "bool"}}, // built in
               QJsonObject{{"id", "Speed2"}, {"type", "int"}}, QJsonObject{{"id", "other"}, {"type", "float"}},
               QJsonObject{{"id", "other"}, {"type", "int"}, {"min", 5}, {"max", 5}},
-              QJsonObject{{"id", "other"}, {"type", "text"}, {"length", 121}}}) {
+              QJsonObject{{"id", "other"}, {"type", "text"}, {"length", 1025}}}) {
             auto more = data["data"].toArray();
             more.append(bad);
             QVERIFY2(!doc.changeProject({{"data", more}}), qPrintable(bad["id"].toString()));

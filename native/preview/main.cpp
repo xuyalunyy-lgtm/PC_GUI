@@ -53,7 +53,7 @@ bool sameLayout(const preview_widget &left, const preview_widget &right) {
            left.x == right.x && left.y == right.y && left.width == right.width &&
            left.height == right.height && left.background == right.background &&
            left.foreground == right.foreground && left.radius == right.radius &&
-           left.opacity == right.opacity && left.font == right.font;
+           left.opacity == right.opacity && left.font == right.font && left.alpha565 == right.alpha565;
 }
 
 class Worker {
@@ -77,7 +77,8 @@ class Worker {
         unsigned background;
         if (!integer(request["width"], 1, 2048) || !integer(request["height"], 1, 2048) ||
             !color(request["bg"], background) || !request["widgets"].isArray() ||
-            (request.contains("resetPointer") && !request["resetPointer"].isBool()))
+            (request.contains("resetPointer") && !request["resetPointer"].isBool()) ||
+            (request.contains("alpha565") && !request["alpha565"].isBool()))
             return "Invalid display settings";
         const auto path = request["fontPath"].toString();
         std::unique_ptr<FontSet> nextFonts;
@@ -150,6 +151,7 @@ class Worker {
                                     : !integer(w["frameMs"], 20, 5000))
                     return "Invalid image frame duration: " + id;
                 item.frame_count = uint16_t(1 + extra.size());
+                item.alpha565 = request["alpha565"].toBool();
                 item.frame_ms = uint16_t(w["frameMs"].toInt());
                 const int bytes = item.width * item.height * 4;
                 const auto total = qint64(bytes) * item.frame_count;

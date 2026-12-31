@@ -9,7 +9,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
 endif()
 
 configure_file("${STUDIO_FIRMWARE_DIR}/templates.qrc" "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc" @ONLY)
-add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp integration.cpp
+add_library(studio_export STATIC exporter.cpp publish.cpp font_export.cpp integration.cpp lvgl_config.cpp
             "${CMAKE_CURRENT_BINARY_DIR}/templates.qrc")
 studio_warnings(studio_export)
 set_target_properties(studio_export PROPERTIES AUTORCC ON)
@@ -93,7 +93,7 @@ if(BUILD_TESTING)
             foreach(kind IN ITEMS list textarea table)
                 set(single "${datas}/${version}-${kind}/firmware")
                 add_test(NAME studio_${kind}_only${tag}
-                    COMMAND "${STUDIO_TEST_CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror
+                    COMMAND "${STUDIO_TEST_CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror
                         ${defines} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
                         "-I${single}" -fsyntax-only "${single}/components/studio_widgets.c")
                 set_tests_properties(studio_${kind}_only${tag} PROPERTIES FIXTURES_REQUIRED data_sources)
@@ -103,6 +103,24 @@ if(BUILD_TESTING)
             add_firmware_check(studio_video${tag} "${videos}" video_sources video_check.c)
             add_firmware_check(studio_video_native${tag} "${videos}-native" video_sources video_check.c
                                -DTEST_STUDIO_NATIVE=1)
+            if(version STREQUAL "9.5.0")
+                # The other image layouts of LVGL 9: alpha behind the colours
+                # of a frame, and opaque frames at three bytes a pixel.
+                add_firmware_check(studio_video_565a8${tag} "${videos}-565a8" video_sources video_check.c
+                                   -DTEST_STUDIO_PLANAR=1)
+                add_firmware_check(studio_video_rgb888${tag} "${videos}-rgb888" video_sources video_check.c
+                                   -DTEST_STUDIO_RGB888=1)
+                # The simulator hands its RGBA frames over in the layout of the project.
+                foreach(layout IN ITEMS 565a8 rgb888)
+                    add_test(NAME studio_simulator_${layout}${tag}
+                        COMMAND "${STUDIO_TEST_CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror
+                            ${defines} "-I${STUDIO_FIRMWARE_DIR}" -isystem "${STUDIO_LVGL_ROOT}/lvgl-${version}"
+                            "-I${videos}-${layout}/${version}/firmware" -fsyntax-only
+                            "${STUDIO_FIRMWARE_DIR}/hosts/simulator_main.c")
+                    set_tests_properties(studio_simulator_${layout}${tag} PROPERTIES
+                        FIXTURES_REQUIRED video_sources)
+                endforeach()
+            endif()
             # These projects read their images. The checks open the delivered
             # assets/studio_assets.bin relative to the firmware directory.
             add_firmware_check(studio_sequence_read${tag} "${sequences}-read" sequence_sources read_check.c)

@@ -79,11 +79,11 @@ int main(int argc, char **argv) {
         auto faded = slow;
         faded["opacity"] = 148;
         check(generate({mixed, faded}), error);
-        check(!read().contains("IMAGE_ASSET | IMAGE_RGB565"), "Discarded alpha or object opacity");
+        check(!read().contains("IMAGE_ASSET | IMAGE_OPAQUE"), "Discarded alpha or object opacity");
         check(generate({fast, slow, still}), error);
         const auto initial = read();
         check(initial.contains("#define STUDIO_USE_SEQUENCE 1") &&
-                  initial.count("IMAGE_ASSET | IMAGE_RGB565") == 2 &&
+                  initial.count("IMAGE_ASSET | IMAGE_OPAQUE") == 2 &&
                   initial.count("const uint64_t studio_img_") == 1 &&
                   initial.count("const uint64_t studio_seq_") == 1 && !initial.contains(".incbin"),
               "Frame storage not deduplicated or non-portable");
@@ -141,11 +141,19 @@ int main(int argc, char **argv) {
               "Asset file layout mismatch");
         check(binary(loaded + "/firmware/port/studio_port.h").contains("(*read_asset)(") &&
                   !binary(dir + "/firmware/port/studio_port.h").contains("asset") &&
-                  binary(loaded + "/firmware/port/studio_app_template.c")
-                      .contains(".read_asset = app_read_asset,") &&
+                  binary(loaded + "/firmware/port/studio_port.h").contains("(*asset_open)(") &&
+                  binary(loaded + "/firmware/examples/port_freertos.c")
+                      .contains("    .read_asset = storage_read,\n    .asset_open = storage_open,\n") &&
+                  binary(loaded + "/firmware/examples/storage_fatfs.c").contains("f_lseek(") &&
+                  binary(loaded + "/firmware/examples/storage_stdio.c").contains("fseek(") &&
+                  !QFile::exists(dir + "/firmware/examples/storage_stdio.c") &&
                   QString::fromUtf8(binary(loaded + "/更新清单.md"))
                       .contains("## 放在 SD 卡或外部 Flash 的图片"),
               "Missing read callback or its instructions");
+        // A read image is one block of the LVGL heap: checked against LV_MEM_SIZE.
+        check(binary(loaded + "/firmware/core/studio_check.h").contains("#if (LV_MEM_SIZE) <= ") &&
+                  !binary(dir + "/firmware/core/studio_check.h").contains("LV_MEM_SIZE"),
+              "Heap check is missing or misplaced");
         // Reading in place is one switch in the same files. It is not set
         // for pixels that are never read.
         {
@@ -177,7 +185,8 @@ int main(int argc, char **argv) {
         project["imageAccess"] = "readahead";
         check(studio::exportFirmware(project, ahead, &error), error);
         const auto aheadCode = fixtureBytes(ahead);
-        const auto aheadStarter = binary(ahead + "/firmware/port/studio_app_template.c");
+        const auto aheadRtos = binary(ahead + "/firmware/examples/port_freertos.c");
+        const auto aheadPosix = binary(ahead + "/firmware/examples/port_posix.c");
         check(aheadCode.contains("#define STUDIO_FRAME_READAHEAD 1") &&
                   !reading.contains("STUDIO_FRAME_READAHEAD 1") &&
                   binary(ahead + "/firmware/assets/studio_assets.bin") == assetFile &&
@@ -186,15 +195,15 @@ int main(int argc, char **argv) {
                   binary(ahead + "/firmware/studio_ui.h").contains("bool studio_asset_service(void);") &&
                   !binary(loaded + "/firmware/studio_ui.h").contains("studio_asset_service"),
               "Missing or misplaced frame reader interface");
-        check(aheadStarter.contains("#define STUDIO_APP_ASSET_TASK 0\n") &&
-                  aheadStarter.contains(".asset_pending = app_asset_pending,") &&
-                  binary(ahead + "/firmware/port/studio_app_template.h")
-                      .contains("void studio_app_read_frames(void);") &&
-                  !binary(loaded + "/firmware/port/studio_app_template.c").contains("ASSET_TASK") &&
-                  !binary(loaded + "/firmware/port/studio_app_template.c").contains("@") &&
-                  !aheadStarter.contains("@") &&
-                  QString::fromUtf8(binary(ahead + "/更新清单.md")).contains("studio_app_read_frames"),
-              "Missing frame task in the integration starter");
+        check(aheadRtos.contains("    .asset_pending = port_asset_pending,\n") &&
+                  aheadRtos.contains("while (studio_asset_service()) {}") &&
+                  aheadPosix.contains("    .asset_lock = port_asset_lock,\n") &&
+                  aheadPosix.contains("while (studio_stop() == STUDIO_BUSY)") &&
+                  !binary(loaded + "/firmware/examples/port_freertos.c").contains("asset_pending") &&
+                  !binary(loaded + "/firmware/examples/port_posix.c").contains("@") &&
+                  !aheadRtos.contains("@") && !aheadPosix.contains("@") &&
+                  QString::fromUtf8(binary(ahead + "/更新清单.md")).contains("studio_asset_service"),
+              "Missing frame task in the platform examples");
         // A project without an animation has nothing to read ahead.
         {
             QTemporaryDir plain;

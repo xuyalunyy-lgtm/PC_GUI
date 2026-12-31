@@ -1,5 +1,6 @@
 #include "preview.h"
 #include "executable.h"
+#include "../export/firmware_assets.h"
 #include <QCoreApplication>
 #include <QDir>
 #include <QJsonDocument>
@@ -207,6 +208,8 @@ void Preview::pump() {
                {"bg", model.page()["bg"]},
                {"widgets", widgets},
                {"resetPointer", resetPointer},
+               // Semi-transparent pixels blend differently from RGB565 + A8.
+               {"alpha565", firmware::imageFormat(model.project()).alpha == firmware::Pixels::Rgb565A8},
                {"fontPath", QDir(dir).filePath("fonts/SourceHanSansSC-Regular.otf")}};
         resetPointer = false;
     } else if (tickDue && animation.isActive() && model.mode() == Document::Running) {

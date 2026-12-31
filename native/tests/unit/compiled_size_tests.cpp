@@ -76,7 +76,7 @@ private slots:
         QCOMPARE(size, page.size() + data.size());
         QVERIFY(args.contains("studio_ui.o"));
         QVERIFY(module.contains("@studio_sources.rsp"));
-        for (const auto &flag : {"-std=c11", "-Wall", "-Wextra", "-Wpedantic", "-Werror"})
+        for (const auto &flag : {"-std=c99", "-Wall", "-Wextra", "-Wpedantic", "-Werror"})
             QVERIFY(module.contains(flag));
         QProcess process;
         process.setWorkingDirectory(work.path());

@@ -69,16 +69,34 @@ static int check_glyph(lv_obj_t *widget, uint32_t codepoint) {
     assert(dsc.box_w && dsc.box_h);
 #if LVGL_VERSION_MAJOR == 8
     const uint8_t *mask = font->get_glyph_bitmap(font, codepoint);
+#elif STUDIO_LVGL_BEFORE(9, 3)
+    /* Before 9.3 a font hands out its rows as a copy in a draw buffer only. */
+    lv_draw_buf_t *copy = lv_draw_buf_create(dsc.box_w, dsc.box_h, LV_COLOR_FORMAT_A8, 0);
+    assert(copy);
+#if STUDIO_GLYPH_CALLBACK_HAS_CODE
+    assert(font->get_glyph_bitmap(&dsc, codepoint, copy) == copy);
+#else
+    assert(font->get_glyph_bitmap(&dsc, copy) == copy);
+#endif
+    unsigned copied = 0;
+    for (int y = 0; y < dsc.box_h; ++y)
+        for (int x = 0; x < dsc.box_w; ++x)
+            copied += copy->data[(size_t)y * copy->header.stride + x];
+    assert(copied > 0);
+    lv_draw_buf_destroy(copy);
+    return font->line_height;
 #else
     dsc.req_raw_bitmap = 1;
     const uint8_t *mask = font->get_glyph_bitmap(&dsc, NULL);
 #endif
+#if LVGL_VERSION_MAJOR == 8 || !STUDIO_LVGL_BEFORE(9, 3)
     assert(mask);
     unsigned ink = 0;
     for (int i = 0; i < dsc.box_w * dsc.box_h; ++i)
         ink += mask[i];
     assert(ink > 0);
     return font->line_height;
+#endif
 }
 
 static void check_catalog(lv_obj_t *host) {

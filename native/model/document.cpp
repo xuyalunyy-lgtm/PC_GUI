@@ -69,8 +69,9 @@ QJsonObject exampleProject() {
                                  {"bg", "#f7f9fd"},
                                  {"widgets", items}});
     }
-    return {{"format", 1},           {"lvgl", "9.5.0"},  {"width", 320},  {"height", 240},
-            {"initialPage", "home"}, {"keepParents", 1}, {"pages", pages}};
+    // New projects store images for a 16-bit display, the smallest layout.
+    return {{"format", 1},           {"lvgl", "9.5.0"},  {"width", 320},           {"height", 240},
+            {"initialPage", "home"}, {"keepParents", 1}, {"imageFormat", "rgb565"}, {"pages", pages}};
 }
 
 static bool number(QJsonValue v, int low, int high) {
@@ -96,6 +97,10 @@ static QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded,
     if (doc.contains("imageAccess") && doc["imageAccess"] != "direct" && doc["imageAccess"] != "read" &&
         doc["imageAccess"] != "readahead")
         return "图片读取方式 imageAccess 应为 direct、read 或 readahead。";
+    if (doc.contains("imageFormat") && doc["imageFormat"] != "rgb565" &&
+        doc["imageFormat"] != "rgb565-argb8888" && doc["imageFormat"] != "rgb888" &&
+        doc["imageFormat"] != "argb8888")
+        return "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。";
     if (doc.contains("imageSwap") && doc["imageSwap"] != "staged" && doc["imageSwap"] != "inplace")
         return "换帧方式 imageSwap 应为 staged 或 inplace。";
     const QJsonArray pages = doc["pages"].toArray();

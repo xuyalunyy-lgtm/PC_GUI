@@ -2,6 +2,7 @@
 #define STUDIO_INTERNAL_H
 
 #include "studio_ui.h"
+#include "core/studio_check.h"
 #include "core/studio_layout.h"
 #include "pages/studio_pages.h"
 
@@ -36,9 +37,9 @@ typedef struct {
 /* One row per data point, in studio_data_t order. */
 enum { DATA_INT, DATA_BOOL, DATA_TEXT };
 typedef struct {
+    /* DATA_TEXT: minimum is where its bytes start in the text store, and
+       maximum the bytes it holds, without the terminator. */
     int32_t minimum, maximum;
-    uint16_t offset; /* DATA_TEXT: where its bytes start in the text store */
-    uint8_t capacity; /* DATA_TEXT: bytes, without the terminator */
     uint8_t type;
 } data_point_t;
 extern const data_point_t studio_points[STUDIO_DATA_COUNT];
@@ -105,6 +106,8 @@ bool studio_ahead_release(uint8_t *state, void *block);
 studio_status_t studio_navigate(studio_operation_t op, uint16_t index);
 studio_status_t studio_enqueue(message_t message);
 studio_status_t studio_dispatch(message_t message);
+/* UI thread: runs the handler of one event, then the one for all events. */
+void studio_emit(studio_event_id_t id, int32_t value, const char *text, bool held);
 
 /* Data center. All three are for the UI thread. */
 /* Moves the data points written since the last call into mask, one bit
@@ -113,7 +116,7 @@ bool studio_data_take(uint8_t *mask);
 /* False until the data point has been set. */
 bool studio_data_get(uint8_t id, int32_t *value);
 #ifdef STUDIO_DATA_TEXT_BYTES
-/* Copies the text and its terminator: out holds capacity + 1 bytes. */
+/* Copies the text and its terminator: out holds maximum + 1 bytes. */
 bool studio_data_text(uint8_t id, char *out);
 #endif
 
@@ -122,6 +125,10 @@ void studio_show(lv_obj_t *obj, const widget_t *widget, bool visible);
 /* Writes the latest values into one page: those of the data points in
    mask, or with mask NULL every one that has been set. */
 void studio_bind_page(lv_obj_t *root, const page_t *page, const uint8_t *mask);
+#ifdef STUDIO_HAS_CONTENT_BINDING
+/* New rows of a list or a table, or new values of a chart. */
+void studio_widget_content(lv_obj_t *obj, const widget_t *widget, const char *text);
+#endif
 #ifdef STUDIO_HAS_VALUE_BINDING
 /* A value arrived while the user held the control. */
 #define STUDIO_VALUE_WAITS LV_OBJ_FLAG_USER_1

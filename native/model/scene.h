@@ -33,11 +33,25 @@ QJsonValue acceptedValue(const DataPoint &point, const QJsonValue &value);
 // the user did with them.
 bool acceptsValue(const QString &type);
 bool reportsEvent(const QString &type);
+// A list, a table or a chart: a text data point replaces what it shows.
+bool acceptsContent(const QString &type);
 // The text shown for a bound value. "{}" stands for the value.
 QString defaultTextFormat(const QString &dataId);
 QString boundText(const QJsonObject &widget, const DataPoint &point, const QJsonValue &value);
 // Event names of a resolved project, sorted: the firmware IDs.
 QStringList eventNames(const QJsonObject &resolved);
+
+// Export targets: one design for more than one board. Each entry of
+// project["targets"] has a name and may override the screen size, the LVGL
+// version and the image settings of the project. At another screen size the
+// layout is scaled to it, unless the target says "layout": "keep".
+// Empty if project["targets"] is valid.
+QString targetsError(const QJsonObject &project);
+QStringList targetNames(const QJsonObject &project);
+// The project as that target exports it: without "targets", with the
+// overrides applied, and with what only a target has under "target". Empty
+// if there is no such target.
+QJsonObject targetProject(const QJsonObject &project, const QString &name);
 int anchorOffset(const QString &anchor, int available, int extent);
 
 // One document's last successful resolution. Only the resolver can populate

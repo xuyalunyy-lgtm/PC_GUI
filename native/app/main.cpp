@@ -179,7 +179,7 @@ int main(int argc, char **argv) {
     if (args.size() == 4 && args[1] == "--export") {
         studio::Document doc;
         QString error;
-        if (!doc.open(args[2], &error) || !studio::exportFirmware(doc.project(), args[3], &error)) {
+        if (!doc.open(args[2], &error) || !studio::exportTargets(doc.project(), args[3], &error)) {
             QTextStream(stderr) << error << Qt::endl;
             return 1;
         }

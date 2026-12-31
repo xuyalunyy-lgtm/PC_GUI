@@ -2,6 +2,7 @@
 #include "c_literals.h"
 #include "font_export.h"
 #include "integration.h"
+#include "lvgl_config.h"
 #include "publish.h"
 #include "firmware_assets.h"
 #include "scene.h"
@@ -100,14 +101,40 @@ struct DataUse {
     QByteArray table;      // rows of studio_points
     int textBytes = 0;     // RAM for the text data points
     int bindBuffer = 0;    // longest bound text and its terminator
+    bool contents = false; // a list, a table or a chart shows a text data point
     bool values = false;   // a data point writes the value of a control
     bool events = false;   // a widget reports what the user did
     bool controls = false; // one of them is not a plain button
 };
 
+QByteArray pixelMacro(firmware::Pixels pixels) {
+    using firmware::Pixels;
+    return pixels == Pixels::Rgb565     ? "STUDIO_PIXELS_RGB565"
+           : pixels == Pixels::Rgb565A8 ? "STUDIO_PIXELS_RGB565A8"
+           : pixels == Pixels::Rgb888   ? "STUDIO_PIXELS_RGB888"
+                                        : "STUDIO_PIXELS_ARGB8888";
+}
+
+// How the update notes describe the bytes of one layout.
+QString pixelLayout(firmware::Pixels pixels, bool v8) {
+    using firmware::Pixels;
+    switch (pixels) {
+    case Pixels::Rgb565:
+        return QStringLiteral("小端 RGB565");
+    case Pixels::Rgb565A8:
+        return v8 ? QStringLiteral("小端 RGB565 + A8（每个像素后跟 1 字节透明度）")
+                  : QStringLiteral("RGB565A8（先是整帧小端 RGB565，后面是整帧透明度，每像素 1 字节）");
+    case Pixels::Rgb888:
+        return QStringLiteral("RGB888（字节顺序 B、G、R）");
+    case Pixels::Argb8888:
+        break;
+    }
+    return QStringLiteral("BGRA8888");
+}
+
 bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool labels, bool images,
                  bool sequences, bool readImages, bool readAhead, bool inPlace, const DataUse &data,
-                 const QByteArray &video, QString *error) {
+                 const QByteArray &video, const firmware::ImageFormat &format, QString *error) {
     for (const QString path :
          {"core/studio_internal.h", "core/studio_layout.h", "core/studio_runtime.c", "core/studio_message.c",
           "core/studio_page_stack.c", "core/studio_data.c", "bindings/studio_bindings.c",
@@ -115,33 +142,40 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         if (!installTemplate(files, path, path.section('/', -1) + ".in", error))
             return false;
     }
-    // Only a project that reads its images gets the extra callback, so the
+    // Only a project that reads its images gets the storage members, so the
     // port of every other project stays as it was.
     QByteArray port;
-    if (readImages)
-        port = readAhead
-                   ? "    /* Required. Copy size bytes that start at offset in\n"
-                     "       assets/studio_assets.bin into buffer. Return false if that failed.\n"
-                     "       Called by the UI thread, and with asset_pending also by the task\n"
-                     "       that runs studio_asset_service: serialize the two in that case. */\n"
-                     "    bool (*read_asset)(void *context, uint32_t offset, void *buffer, uint32_t size);\n"
-                     "    /* Optional, needs lock and unlock. UI thread: an animation frame is\n"
-                     "       waiting. Wake the task that calls studio_asset_service, and return\n"
-                     "       at once. Without it, frames are read by the UI thread. */\n"
-                     "    void (*asset_pending)(void *context);\n"
-                   : "    /* UI thread: required. Copy size bytes that start at offset in\n"
-                     "       assets/studio_assets.bin into buffer. Return false if that failed. */\n"
-                     "    bool (*read_asset)(void *context, uint32_t offset, void *buffer, uint32_t size);\n";
+    if (readImages) {
+        port = "    /* ---- Storage of assets/studio_assets.bin ----\n"
+               "       Required. Copy size bytes that start at offset in the file into\n"
+               "       buffer. Return false if that failed. */\n"
+               "    bool (*read_asset)(void *context, uint32_t offset, void *buffer, uint32_t size);\n"
+               "    /* With asset_open the UI opens the file at the first read, checks that\n"
+               "       it belongs to this export and keeps it open. After a failed read it\n"
+               "       closes the file, opens it again and retries once. Without it,\n"
+               "       read_asset is called as it is. asset_close releases what asset_open\n"
+               "       took. */\n"
+               "    bool (*asset_open)(void *context);\n"
+               "    void (*asset_close)(void *context);\n"
+               "    /* Longest single read_asset in bytes, 0 for no limit. An image is one\n"
+               "       read of up to width * height * 4 bytes. */\n"
+               "    uint32_t asset_chunk;\n";
+        if (readAhead)
+            port += "    /* Needs lock and unlock. UI thread: an animation frame is waiting.\n"
+                    "       Wake the task that calls studio_asset_service, and return at once.\n"
+                    "       Without it, frames are read by the UI thread. */\n"
+                    "    void (*asset_pending)(void *context);\n"
+                    "    /* With asset_pending the UI thread and that task both read the file,\n"
+                    "       one at a time: a mutex of its own, held for a whole read. Required\n"
+                    "       together with asset_open, otherwise serialize inside read_asset. */\n"
+                    "    void (*asset_lock)(void *context);\n"
+                    "    void (*asset_unlock)(void *context);\n";
+        else
+            port += "    /* Reserved: leave NULL. */\n"
+                    "    void (*asset_lock)(void *context);\n"
+                    "    void (*asset_unlock)(void *context);\n";
+    }
     files["firmware/port/studio_port.h"].replace("@ASSET_PORT@", port);
-    files["firmware/port/studio_port.h"].replace(
-        "@EVENT_PORT@", data.events
-                            ? "    /* UI thread, optional: the user operated a control that has an event.\n"
-                              "       LVGL is in the middle of that event, so copy what is needed and\n"
-                              "       return at once. studio_data_set and studio_post may be called here.\n"
-                              "       studio_process and studio_stop return STUDIO_BUSY. A value that a\n"
-                              "       data point writes into a control is never reported. */\n"
-                              "    void (*on_event)(void *context, const studio_event_t *event);\n"
-                            : "");
     files["firmware/core/studio_data.c"].replace("@DATA_POINTS@", data.table);
     QByteArray flags = "#ifndef STUDIO_FEATURES_H\n#define STUDIO_FEATURES_H\n\n";
     if (buttons)
@@ -156,6 +190,8 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         flags += "#define STUDIO_DATA_TEXT_BYTES " + QByteArray::number(data.textBytes) + "\n";
     if (data.bindBuffer)
         flags += "#define STUDIO_BIND_BUFFER " + QByteArray::number(data.bindBuffer) + "\n";
+    if (data.contents)
+        flags += "#define STUDIO_HAS_CONTENT_BINDING 1\n";
     if ((buttons || data.controls || data.values) &&
         !installTemplate(files, "events/studio_events.c", "studio_events.c.in", error))
         return false;
@@ -165,6 +201,10 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
         if (!installTemplate(files, "components/widget_image.h", "widget_image.h", error))
             return false;
         flags += "#define STUDIO_IMAGE_NATIVE 1\n";
+        flags += "#define STUDIO_IMAGE_OPAQUE " + pixelMacro(format.opaque) + "\n";
+        flags += "#define STUDIO_IMAGE_ALPHA " + pixelMacro(format.alpha) + "\n";
+        if (format.swap16)
+            flags += "#define STUDIO_IMAGE_SWAP16 1\n";
         if (readImages)
             flags += "#define STUDIO_IMAGE_READ 1\n";
         if (readImages && inPlace)
@@ -191,22 +231,36 @@ bool emitRuntime(Files &files, const QStringList &controls, bool buttons, bool l
 void emitSourceList(Files &files) {
     QByteArray paths;
     QByteArray cmake = "set(STUDIO_UI_INCLUDE_DIR \"${CMAKE_CURRENT_LIST_DIR}\")\nset(STUDIO_UI_SOURCES\n";
+    // The same sources as one translation unit, for an IDE project that
+    // lists files by hand: one file and one include path.
+    QByteArray unity = "/* Every source file of this UI in one. Add either this file alone to your\n"
+                       "   project, or the files of ui_sources.txt, never both. The include path is\n"
+                       "   the directory of this file. */\n";
     for (auto it = files.cbegin(); it != files.cend(); ++it) {
-        if (!it.key().endsWith(".c"))
+        // The examples are for reading: nothing in the UI needs them.
+        if (!it.key().endsWith(".c") || it.key().startsWith("firmware/examples/") ||
+            it.key() == "firmware/studio_ui_all.c")
             continue;
         const auto path = it.key().mid(9).toLatin1(); // relative to firmware/
         paths += path + "\n";
         cmake += "    \"${CMAKE_CURRENT_LIST_DIR}/" + path + "\"\n";
+        unity += "#include \"" + path + "\"\n";
     }
     files.insert("firmware/ui_sources.txt", paths);
     files.insert("firmware/ui_sources.cmake", cmake + ")\n");
+    files.insert("firmware/studio_ui_all.c", unity);
 }
 
 // A sequence uses one descriptor and a single stride. If any frame has alpha
 // we must keep the original channels for *all* frames, including earlier ones.
-QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact) {
+QByteArray imagePixels(const QJsonObject &w, int count, firmware::Pixels pixels, bool planar,
+                       bool swap16 = false) {
+    using firmware::Pixels;
     const auto frames = w["frames"].toArray();
-    QByteArray packed(count * (compact ? 2 : v8 ? 3 : 4) * (frames.size() + 1), Qt::Uninitialized);
+    const int size = firmware::pixelBytes(pixels);
+    const bool opaque = pixels == Pixels::Rgb565 || pixels == Pixels::Rgb888;
+    const bool narrow = pixels == Pixels::Rgb565 || pixels == Pixels::Rgb565A8;
+    QByteArray packed(count * size * (frames.size() + 1), Qt::Uninitialized);
     auto *out = reinterpret_cast<uchar *>(packed.data());
     // Decode one frame at a time directly into the contiguous native array.
     for (qsizetype frame = 0; frame <= frames.size(); ++frame) {
@@ -216,43 +270,96 @@ QByteArray imagePixels(const QJsonObject &w, int count, bool v8, bool compact) {
         if (!bytes || bytes.decoded.size() != count * 4)
             return {};
         const auto *src = reinterpret_cast<const uchar *>(bytes.decoded.constData());
+        // LVGL 9 reads the alpha of RGB565A8 after all the colours of a frame.
+        auto *alpha = planar ? out + count * 2 : nullptr;
         for (int i = 0; i < count; ++i, src += 4) {
-            if (compact && src[3] != 255)
+            if (opaque && src[3] != 255)
                 return {};
-            if (compact || v8) {
-                *out++ = ((src[1] & 28u) << 3) | (src[2] >> 3);
-                *out++ = (src[0] & 248u) | (src[1] >> 5);
+            if (narrow) {
+                const uchar low = ((src[1] & 28u) << 3) | (src[2] >> 3), high = (src[0] & 248u) | (src[1] >> 5);
+                *out++ = swap16 ? high : low;
+                *out++ = swap16 ? low : high;
             } else {
                 *out++ = src[2];
                 *out++ = src[1];
                 *out++ = src[0];
             }
-            if (!compact)
+            if (alpha)
+                *alpha++ = src[3];
+            else if (!opaque)
                 *out++ = src[3];
         }
+        if (alpha)
+            out = alpha;
     }
     return packed;
 }
 
 } // namespace
 
-bool firmware::compactImages(const QJsonObject &project) {
-    const auto storage = project["imageStorage"];
-    return storage.isUndefined() ? project["lvgl"] == "8.4.0" || project["example"] == "album"
-                                 : storage == "rgb565";
+QString firmware::pixelName(Pixels pixels) {
+    switch (pixels) {
+    case Pixels::Rgb565:
+        return "RGB565";
+    case Pixels::Rgb565A8:
+        return "RGB565 + A8";
+    case Pixels::Rgb888:
+        return "RGB888";
+    case Pixels::Argb8888:
+        break;
+    }
+    return "ARGB8888";
 }
 
-firmware::PackedImage firmware::packImage(const QJsonObject &w, bool v8, bool allowCompact) {
+QList<firmware::ImageFormat> firmware::imageFormats(const QString &lvgl) {
+    // LVGL 8 has one true-colour layout, the one of LV_COLOR_DEPTH.
+    if (lvgl == "8.4.0")
+        return {{"rgb565", "RGB565（透明图加 A8）", true, true, Pixels::Rgb565, Pixels::Rgb565A8}};
+    return {{"rgb565", "RGB565（透明图加 A8，最省）", false, true, Pixels::Rgb565, Pixels::Rgb565A8},
+            {"rgb565-argb8888", "RGB565（透明图用 ARGB8888）", false, true, Pixels::Rgb565, Pixels::Argb8888},
+            {"rgb888", "RGB888（透明图用 ARGB8888）", false, true, Pixels::Rgb888, Pixels::Argb8888},
+            {"argb8888", "ARGB8888（全部 4 字节）", false, false, Pixels::Argb8888, Pixels::Argb8888}};
+}
+
+namespace {
+firmware::ImageFormat chosenFormat(const QJsonObject &project) {
+    using firmware::Pixels;
+    using firmware::imageFormats;
+    const auto choices = imageFormats(project["lvgl"].toString());
+    auto id = project["imageFormat"].toString();
+    if (id.isEmpty()) {
+        // Before the option: LVGL 9 kept full precision unless the project
+        // had opted in, and either version kept every alpha channel on request.
+        const auto storage = project["imageStorage"];
+        if (choices.size() == 1 && storage == "native")
+            return {"rgb565a8", "RGB565 + A8（全部 3 字节）", true, false, Pixels::Rgb565A8, Pixels::Rgb565A8};
+        const bool compact = storage.isUndefined() ? project["example"] == "album" : storage == "rgb565";
+        id = compact ? "rgb565-argb8888" : "argb8888";
+    }
+    for (const auto &choice : choices)
+        if (choice.id == id)
+            return choice;
+    return choices.first(); // LVGL 8 has no other one
+}
+} // namespace
+
+firmware::ImageFormat firmware::imageFormat(const QJsonObject &project) {
+    auto format = chosenFormat(project);
+    format.swap16 = format.v8 && project["target"].toObject()["swap16"].toBool();
+    return format;
+}
+
+firmware::PackedImage firmware::packImage(const QJsonObject &w, const ImageFormat &format) {
     const int width = w["w"].toInt(), height = w["h"].toInt();
     if (width < 1 || height < 1 || width > 2047 || height > 2047)
         return {};
     const auto count = width * height;
-    if (allowCompact && w["opacity"].toInt(255) == 255) {
-        auto packed = imagePixels(w, count, v8, true);
+    if (format.separateOpaque && w["opacity"].toInt(255) == 255) {
+        auto packed = imagePixels(w, count, format.opaque, false, format.swap16);
         if (!packed.isEmpty())
             return {packed, true};
     }
-    return {imagePixels(w, count, v8, false), false};
+    return {imagePixels(w, count, format.alpha, format.planarAlpha(), format.swap16), false};
 }
 
 void firmware::collectGlyphs(const QJsonObject &w, const QJsonArray &siblings, const QList<DataPoint> &points,
@@ -496,10 +603,12 @@ QString displayFilename(QString value) {
 }
 
 struct MediaInfo {
-    bool images = false, compact = false;
+    bool images = false;
+    firmware::ImageFormat format;
     qint64 assetFile = 0;   // size of the image file of a project that reads its images
     bool readAhead = false; // its animations have their next frame read by another task
     bool inPlace = false;   // frames are read over the pixels on screen, with no staging buffer
+    qint64 largestBlock = 0; // biggest pixel buffer taken from the LVGL heap: a read image or a video frame
     QMap<QString, VideoInfo> videos;
 };
 
@@ -515,6 +624,11 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     const auto storage = project["imageStorage"];
     if (!storage.isUndefined() && storage != "native" && storage != "rgb565")
         return fail(error, QStringLiteral("图片存储格式 imageStorage 应为 native 或 rgb565。"));
+    const auto chosen = project["imageFormat"];
+    if (!chosen.isUndefined() && chosen != "rgb565" && chosen != "rgb565-argb8888" && chosen != "rgb888" &&
+        chosen != "argb8888")
+        return fail(error, QStringLiteral(
+                               "图片格式 imageFormat 应为 rgb565、rgb565-argb8888、rgb888 或 argb8888。"));
     const auto access = project["imageAccess"];
     if (!access.isUndefined() && access != "direct" && access != "read" && access != "readahead")
         return fail(error, QStringLiteral("图片读取方式 imageAccess 应为 direct、read 或 readahead。"));
@@ -522,7 +636,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     if (!swap.isUndefined() && swap != "staged" && swap != "inplace")
         return fail(error, QStringLiteral("换帧方式 imageSwap 应为 staged 或 inplace。"));
     const bool inPlace = swap == "inplace";
-    media.compact = firmware::compactImages(project);
+    media.format = firmware::imageFormat(project);
     const int width = project["width"].toInt(), height = project["height"].toInt();
     const int keep = project["keepParents"].toInt(1);
     const QJsonArray pages = project["pages"].toArray();
@@ -593,10 +707,17 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         video = load("video.c.in");
         if (api.isEmpty() || video.isEmpty())
             return fail(error, QStringLiteral("缺少视频接口模板。"));
-        api.replace("@VIDEO_BYTES@", version == "8.4.0" ? "3" : "4")
-            .replace("@COMPACT_VIDEO@", media.compact ? "1" : "0")
-            .replace("@VIDEO_FORMAT@", version == "8.4.0" ? "little-endian RGB565 + A8" : "BGRA8888");
-        video.replace("@COMPACT_VIDEO@", media.compact ? "1" : "0");
+        using firmware::Pixels;
+        const auto alpha = media.format.alpha;
+        api.replace("@VIDEO_BYTES@", QByteArray::number(firmware::pixelBytes(alpha)))
+            .replace("@COMPACT_VIDEO@", media.format.separateOpaque ? "1" : "0")
+            .replace("@VIDEO_FORMAT@",
+                     alpha == Pixels::Argb8888 ? "BGRA8888"
+                     : media.format.swap16     ? "RGB565 with its high byte first + A8"
+                     : version == "8.4.0"      ? "little-endian RGB565 + A8"
+                                               : "RGB565A8 (the whole frame as little-endian RGB565, "
+                                                 "then one alpha byte per pixel)");
+        video.replace("@COMPACT_VIDEO@", media.format.separateOpaque ? "1" : "0");
     }
     // Only animations are read ahead. A project without one keeps the plain port.
     const bool readAhead = sequences && access == "readahead";
@@ -622,8 +743,8 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             low = "INT32_MIN";
         if (point.type == "text") {
             range = "text, up to " + QByteArray::number(point.length) + " bytes";
-            use.table += "    {0, 0, " + QByteArray::number(use.textBytes) + ", " +
-                         QByteArray::number(point.length) + ", DATA_TEXT}, /* " + id + " */\n";
+            use.table += "    {" + QByteArray::number(use.textBytes) + ", " + QByteArray::number(point.length) +
+                         ", DATA_TEXT}, /* " + id + " */\n";
             use.textBytes += point.length + 1;
         } else {
             const bool flag = point.type == "bool";
@@ -632,33 +753,38 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                             point.maximum == std::numeric_limits<int>::max()
                         ? QByteArray("whole number")
                         : QByteArray::number(point.minimum) + " to " + QByteArray::number(point.maximum);
-            use.table += "    {" + low + ", " + QByteArray::number(point.maximum) + ", 0, 0, " +
+            use.table += "    {" + low + ", " + QByteArray::number(point.maximum) + ", " +
                          (flag ? "DATA_BOOL" : "DATA_INT") + "}, /* " + id + " */\n";
         }
         types += "    STUDIO_DATA_" + id.toUpper() + ", /* " + range + " */\n";
     }
     types += "    STUDIO_DATA_COUNT\n} studio_data_t;\n";
-    if (!events.isEmpty()) {
-        types += "\n/* Events: what the user did, reported through studio_port_t.on_event. */\n"
-                 "typedef enum {\n";
-        for (const auto &event : events)
-            types += "    STUDIO_EVENT_" + event.toLatin1().toUpper() + ",\n";
-        types += "    STUDIO_EVENT_COUNT\n} studio_event_id_t;\n\n"
-                 "typedef struct {\n"
-                 "    studio_event_id_t id;\n"
-                 "    /* A slider, arc or number input: its value. A switch or checkbox: 0 or\n"
-                 "       1. A dropdown, roller or list: the row, from 0. A text input: the\n"
-                 "       number of bytes in text. A button: 0. */\n"
-                 "    int32_t value;\n"
-                 "    /* A text input: what was entered, valid until on_event returns. NULL\n"
-                 "       for every other control. */\n"
-                 "    const char *text;\n"
-                 "    /* True while a slider or arc is being dragged: more reports follow,\n"
-                 "       and the last one has held false. */\n"
-                 "    bool held;\n"
-                 "} studio_event_t;\n";
-        use.events = true;
-    }
+    types += "\n/* Events: what the user did and which page is shown, reported to the\n"
+             "   functions registered with studio_on. */\n"
+             "typedef enum {\n";
+    for (const auto &event : events)
+        types += "    STUDIO_EVENT_" + event.toLatin1().toUpper() + ",\n";
+    types += "    /* value: the studio_page_t that is now shown. After studio_start, and\n"
+             "       after every page change. */\n"
+             "    STUDIO_EVENT_PAGE_ENTER,\n"
+             "    /* value: the studio_page_t that is no longer shown: covered by another\n"
+             "       page, closed, or stopped. Sent before the matching PAGE_ENTER. */\n"
+             "    STUDIO_EVENT_PAGE_LEAVE,\n"
+             "    STUDIO_EVENT_COUNT\n} studio_event_id_t;\n\n"
+             "typedef struct {\n"
+             "    studio_event_id_t id;\n"
+             "    /* A slider, arc or number input: its value. A switch or checkbox: 0 or\n"
+             "       1. A dropdown, roller or list: the row, from 0. A text input: the\n"
+             "       number of bytes in text. A button: 0. A page event: the page. */\n"
+             "    int32_t value;\n"
+             "    /* A text input: what was entered, valid until the handler returns.\n"
+             "       NULL for every other event. */\n"
+             "    const char *text;\n"
+             "    /* True while a slider or arc is being dragged: more reports follow,\n"
+             "       and the last one has held false. */\n"
+             "    bool held;\n"
+             "} studio_event_t;\n";
+    use.events = !events.isEmpty();
     header.replace("@DATA_TYPES@", types);
     header.replace("@DATA_API@",
                    use.textBytes
@@ -681,15 +807,21 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     QList<QByteArray> names;
     QByteArray registry = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n\n";
     QByteArray table = "const page_t *const studio_pages[] = {\n";
-    QByteArray ids = "#ifndef STUDIO_PAGES_H\n#define STUDIO_PAGES_H\n\n";
+    QByteArray ids = "#ifndef STUDIO_PAGES_H\n#define STUDIO_PAGES_H\n\n#include \"studio_page_ids.h\"\n\n";
+    QByteArray pageIds = "#ifndef STUDIO_PAGE_IDS_H\n#define STUDIO_PAGE_IDS_H\n\n"
+                         "/* The pages of this project, in the order of the design. A page keeps\n"
+                         "   its name for as long as it keeps its ID. */\n"
+                         "typedef enum {\n";
     for (const auto &page : pages) {
-        auto name = pageName(page.toObject()["id"].toString(), taken);
-        ids += "#define " + name.toUpper() + " " + QByteArray::number(names.size()) + "\n";
+        const auto id = page.toObject()["id"].toString();
+        auto name = pageName(id, taken);
+        pageIds += "    " + name.toUpper() + ", /* " + pageComment(id) + " */\n";
         registry += "extern const page_t " + name + ";\n";
         table += "    &" + name + ",\n";
         names.append(name);
     }
     ids += "#define INITIAL_PAGE " + names.at(initial).toUpper() + "\n\n";
+    files.insert("firmware/studio_page_ids.h", pageIds + "    STUDIO_PAGE_COUNT\n} studio_page_t;\n\n#endif\n");
     PageStrings strings;
     files.insert("firmware/pages/studio_pages.c", registry + "\n" + table + "};\n");
     for (int pi = 0; pi < pages.size(); ++pi) {
@@ -702,7 +834,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         QByteArray layout = "#include \"core/studio_layout.h\"\n#include \"pages/studio_pages.h\"\n";
         bool needsAssets = false;
         if (!widgets.isEmpty())
-            layout += "\nstatic const widget_t widgets[] = {\n";
+            layout += "\nstatic const widget_t " + names.at(pi) + "_widgets[] = {\n";
         QSet<QString> seen;
         QByteArray bindings;
         for (qsizetype row = 0; row < widgets.size(); ++row) {
@@ -735,7 +867,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 ww > 32767 || wh < 1 || wh > 32767 || opacity < 0 || opacity > 255 || radius < 0 ||
                 radius > 65535 || size < 1 || size > 128 || background.isEmpty() || foreground.isEmpty() ||
                 (!signal.isEmpty() && shown < 0) ||
-                (!binding.isEmpty() && (written < 0 || control || image)) ||
+                (!binding.isEmpty() && (written < 0 || (control && !acceptsContent(type)) || image)) ||
                 (!source.isEmpty() && (driven < 0 || !acceptsValue(type))) ||
                 (!event.isEmpty() && (reported < 0 || !reportsEvent(type))) || target < 0 ||
                 (!action.isEmpty() &&
@@ -744,7 +876,10 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                             QStringLiteral("页面 %1 的控件 %2 包含无效属性、绑定或动作。").arg(id, name));
             seen.insert(name);
             const auto packed =
-                image ? firmware::packImage(w, version == "8.4.0", media.compact) : firmware::PackedImage{};
+                image ? firmware::packImage(w, media.format) : firmware::PackedImage{};
+            if (image && (access == "read" || access == "readahead" || !w["videoId"].toString().isEmpty()))
+                media.largestBlock =
+                    qMax(media.largestBlock, qint64(packed.bytes.size() / (w["frames"].toArray().size() + 1)));
             const auto payload = image ? images.intern(packed.bytes, !w["frames"].toArray().isEmpty())
                                        : strings.reference(text);
             if (payload.isEmpty())
@@ -753,11 +888,14 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                 labels = true;
             firmware::collectGlyphs(w, widgets, points, sets);
             QByteArray flags = button ? "BUTTON" : image ? "IMAGE_ASSET" : "0";
-            if (packed.rgb565)
-                flags += " | IMAGE_RGB565";
+            if (packed.opaque)
+                flags += " | IMAGE_OPAQUE";
             if (w["initialHidden"].toBool())
                 flags += " | INITIAL_HIDDEN";
-            if (!binding.isEmpty())
+            // The rows of a list or a table and the values of a chart are a
+            // text data point in the format of the designed text.
+            const bool content = !binding.isEmpty() && acceptsContent(type);
+            if (!binding.isEmpty() && !content)
                 flags += " | BOUND_TEXT";
             if (!source.isEmpty())
                 flags += " | BOUND_VALUE";
@@ -769,7 +907,10 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
             };
             if (!signal.isEmpty())
                 bind(shown, "BIND_VISIBLE");
-            if (!binding.isEmpty()) {
+            if (content) {
+                bind(written, "BIND_CONTENT");
+                use.contents = true;
+            } else if (!binding.isEmpty()) {
                 const auto &point = points.at(written);
                 auto format = w["textFormat"].toString();
                 if (format.isEmpty())
@@ -812,8 +953,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
                           ", .radius = " + QByteArray::number(radius) + ",\n";
             layout += "        .opacity = " + QByteArray::number(opacity) + ", .flags = " + flags + ",\n";
             if (image && !w["frames"].toArray().isEmpty()) {
-                layout += "        .frame_count = " + QByteArray::number(w["frames"].toArray().size() + 1) +
-                          ", .frame_ms = " + QByteArray::number(w["frameMs"].toInt()) + ",\n";
+                layout += "        .target = " + QByteArray::number(w["frames"].toArray().size() + 1) +
+                          " /* frames */, .pixels = " + QByteArray::number(w["frameMs"].toInt()) +
+                          " /* ms per frame */,\n";
             } else if (!image) {
                 layout += "        .pixels = " + QByteArray::number(size) + ",\n";
                 if (action == "push")
@@ -841,14 +983,16 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         if (!widgets.isEmpty())
             layout += "};\n";
         if (!bindings.isEmpty())
-            layout += "\nstatic const binding_t bindings[] = {\n" + bindings + "};\n";
+            layout += "\nstatic const binding_t " + names.at(pi) + "_bindings[] = {\n" + bindings + "};\n";
         const auto &symbol = names.at(pi);
         layout +=
             "\nconst page_t " + symbol + " = {\n    .id = " + strings.reference(id) + ", .bg = " + bg + ",\n";
         if (!widgets.isEmpty())
-            layout += "    .widgets = widgets, .count = sizeof(widgets) / sizeof(widgets[0]),\n";
+            layout += "    .widgets = " + symbol + "_widgets, .count = sizeof(" + symbol + "_widgets) / sizeof(" +
+                      symbol + "_widgets[0]),\n";
         if (!bindings.isEmpty())
-            layout += "    .bindings = bindings, .binding_count = sizeof(bindings) / sizeof(bindings[0]),\n";
+            layout += "    .bindings = " + symbol + "_bindings, .binding_count = sizeof(" + symbol +
+                      "_bindings) / sizeof(" + symbol + "_bindings[0]),\n";
         layout += "};\n";
         files.insert("firmware/pages/" + QString::fromLatin1(symbol) + ".c", layout);
     }
@@ -858,8 +1002,19 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     media.readAhead = readAhead && media.assetFile > 0;
     media.inPlace = inPlace && media.assetFile > 0;
     if (!emitRuntime(files, controls, buttons, labels, media.images, sequences, media.assetFile > 0,
-                     media.readAhead, inPlace, use, video, error))
+                     media.readAhead, inPlace, use, video, media.format, error))
         return false;
+    auto compat = load("studio_lvgl.h.in");
+    if (compat.isEmpty())
+        return fail(error, QStringLiteral("缺少固件代码模板。"));
+    files.insert("firmware/core/studio_lvgl.h", compat.replace("@MAJOR@", version.left(1).toLatin1()));
+    files.insert("firmware/core/studio_check.h",
+                 firmware::lvglCheck({version, controls, labels, buttons, media.images, !media.videos.isEmpty(),
+                                      media.format},
+                                     media.largestBlock, project["target"].toObject()["colorDepth"].toInt()));
+    files.insert("firmware/core/studio_lv_conf.h",
+                 firmware::lvglConfig({version, controls, labels, buttons, media.images,
+                                       !media.videos.isEmpty(), media.format}));
     if ((labels || !controls.isEmpty()) && !emitFonts(sets, fontPath, files, error))
         return false;
     if (!images.write(files, simulatorAssets, error))
@@ -895,6 +1050,38 @@ bool exportSimulatorFirmware(const QJsonObject &project, const QString &outputDi
     return true;
 }
 
+bool exportTargets(const QJsonObject &project, const QString &outputDir, QString *error,
+                   const QString &fontPath) {
+    const auto names = targetNames(project);
+    if (names.isEmpty())
+        return exportFirmware(project, outputDir, error, fontPath);
+    if (error)
+        error->clear();
+    if (outputDir.trimmed().isEmpty())
+        return fail(error, QStringLiteral("请选择独立的导出目录。"));
+    const auto issue = targetsError(project);
+    if (!issue.isEmpty())
+        return fail(error, issue);
+    // Each target is a delivery of its own in a folder of its own. Files
+    // beside them would be mistaken for part of one, or lost track of.
+    QDir out(outputDir);
+    if (out.exists() && !out.entryList(QDir::Files | QDir::Hidden | QDir::System).isEmpty())
+        return fail(error, QStringLiteral("有多个导出目标时，导出目录里只能有各目标的子目录。请选择空目录。"));
+    QStringList done;
+    for (const auto &name : names) {
+        QString reason;
+        if (exportFirmware(targetProject(project, name), out.filePath(name), &reason, fontPath)) {
+            done.append(name);
+            continue;
+        }
+        reason = QStringLiteral("导出目标 ") + name + QStringLiteral("：") + reason;
+        if (!done.isEmpty())
+            reason += QStringLiteral("\n已写出的目标：") + done.join(QStringLiteral("、"));
+        return fail(error, reason);
+    }
+    return true;
+}
+
 bool exportFirmware(const QJsonObject &project, const QString &outputDir, QString *error,
                     const QString &fontPath) {
     if (error)
@@ -926,7 +1113,7 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
     QString notes =
         QStringLiteral(
             "# LVGL %1 交付清单\n\n将 firmware 目录内的文件复制到独立 UI 目录。"
-            "请将 firmware 加入头文件搜索路径，按 ui_sources.txt 逐项编译所有 C 文件（C11）。\n"
+            "请将 firmware 加入头文件搜索路径，按 ui_sources.txt 逐项编译所有 C 文件，或者只编译 studio_ui_all.c 这一个文件（二选一）。代码是标准 C99，不依赖编译器扩展。\n"
             "CMake 可 include(firmware/ui_sources.cmake)，使用 STUDIO_UI_SOURCES 与 STUDIO_UI_INCLUDE_DIR。\n"
             "从旧版升级时从工程移除单文件 studio_ui.c，保留 studio_ui.h 调用方式。不要同时编译两个版本。\n"
             "平台同步、业务逻辑与手写代码放在生成目录之外。需要映射到外部 Flash 时可由构建系统定义 "
@@ -948,18 +1135,33 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
         if (old.startsWith("firmware/") && !files.contains(old))
             notes += QStringLiteral("- 移除  %1（请同步移出固件编译列表）\n").arg(old);
     if (media.images) {
-        if (media.compact)
-            notes += QStringLiteral("\n全不透明的图片和动图使用小端 RGB565，每像素 2 字节。"
-                                    "含透明像素或控件透明度低于 255 时，整段保留透明通道。");
+        const auto &format = media.format;
+        const auto bytes = [](firmware::Pixels pixels) { return QString::number(firmware::pixelBytes(pixels)); };
+        if (format.separateOpaque)
+            notes += QStringLiteral("\n全不透明的图片和动图使用%1，每像素 %2 字节。"
+                                    "含透明像素或控件透明度低于 255 时使用%3，每像素 %4 字节。")
+                         .arg(pixelLayout(format.opaque, format.v8), bytes(format.opaque),
+                              pixelLayout(format.alpha, format.v8), bytes(format.alpha));
         else
-            notes += QStringLiteral("\n本工程按原生精度保存所有图片、动图和常规接口提交的视频帧。");
-        if (project["lvgl"] == "8.4.0")
-            notes += QStringLiteral("透明格式为 RGB565 加逐像素透明度。请在 lv_conf.h 设置 "
-                                    "LV_COLOR_DEPTH 为 16、LV_COLOR_16_SWAP 为 0。\n");
-        else
-            notes += media.compact
-                         ? QStringLiteral("透明格式为 BGRA8888。请启用 RGB565 和 ARGB8888 绘制支持。\n")
-                         : QStringLiteral("图片使用 BGRA8888 字节顺序。请启用 ARGB8888 绘制支持。\n");
+            notes += QStringLiteral("\n本工程的所有图片、动图和常规接口提交的视频帧都使用%1，每像素 %2 字节。")
+                         .arg(pixelLayout(format.alpha, format.v8), bytes(format.alpha));
+        if (format.v8) {
+            notes += QStringLiteral("请在 lv_conf.h 设置 LV_COLOR_DEPTH 为 16、LV_COLOR_16_SWAP 为 0。\n");
+        } else {
+            QStringList support;
+            for (const auto pixels : {format.opaque, format.alpha}) {
+                // RGB565A8 is drawn as RGB565 through a mask.
+                const auto name = pixels == firmware::Pixels::Rgb565A8
+                                      ? QStringLiteral("LV_DRAW_SW_SUPPORT_RGB565")
+                                      : "LV_DRAW_SW_SUPPORT_" + QString::fromLatin1(pixelMacro(pixels).mid(14));
+                if ((pixels == format.alpha || format.separateOpaque) && !support.contains(name))
+                    support.append(name);
+            }
+            if (!media.videos.isEmpty() && !support.contains("LV_DRAW_SW_SUPPORT_RGB565"))
+                support.append("LV_DRAW_SW_SUPPORT_RGB565");
+            notes += QStringLiteral("软件渲染时请在 lv_conf.h 保持 %1 为 1，否则无法编译。\n")
+                         .arg(support.join("、"));
+        }
     }
     if (media.assetFile > 0)
         notes +=
@@ -1010,6 +1212,16 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                                           "不另外申请内存，读取失败时画面可能出现半帧，下一次定时重读。")
                          : QStringLiteral("换帧时临时申请一帧，完整读入后再更新画面，"
                                           "申请或读取失败时保留上一帧。"));
+    notes += QStringLiteral(
+        "\n## LVGL 配置裁剪（可选）\n\n"
+        "firmware/core/studio_lv_conf.h 列出本工程页面实际用到的 LVGL 开关，其余的控件、布局和主题全部关掉，"
+        "它们的代码就不会编进固件。在板端 lv_conf.h 的最后一行（结尾的 #endif 之前）加上：\n\n"
+        "~~~c\n#include \"core/studio_lv_conf.h\"\n~~~\n\n"
+        "- LVGL 源文件的头文件搜索路径里也要有 firmware 目录。\n"
+        "- 不加这一行，行为和以前完全一样。\n"
+        "- 页面增删控件后这个文件会随导出更新，LVGL 需要整体重新编译一次。\n"
+        "- 自己的代码另外创建了 LVGL 对象（例如自己画的图表）时，在这一行之后把需要的开关重新设为 1。\n"
+        "- 主题被关掉是因为生成的代码逐个对象设置样式，与编辑器预览一致，不依赖主题。\n");
     notes += integration;
     notes += QStringLiteral("\n初始化 LVGL 后调用 studio_start，在 UI 循环中调用 studio_process。"
                             "按 studio_ui.h 配置平台回调，使用 studio_post 投递数据与页面请求。"
@@ -1024,14 +1236,16 @@ bool exportFirmware(const QJsonObject &project, const QString &outputDir, QStrin
                                 "studio_video_frame_rgb565(token, pixels, width * height * 2)。"
                                 "frame_bytes 仍表示原接口 studio_video_frame 的输入字节数。"
                                 "两种入口在 UI 任务中同步复制。直接提交 RGB565 时每像素保存 2 字节。\n");
-        if (media.compact)
-            notes += QStringLiteral("原接口提交全不透明画面且控件透明度为 255 时，也按每像素 2 字节保存。\n");
+        if (media.format.separateOpaque)
+            notes += QStringLiteral("原接口提交全不透明画面且控件透明度为 255 时，转成%1保存，每像素 %2 字节。\n")
+                         .arg(pixelLayout(media.format.opaque, media.format.v8))
+                         .arg(firmware::pixelBytes(media.format.opaque));
         notes += QStringLiteral("\n在 UI 任务内，先调用 studio_process，再调用下例的 pump_video。"
                                 "解码器按报告的宽高输出逐行紧密排列的%1，字节数为 frame_bytes。"
                                 "解码帧应携带原始请求的 token，切页或隐藏后过期帧会被拒绝。"
                                 "三个 board_ 函数由板端实现。board_select 收到空 ID 时停止播放，"
                                 "board_take_frame 在没有可用帧时立即返回 NULL。\n\n")
-                     .arg(project["lvgl"] == "8.4.0" ? "小端 RGB565 + A8" : "BGRA8888");
+                     .arg(pixelLayout(media.format.alpha, media.format.v8));
         notes += QStringLiteral(R"(~~~c
 #include "studio_ui.h"
 void board_select(const char *id, uint32_t token, uint16_t width, uint16_t height);

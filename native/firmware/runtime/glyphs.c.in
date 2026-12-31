@@ -31,8 +31,8 @@ bool studio_describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
     out->bpp = 8;
 #else
     out->format = LV_FONT_GLYPH_FORMAT_A8;
-    out->gid.index = cp;
-    out->stride = g->width;
+    STUDIO_GLYPH_CODE(out) = cp;
+    STUDIO_GLYPH_STRIDE(out, g->width);
 #endif
     return true;
 }
@@ -45,13 +45,19 @@ const uint8_t *studio_glyph_bitmap(const lv_font_t *font, uint32_t cp)
     return g ? set->pixels + g->offset : NULL;
 }
 #else
+#if STUDIO_GLYPH_CALLBACK_HAS_CODE
+const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, uint32_t cp, lv_draw_buf_t *buffer)
+{
+#else
 const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer)
 {
+    const uint32_t cp = STUDIO_GLYPH_CODE(info);
+#endif
     const glyph_set_t *set = info->resolved_font->dsc;
-    const glyph_t *g = lookup(info->resolved_font, info->gid.index);
+    const glyph_t *g = lookup(info->resolved_font, cp);
     if (!g) return NULL;
     const uint8_t *src = set->pixels + g->offset;
-    if (info->req_raw_bitmap) return src;
+    if (STUDIO_GLYPH_RAW(info)) return src;
     if (!buffer || buffer->header.stride < g->width ||
         buffer->data_size < (size_t)buffer->header.stride * g->height) return NULL;
     for (uint16_t y = 0; y < g->height; ++y)

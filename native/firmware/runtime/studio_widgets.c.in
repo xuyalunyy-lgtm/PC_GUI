@@ -74,7 +74,7 @@ void studio_page_sequences(frame_t *entry, bool resume)
     const uint32_t now = lv_tick_get();
     for (uint16_t i = 0; i < page->count; ++i) {
         const widget_t *w = &page->widgets[i];
-        if (!(w->flags & IMAGE_ASSET) || w->frame_count <= 1) continue;
+        if (!(w->flags & IMAGE_ASSET) || w->target <= 1) continue;
         lv_obj_t *obj = lv_obj_get_child(entry->root, i);
 #if LVGL_VERSION_MAJOR == 8
         studio_sequence_t *seq = (studio_sequence_t *)(uintptr_t)lv_img_get_src(obj);
@@ -109,13 +109,14 @@ static bool create_widget(lv_obj_t *root, const widget_t *w)
         else
 #endif
 #if defined(STUDIO_USE_SEQUENCE) && STUDIO_USE_SEQUENCE
-        if (w->frame_count > 1)
+        if (w->target > 1) /* frames */
             obj = studio_create_sequence_format(root, w->x, w->y, w->width, w->height, w->opacity,
-                                                w->data, w->frame_count, w->frame_ms, w->flags & IMAGE_RGB565);
+                                                w->data, w->target, w->pixels,
+                                                STUDIO_IMAGE_PIXELS(w->flags & IMAGE_OPAQUE));
         else
 #endif
             obj = studio_create_image_format(root, w->x, w->y, w->width, w->height, w->opacity,
-                                             w->data, w->flags & IMAGE_RGB565);
+                                             w->data, STUDIO_IMAGE_PIXELS(w->flags & IMAGE_OPAQUE));
     } else
 #endif
 #ifdef STUDIO_USE_CONTROLS
@@ -136,6 +137,13 @@ static bool create_widget(lv_obj_t *root, const widget_t *w)
 #endif
     return true;
 }
+
+#ifdef STUDIO_HAS_CONTENT_BINDING
+void studio_widget_content(lv_obj_t *obj, const widget_t *w, const char *text)
+{
+    studio_advanced_content(obj, w->kind, text, w->width, w->fg);
+}
+#endif
 
 #ifdef STUDIO_HAS_VALUE_BINDING
 void studio_widget_value(lv_obj_t *obj, const widget_t *w, int32_t value)
@@ -185,6 +193,10 @@ lv_obj_t *studio_build_page(uint16_t index)
     lv_obj_set_size(root, STUDIO_WIDTH, STUDIO_HEIGHT);
     lv_obj_set_style_bg_color(root, lv_color_hex(page->bg), 0);
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    /* Hidden while it is put together: LVGL then skips marking the screen
+       dirty for each of the hundreds of property writes a page takes. The
+       page is shown, and drawn once, when all of it is in place. */
+    lv_obj_add_flag(root, LV_OBJ_FLAG_HIDDEN);
     for (uint16_t i = 0; i < page->count; ++i) {
         if (!create_widget(root, &page->widgets[i])) {
             destroy_obj(root);
@@ -205,5 +217,6 @@ lv_obj_t *studio_build_page(uint16_t index)
 #endif
     /* Everything the data center already knows, before the first draw. */
     studio_bind_page(root, page, NULL);
+    lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     return root;
 }

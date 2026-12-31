@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QString>
 #include <cstring>
 
 namespace studio {
@@ -24,6 +25,11 @@ inline QByteArray literal(const QByteArray &utf8) {
         }
     }
     return result + '"';
+}
+
+// A string literal that may stand inside a C comment.
+inline QByteArray pageComment(const QString &id) {
+    return literal(id.toUtf8()).replace("*/", "*\\057").replace("/*", "/\\052");
 }
 
 constexpr qsizetype initializerSize(qsizetype count) {
@@ -54,22 +60,18 @@ inline void appendByteArray(QByteArray &source, const QByteArray &bytes) {
 // Packed words keep large assets cheap to tokenize. The generated firmware
 // targets little-endian LVGL. Only the very last word can contain padding.
 // Image and animation strides still use the exact, unpadded pixel counts.
-constexpr qsizetype wordThreshold = 4096;
-
-inline QByteArray imageElement(qsizetype count) {
-    return count < wordThreshold ? "uint8_t" : "uint64_t";
+// Words also give every image the alignment LVGL wants, in standard C99.
+inline QByteArray imageElement(qsizetype) {
+    return "uint64_t";
 }
 
 inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels) {
     QByteArray out = "#include <stdint.h>\n#include \"port/studio_storage.h\"\n\n";
     const auto bytes = pixels.size();
-    if (bytes < wordThreshold) {
-        out += "_Alignas(4) STUDIO_ASSET_STORAGE const uint8_t " + symbol + "[] = {";
-        appendByteArray(out, pixels);
-        out += "};\n";
-        return out;
-    }
-    out += "#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__\n"
+    // Compilers name their byte order differently. studio_start checks the
+    // ones that name none.
+    out += "#if (defined(__BYTE_ORDER__) && __BYTE_ORDER__ != __ORDER_LITTLE_ENDIAN__) || \\\n"
+           "    defined(__ARMEB__) || defined(__BIG_ENDIAN__) || (defined(__LITTLE_ENDIAN__) && !__LITTLE_ENDIAN__)\n"
            "#error \"Generated LVGL assets require a little-endian target\"\n#endif\n"
            "STUDIO_ASSET_STORAGE const uint64_t " +
            symbol + "[] = {\n";
@@ -97,8 +99,10 @@ inline QByteArray imageSource(const QByteArray &symbol, const QByteArray &pixels
             *dest++ = '\n';
     }
     Q_ASSERT(dest == out.constData() + out.size());
-    out += "};\n_Static_assert(sizeof(" + symbol + ") == " + QByteArray::number(words * 8) +
-           ", \"Incomplete pixel array\");\n";
+    // An array of negative size when the initializer is incomplete: C99 has
+    // no static assertion.
+    out += "};\ntypedef char " + symbol + "_complete[sizeof(" + symbol + ") == " + QByteArray::number(words * 8) +
+           " ? 1 : -1];\n";
     return out;
 }
 } // namespace studio

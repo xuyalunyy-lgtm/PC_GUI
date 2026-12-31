@@ -54,11 +54,12 @@ studio_status_t studio_data_set_text(studio_data_t id, const char *text)
     if ((unsigned)id >= STUDIO_DATA_COUNT || !text) return STUDIO_INVALID;
     const data_point_t *point = &studio_points[id];
     if (point->type != DATA_TEXT) return STUDIO_INVALID;
+    const size_t capacity = (size_t)point->maximum;
     size_t length = 0;
-    while (length <= point->capacity && text[length]) ++length;
-    if (length > point->capacity) return STUDIO_INVALID;
+    while (length <= capacity && text[length]) ++length;
+    if (length > capacity) return STUDIO_INVALID;
     if (!studio_ctx.host) return STUDIO_INVALID;
-    char *stored = studio_ctx.text + point->offset;
+    char *stored = studio_ctx.text + point->minimum;
     data_lock();
     const bool changed = data_differs((uint8_t)id, !memcmp(stored, text, length + 1));
     if (changed) memcpy(stored, text, length + 1);
@@ -68,7 +69,7 @@ studio_status_t studio_data_set_text(studio_data_t id, const char *text)
 
 bool studio_data_text(uint8_t id, char *out)
 {
-    const char *stored = studio_ctx.text + studio_points[id].offset;
+    const char *stored = studio_ctx.text + studio_points[id].minimum;
     data_lock();
     const bool known = studio_ctx.state[id] & DATA_KNOWN;
     if (known) memcpy(out, stored, strlen(stored) + 1);

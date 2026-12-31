@@ -1,5 +1,6 @@
 #include "studio_ui.h"
 
+#include <math.h>
 #undef NDEBUG
 #include <assert.h>
 #include <string.h>
@@ -71,9 +72,34 @@ static void wake(void *context) {
     assert(!locked);
     ++wakeups;
 }
+/* Which page is shown: the same handlers, kept apart from what the user did. */
+static unsigned entered_pages, left_pages, pings;
+static int32_t shown_page = -1, left_page = -1;
+static int token;
+static void on_ping(void *context, const studio_event_t *event) {
+    /* The handler of one event runs before the one for all events. */
+    assert(context == &token && event->id == STUDIO_EVENT_PING && last.id != STUDIO_EVENT_PING);
+    ++pings;
+}
 static void on_event(void *context, const studio_event_t *event) {
-    (void)context;
-    assert(!locked && event->id < STUDIO_EVENT_COUNT);
+    assert(!locked && event->id < STUDIO_EVENT_COUNT && context == &token);
+    assert(studio_process() == STUDIO_BUSY && studio_stop() == STUDIO_BUSY);
+    if (event->id == STUDIO_EVENT_PAGE_LEAVE) {
+        ++left_pages;
+        left_page = event->value;
+        return;
+    }
+    if (event->id == STUDIO_EVENT_PAGE_ENTER) {
+        /* A page is left before the next one is entered. */
+        assert(left_pages == entered_pages && !event->text && !event->held);
+        ++entered_pages;
+        shown_page = event->value;
+        assert(studio_current_page() == (uint16_t)shown_page);
+        /* Data written here is on the page before it is drawn. */
+        if (shown_page == STUDIO_PAGE_CHILD)
+            assert(studio_data_set(STUDIO_DATA_SPEED, 78) == STUDIO_OK);
+        return;
+    }
     last = *event;
     last.text = NULL;
     if (event->text) {
@@ -92,6 +118,67 @@ static void on_event(void *context, const studio_event_t *event) {
         if (event->id == STUDIO_EVENT_POWER)
             assert(studio_data_set(STUDIO_DATA_POWER, 1) == STUDIO_OK);
     }
+}
+
+/* What the widgets of the page "live" show. */
+static uint32_t child_count(lv_obj_t *obj) {
+#if LVGL_VERSION_MAJOR == 8
+    return lv_obj_get_child_cnt(obj);
+#else
+    return lv_obj_get_child_count(obj);
+#endif
+}
+static const char *row_text(lv_obj_t *list, int row) {
+#if LVGL_VERSION_MAJOR == 8
+    return lv_list_get_btn_text(list, lv_obj_get_child(list, row));
+#else
+    return lv_list_get_button_text(list, lv_obj_get_child(list, row));
+#endif
+}
+static unsigned table_rows(lv_obj_t *table) {
+#if LVGL_VERSION_MAJOR == 8
+    return lv_table_get_row_cnt(table);
+#else
+    return lv_table_get_row_count(table);
+#endif
+}
+static unsigned table_columns(lv_obj_t *table) {
+#if LVGL_VERSION_MAJOR == 8
+    return lv_table_get_col_cnt(table);
+#else
+    return lv_table_get_column_count(table);
+#endif
+}
+/* The value a meter or a scale points at, in its range of 0 to 100. */
+static int gauge_value(lv_obj_t *gauge) {
+#if LVGL_VERSION_MAJOR == 8
+    const lv_meter_indicator_t *indicator = _lv_ll_get_head(&((lv_meter_t *)gauge)->indicator_ll);
+    return indicator->end_value;
+#else
+    lv_obj_t *part = lv_obj_get_child(gauge, 0);
+    if (lv_obj_check_type(part, &lv_arc_class))
+        return (int)lv_arc_get_angle_end(part) * 100 / 270;
+    /* The needle is a line from the centre: its length does not change, its
+       direction does. 135 degrees is 0, and 270 more are 100. */
+#if STUDIO_LVGL_BEFORE(9, 2)
+    const lv_point_precise_t *ends = ((lv_line_t *)part)->point_array; /* no getter yet */
+#else
+    const lv_point_precise_t *ends = lv_line_get_points(part);
+#endif
+    const double dx = (double)(ends[1].x - ends[0].x), dy = (double)(ends[1].y - ends[0].y);
+    const double turn = atan2(dy, dx) * 180.0 / 3.14159265358979 - 135.0;
+    return (int)((turn < -1.0 ? turn + 360.0 : turn) * 100.0 / 270.0 + 0.5);
+#endif
+}
+/* A needle ends on a whole pixel. */
+static bool about(int value, int expected) {
+    return value - expected <= 3 && expected - value <= 3;
+}
+
+static void enter_child(void *context, const studio_event_t *event) {
+    (void)context;
+    if (event->value == STUDIO_PAGE_HOME)
+        assert(studio_post(STUDIO_PUSH, STUDIO_PAGE_CHILD) == STUDIO_OK);
 }
 
 static lv_obj_t *page;
@@ -131,13 +218,19 @@ int main(void) {
     lv_display_set_flush_cb(display, flush);
     lv_obj_t *host = lv_display_get_screen_active(display);
 #endif
-    const studio_port_t port = {
-        .lock = lock, .unlock = unlock, .is_ui_thread = in_ui, .wake = wake, .on_event = on_event};
-    /* Nothing is accepted before start. */
+    /* A critical section alone is a complete port. */
+    const studio_port_t port = {.lock = lock, .unlock = unlock, .is_ui_thread = in_ui, .wake = wake};
+    const studio_port_t half = {.lock = lock};
+    assert(studio_start(host, &half) == STUDIO_INVALID);
+    /* Nothing is accepted before start, except who listens. */
     assert(studio_data_set(STUDIO_DATA_SPEED, 1) == STUDIO_INVALID);
     assert(studio_data_set_text(STUDIO_DATA_TITLE, "x") == STUDIO_INVALID);
+    assert(studio_on(STUDIO_EVENT_COUNT, on_ping, NULL) == STUDIO_INVALID);
+    assert(studio_on(STUDIO_EVENT_PING, on_ping, &token) == STUDIO_OK);
+    assert(studio_on_any(on_event, &token) == STUDIO_OK);
     assert(studio_start(host, &port) == STUDIO_OK);
     page = lv_obj_get_child(host, 0);
+    assert(entered_pages == 1 && !left_pages && shown_page == STUDIO_PAGE_HOME && !events);
 
     /* Until a data point is set, every widget shows what was designed. */
     process();
@@ -303,7 +396,7 @@ int main(void) {
     assert(events == 11 && last.id == STUDIO_EVENT_ENTERED && last.value == 5 && !strcmp(entered, "42 dB"));
     /* A plain button, and data written from inside the callback. */
     send(at(PING), LV_EVENT_CLICKED);
-    assert(events == 12 && last.id == STUDIO_EVENT_PING && last.value == 0);
+    assert(events == 12 && last.id == STUDIO_EVENT_PING && last.value == 0 && pings == 1);
     process();
     assert(!strcmp(text_of(READING), "v 7.7 km/h"));
     /* A hidden control reports nothing. */
@@ -318,9 +411,12 @@ int main(void) {
     assert(studio_data_set(STUDIO_DATA_POWER, 1) == STUDIO_OK);
     process();
     assert(studio_stack_size() == 2 && studio_current_page() == studio_page_index("child"));
-    /* A new page starts with what the data center knows. */
+    assert(studio_page_index("child") == STUDIO_PAGE_CHILD && studio_page_index("home") == STUDIO_PAGE_HOME);
+    assert(entered_pages == 2 && left_pages == 1 && left_page == STUDIO_PAGE_HOME && shown_page == STUDIO_PAGE_CHILD);
+    /* A new page starts with what the data center knows, and with what the
+       handler of its PAGE_ENTER wrote: no pass in between shows the old 77. */
     lv_obj_t *child = lv_obj_get_child(host, -1); /* the popup of the dropdown is a child of the screen too */
-    assert(!strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(child, 0), 0)), "77"));
+    assert(!strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(child, 0), 0)), "78"));
     assert(!lv_obj_has_flag(lv_obj_get_child(child, 2), LV_OBJ_FLAG_HIDDEN));
     /* The page below is left alone while it is not shown... */
     assert(studio_data_set(STUDIO_DATA_SPEED, 123) == STUDIO_OK);
@@ -336,6 +432,7 @@ int main(void) {
     assert(studio_post(STUDIO_BACK, 0) == STUDIO_OK);
     process();
     assert(studio_stack_size() == 1 && page == lv_obj_get_child(host, 0));
+    assert(entered_pages == 3 && left_pages == 2 && left_page == STUDIO_PAGE_CHILD && shown_page == STUDIO_PAGE_HOME);
     assert(!strcmp(text_of(READING), "v 12.3 km/h") && !strcmp(text_of(NAME), "later"));
     assert(lv_bar_get_value(at(GAUGE)) == 15 && lv_bar_get_value(at(VOLUME)) == 15 && checked(TOGGLE));
     assert(events == 13);
@@ -365,14 +462,79 @@ int main(void) {
     assert(events == 4 && !last.held && last.value == 60 && lv_bar_get_value(at(VOLUME)) == 40);
     reject_edit = false;
 
-    /* Stop forgets the values. The next start shows the design again. */
+    /* The rows of a list and a table, the values of a chart and the needle
+       of a meter come from data points too. */
+    assert(studio_post(STUDIO_PUSH, STUDIO_PAGE_LIVE) == STUDIO_OK);
+    process();
+    lv_obj_t *live = lv_obj_get_child(host, -1);
+    lv_obj_t *feed = lv_obj_get_child(live, 0), *grid = lv_obj_get_child(live, 1);
+    lv_obj_t *trend = lv_obj_get_child(live, 2), *needle = lv_obj_get_child(live, 3);
+    lv_obj_t *ring = lv_obj_get_child(live, 4);
+    assert(studio_current_page() == STUDIO_PAGE_LIVE && child_count(feed) == 2);
+    assert(lv_chart_get_point_count(trend) == 3 && about(gauge_value(needle), 40) && gauge_value(ring) == 40);
+    assert(studio_data_set(STUDIO_DATA_LEVEL, 80) == STUDIO_OK);
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "A\nB\nC") == STUDIO_OK);
+    assert(studio_data_set_text(STUDIO_DATA_CELLS, "x\ty\tz\nq") == STUDIO_OK);
+    assert(studio_data_set_text(STUDIO_DATA_SERIES, "5, 6,7,8") == STUDIO_OK);
+    process();
+    assert(about(gauge_value(needle), 80) && gauge_value(ring) == 80);
+    assert(child_count(feed) == 3 && !strcmp(row_text(feed, 2), "C"));
+    assert(table_columns(grid) == 3 && table_rows(grid) == 2 && !strcmp(lv_table_get_cell_value(grid, 0, 2), "z"));
+    assert(!strcmp(lv_table_get_cell_value(grid, 1, 0), "q") && !strcmp(lv_table_get_cell_value(grid, 1, 2), ""));
+    assert(lv_chart_get_point_count(trend) == 4);
+    /* The row the user chose stays chosen when the rows change. */
+    events = 0;
+    send(lv_obj_get_child(feed, 1), LV_EVENT_CLICKED);
+    assert(events == 1 && last.id == STUDIO_EVENT_PICKED && last.value == 1);
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "A\nB2\nC\nD") == STUDIO_OK);
+    assert(studio_data_set_text(STUDIO_DATA_CELLS, "only") == STUDIO_OK);
+    process();
+    assert(child_count(feed) == 4 && !strcmp(row_text(feed, 1), "B2"));
+    assert(lv_obj_has_state(lv_obj_get_child(feed, 1), LV_STATE_CHECKED) &&
+           !lv_obj_has_state(lv_obj_get_child(feed, 0), LV_STATE_CHECKED));
+    send(lv_obj_get_child(feed, 3), LV_EVENT_CLICKED);
+    assert(events == 2 && last.value == 3);
+    assert(table_columns(grid) == 1 && table_rows(grid) == 1 && !strcmp(lv_table_get_cell_value(grid, 0, 0), "only"));
+    /* Text that a chart cannot show leaves it as it was. */
+    assert(studio_data_set_text(STUDIO_DATA_SERIES, "1,x") == STUDIO_OK);
+    assert(studio_data_set_text(STUDIO_DATA_ROWS, "") == STUDIO_OK);
+    process();
+    assert(lv_chart_get_point_count(trend) == 4 && child_count(feed) == 1);
+    assert(studio_post(STUDIO_BACK, 0) == STUDIO_OK);
+    process();
+    assert(studio_stack_size() == 1 && page == lv_obj_get_child(host, 0));
+    entered_pages -= 2;
+    left_pages -= 2;
+
+    /* Stop forgets the values, not who listens. The next start shows the
+       design again. */
     assert(studio_stop() == STUDIO_OK);
+    assert(entered_pages == 3 && left_pages == 3 && left_page == STUDIO_PAGE_HOME);
     assert(studio_data_set(STUDIO_DATA_SPEED, 1) == STUDIO_INVALID);
     assert(studio_start(host, &port) == STUDIO_OK);
     page = lv_obj_get_child(host, 0);
+    assert(entered_pages == 4 && left_pages == 3);
     assert(!strcmp(text_of(READING), "design") && lv_bar_get_value(at(GAUGE)) == 5 && !checked(TOGGLE));
-    /* Without the callback the controls still work. */
+    events = pings = 0;
+    send(at(PING), LV_EVENT_CLICKED);
+    assert(events == 1 && pings == 1);
+    /* One handler per event: the last one registered, or none. */
+    assert(studio_on(STUDIO_EVENT_PING, NULL, NULL) == STUDIO_OK);
+    send(at(PING), LV_EVENT_CLICKED);
+    assert(events == 2 && pings == 1);
+    /* A request made by a handler while the UI starts is kept. */
     assert(studio_stop() == STUDIO_OK);
+    assert(studio_on(STUDIO_EVENT_PAGE_ENTER, enter_child, NULL) == STUDIO_OK);
+    assert(studio_start(host, &port) == STUDIO_OK && studio_stack_size() == 1);
+    assert(studio_on(STUDIO_EVENT_PAGE_ENTER, NULL, NULL) == STUDIO_OK);
+    process();
+    assert(studio_stack_size() == 2 && shown_page == STUDIO_PAGE_CHILD);
+    /* The value written when the child was entered is on it at once. */
+    child = lv_obj_get_child(host, -1);
+    assert(!strcmp(lv_label_get_text(lv_obj_get_child(lv_obj_get_child(child, 0), 0)), "78"));
+    /* Without any handler the controls still work. */
+    assert(studio_stop() == STUDIO_OK);
+    assert(studio_on_any(NULL, NULL) == STUDIO_OK);
     assert(studio_start(host, NULL) == STUDIO_OK);
     page = lv_obj_get_child(host, 0);
     events = 0;

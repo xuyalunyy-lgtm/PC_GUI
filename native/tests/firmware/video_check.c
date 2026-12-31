@@ -76,6 +76,13 @@ static studio_video_t current(const char *id, uint16_t poster) {
 
 static void show_blue(studio_video_t target) {
     uint8_t pixels[32 * STUDIO_VIDEO_BYTES_PER_PIXEL] = {0};
+#ifdef TEST_STUDIO_PLANAR
+    /* RGB565A8 of LVGL 9: 32 colours, then their 32 alpha bytes. */
+    for (size_t i = 0; i < 32; ++i) {
+        pixels[i * 2] = 31;
+        pixels[64 + i] = 255;
+    }
+#else
     for (size_t i = 0; i < sizeof pixels; i += STUDIO_VIDEO_BYTES_PER_PIXEL) {
         pixels[i] = STUDIO_VIDEO_BYTES_PER_PIXEL == 3 ? 31 : 254;
 #if LVGL_VERSION_MAJOR == 9
@@ -84,6 +91,7 @@ static void show_blue(studio_video_t target) {
 #endif
         pixels[i + STUDIO_VIDEO_BYTES_PER_PIXEL - 1] = 255;
     }
+#endif
     assert(studio_video_frame(target.token, pixels, sizeof pixels - 1) == STUDIO_INVALID);
     assert(studio_video_frame(target.token, pixels, sizeof pixels) == STUDIO_OK);
     memset(pixels, 0, sizeof pixels); /* decoded buffer immediately reused */
@@ -103,11 +111,21 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
 #if LVGL_VERSION_MAJOR == 9
     assert(poster[0] == 3 && poster[1] == 2 && poster[2] == 253 && poster[3] == 255);
 #endif
+#elif defined(TEST_STUDIO_RGB888)
+    /* Opaque posters and frames keep 8-bit channels, three bytes a pixel. */
+    const uint32_t storage = 96;
+    assert(image->header.cf == LV_COLOR_FORMAT_RGB888 && poster[0] == 3 && poster[1] == 2 && poster[2] == 253);
 #else
     const uint32_t storage = 64;
 #endif
     assert(image->data_size == storage);
     show_blue(target);
+#ifdef TEST_STUDIO_RGB888
+    assert(image->header.cf == LV_COLOR_FORMAT_RGB888 && image->data[0] == 254 && image->data[1] == 2 &&
+           image->data[2] == 3 && image->data[3] == 254);
+#elif defined(TEST_STUDIO_PLANAR)
+    assert(image->header.cf == LV_COLOR_FORMAT_RGB565 && image->data[0] == 31 && image->data[1] == 0);
+#endif
 #ifdef TEST_STUDIO_READ
     /* A frame that fits is stored where the poster was read to. */
     const unsigned before = reads;
@@ -127,6 +145,11 @@ static void test_formats(lv_obj_t *host, studio_video_t target) {
     assert(studio_video_frame(target.token, transparent, sizeof transparent) == STUDIO_OK);
     assert(image->data_size == sizeof transparent);
     assert(image->data[sizeof transparent - 1] == 127);
+#ifdef TEST_STUDIO_PLANAR
+    assert(image->header.cf == LV_COLOR_FORMAT_RGB565A8 && image->header.stride == 16);
+#elif LVGL_VERSION_MAJOR == 9
+    assert(image->header.cf == LV_COLOR_FORMAT_ARGB8888 && image->header.stride == 32);
+#endif
 #ifndef TEST_STUDIO_NATIVE
     assert(image->data != poster); /* larger than the RGB565 poster */
 #endif

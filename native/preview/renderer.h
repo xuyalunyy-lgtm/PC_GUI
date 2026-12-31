@@ -20,6 +20,9 @@ typedef struct {
     const uint8_t *pixels;
     uint16_t frame_count, frame_ms; /* 0/1 for a static RGBA image. */
     const lv_font_t *font;
+    /* Images: draw from RGB565 + A8, as a project that stores them so does,
+       instead of ARGB8888. LVGL 8 has no other layout and ignores it. */
+    bool alpha565;
 } preview_widget;
 
 /* 0 for the basic label/button/box path, -1 for an unknown type. */

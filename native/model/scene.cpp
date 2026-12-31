@@ -27,7 +27,10 @@ QString kindOf(const QJsonObject &w) {
 }
 bool acceptsValue(const QString &t) {
     return t == "bar" || t == "slider" || t == "arc" || t == "led" || t == "spinbox" || t == "switch" ||
-           t == "checkbox" || t == "dropdown" || t == "roller";
+           t == "checkbox" || t == "dropdown" || t == "roller" || t == "meter" || t == "scale";
+}
+bool acceptsContent(const QString &t) {
+    return t == "list" || t == "table" || t == "chart";
 }
 bool reportsEvent(const QString &t) {
     return t == "button" || t == "slider" || t == "arc" || t == "switch" || t == "checkbox" ||
@@ -106,9 +109,9 @@ QString dataError(const QJsonObject &project) {
                 return "数据点 " + id + " 的最小值须小于最大值，且都在 32 位整数范围内";
         } else if (type == "text") {
             const auto length = row["length"], chars = row["chars"];
-            if ((!length.isUndefined() && !wholeNumber(length, 1, 120)) ||
+            if ((!length.isUndefined() && !wholeNumber(length, 1, 1024)) ||
                 (!chars.isUndefined() && (!chars.isString() || chars.toString().size() > 512)))
-                return "数据点 " + id + " 的文本长度须为 1 至 120 字节，可用字符最多 512 个";
+                return "数据点 " + id + " 的文本长度须为 1 至 1024 字节，可用字符最多 512 个";
             for (const QChar ch : chars.toString())
                 if (ch.category() == QChar::Other_Control || ch.isSurrogate() ||
                     ch == QChar::ReplacementCharacter)
@@ -116,6 +119,156 @@ QString dataError(const QJsonObject &project) {
         } else if (type != "bool") {
             return "数据点 " + id + " 的类型应为 int、bool 或 text";
         }
+    }
+    return {};
+}
+
+namespace {
+// One export target, or what targetProject() leaves under "target".
+QString targetError(const QJsonObject &row, const QString &name, const QJsonValue &projectLvgl) {
+    static const QSet<QString> known{"name",        "width",     "height",     "layout", "lvgl",
+                                     "imageFormat", "imageAccess", "imageSwap", "colorDepth", "swap16"};
+    for (auto it = row.begin(); it != row.end(); ++it)
+        if (!known.contains(it.key()))
+            return "导出目标 " + name + " 含有不支持的设置 " + it.key().left(40);
+    for (const auto key : {"width", "height"})
+        if (!row[key].isUndefined() && !wholeNumber(row[key], 1, 2048))
+            return "导出目标 " + name + " 的屏幕宽高须为 1 至 2048 的整数";
+    const auto lvgl = row["lvgl"].isUndefined() ? projectLvgl : row["lvgl"];
+    if (lvgl != "8.4.0" && lvgl != "9.5.0")
+        return "导出目标 " + name + " 的 lvgl 应为 8.4.0 或 9.5.0";
+    const std::initializer_list<QPair<const char *, QStringList>> choices{
+        {"layout", {"scale", "keep"}},
+        {"imageFormat", {"rgb565", "rgb565-argb8888", "rgb888", "argb8888"}},
+        {"imageAccess", {"direct", "read", "readahead"}},
+        {"imageSwap", {"staged", "inplace"}}};
+    for (const auto &choice : choices) {
+        const auto chosen = row[choice.first];
+        if (!chosen.isUndefined() && (!chosen.isString() || !choice.second.contains(chosen.toString())))
+            return "导出目标 " + name + " 的 " + choice.first + " 应为 " + choice.second.join("、");
+    }
+    const auto depth = row["colorDepth"];
+    if (!depth.isUndefined() && depth != 8 && depth != 16 && depth != 24 && depth != 32)
+        return "导出目标 " + name + " 的色深 colorDepth 应为 8、16、24 或 32";
+    const auto swap = row["swap16"];
+    if (!swap.isUndefined() && !swap.isBool())
+        return "导出目标 " + name + " 的 swap16 应为 true 或 false";
+    if (swap.toBool() && (lvgl != "8.4.0" || (!depth.isUndefined() && depth != 16)))
+        return "导出目标 " + name +
+               " 的字节交换 swap16 只用于 LVGL 8 的 16 位屏。LVGL 9 的字节交换由显示驱动处理，这里不用设置";
+    return {};
+}
+
+// The design at another screen size: positions and sizes follow each axis,
+// what has one size for both (text, corners, spacing) follows the smaller.
+QJsonValue scaled(const QJsonValue &value, double sx, double sy) {
+    if (value.isArray()) {
+        QJsonArray out;
+        for (const auto item : value.toArray())
+            out.append(scaled(item, sx, sy));
+        return out;
+    }
+    if (!value.isObject())
+        return value;
+    auto node = value.toObject();
+    for (auto it = node.begin(); it != node.end(); ++it)
+        if (it.value().isArray() || it.value().isObject())
+            it.value() = scaled(it.value(), sx, sy);
+    auto edge = [](double at, double factor) { return int(std::floor(at * factor + 0.5)); };
+    // Both edges are placed, so neighbours that touch keep touching.
+    auto span = [&](const char *start, const char *length, double factor) {
+        // value(): operator[] of an object that is not const adds the key.
+        const bool placed = node.value(start).isDouble(), sized = node.value(length).isDouble();
+        const double from = node.value(start).toDouble(), size = node.value(length).toDouble();
+        if (placed)
+            node[start] = edge(from, factor);
+        if (sized)
+            node[length] = qMax(1, edge(from + size, factor) - edge(from, factor));
+    };
+    span("x", "w", sx);
+    span("y", "h", sy);
+    const double both = qMin(sx, sy);
+    auto size = [&](const char *key, int low, int high) {
+        if (node.value(key).isDouble())
+            node[key] = qBound(low, edge(node.value(key).toDouble(), both), high);
+    };
+    size("fontSize", 6, 128);
+    size("radius", 0, 2048);
+    size("gap", 0, 256);
+    size("padding", 0, 256);
+    return node;
+}
+} // namespace
+
+QString targetsError(const QJsonObject &project) {
+    // Only the project of one target has "target". It is checked as well,
+    // because a file can say anything.
+    const auto single = project["target"];
+    if (!single.isUndefined()) {
+        const auto row = single.toObject();
+        if (!single.isObject() || row.contains("width") || row.contains("height") || row.contains("lvgl") ||
+            row.contains("layout") || row.contains("imageFormat") || row.contains("imageAccess") ||
+            row.contains("imageSwap"))
+            return "导出目标 target 无效";
+        const auto issue = targetError(row, row["name"].toString().left(40), project["lvgl"]);
+        if (!issue.isEmpty())
+            return issue;
+    }
+    const auto value = project["targets"];
+    if (value.isUndefined())
+        return {};
+    if (!value.isArray() || value.toArray().size() > 16)
+        return "导出目标列表无效，最多 16 个";
+    static const QRegularExpression rx("\\A[a-z0-9][a-z0-9_-]{0,23}\\z");
+    QSet<QString> seen;
+    for (const auto item : value.toArray()) {
+        const auto row = item.toObject();
+        const auto name = row["name"].toString();
+        if (!item.isObject() || !rx.match(name).hasMatch())
+            return "导出目标的名称须以小写字母或数字开头，只含小写字母、数字、下划线和连字符，最多 24 个字符：" +
+                   name.left(40);
+        if (seen.contains(name))
+            return "导出目标名称重复：" + name;
+        seen.insert(name);
+        const auto issue = targetError(row, name, project["lvgl"]);
+        if (!issue.isEmpty())
+            return issue;
+    }
+    return {};
+}
+
+QStringList targetNames(const QJsonObject &project) {
+    QStringList names;
+    for (const auto item : project["targets"].toArray())
+        names.append(item.toObject()["name"].toString());
+    return names;
+}
+
+QJsonObject targetProject(const QJsonObject &project, const QString &name) {
+    for (const auto item : project["targets"].toArray()) {
+        const auto row = item.toObject();
+        if (row["name"].toString() != name)
+            continue;
+        auto next = project;
+        next.remove("targets");
+        const int fromW = project["width"].toInt(), fromH = project["height"].toInt();
+        for (const auto key : {"width", "height", "lvgl", "imageFormat", "imageAccess", "imageSwap"})
+            if (!row[key].isUndefined())
+                next[key] = row[key];
+        const int toW = next["width"].toInt(), toH = next["height"].toInt();
+        if (row["layout"].toString("scale") == "scale" && fromW > 0 && fromH > 0 &&
+            (toW != fromW || toH != fromH)) {
+            const double sx = double(toW) / fromW, sy = double(toH) / fromH;
+            for (const auto key : {"pages", "components"})
+                if (next.contains(key))
+                    next[key] = scaled(next[key], sx, sy);
+        }
+        QJsonObject target{{"name", name}};
+        for (const auto key : {"colorDepth", "swap16"})
+            if (!row[key].isUndefined())
+                target[key] = row[key];
+        next["target"] = target;
+        return next;
     }
     return {};
 }
@@ -228,7 +381,7 @@ QString controlError(const QJsonObject &w) {
     if ((t == "scale" || t == "meter") && (diameter < 8 || diameter > 1024))
         return "刻度盘与仪表布局后的直径须为 8 至 1024 像素";
     const bool basic = t == "button" || t == "box" || t == "label";
-    if (!basic && !w["textSignal"].toString().isEmpty())
+    if (!basic && !acceptsContent(t) && !w["textSignal"].toString().isEmpty())
         return "该控件不支持文字绑定";
     if (!validNumber(w, "min", -32768, 32767) || !validNumber(w, "max", -32768, 32767) ||
         !validNumber(w, "value", -32768, 32767))
@@ -286,6 +439,8 @@ QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
         const auto *point = findData(points, text);
         if (!point || point->type == "bool")
             return "显示内容须绑定已定义的整数或文本数据点：" + text.left(40);
+        if (acceptsContent(t) && (point->type != "text" || !format.isEmpty() || w["textDecimals"].toInt()))
+            return "列表、表格和图表的内容须绑定文本数据点，不带显示格式：" + text.left(40);
         if (!validNumber(w, "textDecimals", 0, 3) || (point->type == "text" && w["textDecimals"].toInt()))
             return "小数位数须为 0 至 3，且只用于整数数据点";
     }
@@ -313,7 +468,8 @@ QString bindingError(const QJsonObject &w, const QList<DataPoint> &points) {
     if (!event.isEmpty()) {
         if (!reportsEvent(t))
             return "该控件不上报操作事件";
-        if (!enumName(event) || event == "count" || event == "rejected")
+        if (!enumName(event) || event == "count" || event == "rejected" || event == "page_enter" ||
+            event == "page_leave")
             return "事件名须以小写字母开头，只含小写字母、数字和下划线，最多 24 个字符：" + event.left(40);
     }
     return {};
@@ -743,6 +899,9 @@ QJsonObject resolveProject(const QJsonObject &project, QString *error, SceneImag
     const auto dataIssue = dataError(project);
     if (!dataIssue.isEmpty())
         return fail(dataIssue);
+    const auto targetIssue = targetsError(project);
+    if (!targetIssue.isEmpty())
+        return fail(targetIssue);
     resolver.points = dataPoints(project);
     qint64 bytes = 0;
     for (auto item : project["videos"].toArray()) {

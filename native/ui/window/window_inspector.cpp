@@ -1,8 +1,10 @@
 #include <QEvent>
 #include "window.h"
 #include "window_controls.h"
+#include "../../export/firmware_assets.h"
 
 #include <QMessageBox>
+#include <algorithm>
 #include <QScopedValueRollback>
 #include <QScrollBar>
 #include <QSettings>
@@ -481,6 +483,17 @@ void Window::setupPageInspector() {
     depth->setObjectName("keepParents");
     form->addRow("保留父页层数", depth);
     depth->setToolTip("切页后保留在内存里的父页面层数，0 表示不保留");
+    imageFormat = new QComboBox; // one list per LVGL version, see refreshPageInspector
+    imageFormat->setObjectName("imageFormat");
+    form->addRow("图片格式", imageFormat);
+    imageFormat->setToolTip(
+        "图片、动图和视频封面导出成什么像素格式。没有透明像素且控件透明度为 255 的图用不透明格式，"
+        "其余的用带透明度的格式。\n"
+        "RGB565：每像素 2 字节，透明图 3 字节（RGB565 + A8）。16 位屏选它，Flash、RAM 和绘制耗时都最少。\n"
+        "RGB565（透明图用 ARGB8888）：透明图每像素 4 字节，半透明边缘按 8 位颜色混合。\n"
+        "RGB888：每像素 3 字节，透明图 4 字节。24 位或 32 位屏选它，保留 8 位颜色。\n"
+        "ARGB8888：所有图每像素 4 字节。\n"
+        "LVGL 8.4 的图片格式跟随 LV_COLOR_DEPTH，只有 RGB565。预览会按所选格式绘制");
     imageAccess = choices({{"直接寻址 Flash", "direct"},
                            {"读入 RAM（SD 卡 / 外部 Flash）", "read"},
                            {"读入 RAM，动图后台预读", "readahead"}});
@@ -521,6 +534,11 @@ void Window::setupPageInspector() {
         if (!updating && !doc.changeProject({{"keepParents", n}}))
             refreshPageInspector();
     });
+    connect(imageFormat, &QComboBox::activated, this, [this] {
+        const auto value = imageFormat->currentData().toString();
+        if (value != firmware::imageFormat(doc.project()).id && !doc.changeProject({{"imageFormat", value}}))
+            refreshPageInspector();
+    });
     connect(imageAccess, &QComboBox::activated, this, [this] {
         const auto value = imageAccess->currentData().toString();
         if (value != doc.project()["imageAccess"].toString("direct") &&
@@ -535,6 +553,11 @@ void Window::setupPageInspector() {
                 {{"imageSwap", value == "staged" ? QJsonValue(QJsonValue::Null) : QJsonValue(value)}}))
             refreshPageInspector();
     });
+    auto targets = button("导出目标…", layout);
+    targets->setObjectName("manageTargets");
+    targets->setToolTip("同一份设计导出给多块板子：每个目标可以有自己的屏幕尺寸、LVGL 版本、图片格式和读取方式，"
+                        "导出时各占一个子目录");
+    connect(targets, &QPushButton::clicked, this, &Window::editTargets);
     auto hint = new QLabel("点选画布上的控件可编辑属性，按住 Ctrl 可多选。");
     hint->setWordWrap(true);
     hint->setProperty("muted", true);
@@ -558,6 +581,23 @@ void Window::refreshPageInspector() {
     pageWidth->setValue(doc.size().width());
     pageHeight->setValue(doc.size().height());
     depth->setValue(doc.project()["keepParents"].toInt());
+    // An older project can have a layout that is no longer offered.
+    auto formats = firmware::imageFormats(doc.version());
+    const auto format = firmware::imageFormat(doc.project());
+    const bool listed = std::any_of(formats.cbegin(), formats.cend(),
+                                    [&](const firmware::ImageFormat &f) { return f.id == format.id; });
+    if (!listed)
+        formats.append(format);
+    bool same = imageFormat->count() == formats.size();
+    for (int i = 0; same && i < formats.size(); ++i)
+        same = imageFormat->itemData(i) == formats.at(i).id;
+    if (!same) {
+        imageFormat->clear();
+        for (const auto &choice : formats)
+            imageFormat->addItem(choice.label, choice.id);
+    }
+    choose(imageFormat, format.id);
+    imageFormat->setEnabled(formats.size() > 1);
     choose(imageAccess, doc.project()["imageAccess"].toString("direct"));
     choose(imageSwap, doc.project()["imageSwap"].toString("staged"));
     // Pixels that the display reads straight from Flash are never replaced.

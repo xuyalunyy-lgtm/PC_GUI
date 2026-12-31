@@ -23,6 +23,7 @@ studio_status_t studio_navigate(studio_operation_t op, uint16_t index)
     bool pop = op == STUDIO_ROOT || op == STUDIO_BACK;
     if (pop && studio_ctx.depth == 1) return STUDIO_AT_ROOT;
     if (op == STUDIO_PUSH && studio_ctx.depth == STUDIO_STACK_CAPACITY) return STUDIO_STACK_FULL;
+    const uint16_t left = studio_top()->page;
     uint16_t destination = op == STUDIO_ROOT ? 0 : pop ? studio_ctx.depth - 2 :
                            op == STUDIO_PUSH ? studio_ctx.depth : studio_ctx.depth - 1;
     if (pop) index = studio_ctx.stack[destination].page;
@@ -73,5 +74,9 @@ studio_status_t studio_navigate(studio_operation_t op, uint16_t index)
 #endif
         lv_obj_clear_flag(root, LV_OBJ_FLAG_HIDDEN);
     }
+    /* The new page is complete and on top. Data that a handler writes now
+       is on it before it is drawn. */
+    studio_emit(STUDIO_EVENT_PAGE_LEAVE, left, NULL, false);
+    studio_emit(STUDIO_EVENT_PAGE_ENTER, index, NULL, false);
     return STUDIO_OK;
 }

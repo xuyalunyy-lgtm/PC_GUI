@@ -1,5 +1,51 @@
 #include "core/studio_internal.h"
 
+/* Events out. One handler per event and one that sees them all, kept
+   across stop and start. */
+typedef struct {
+    studio_handler_t call;
+    void *context;
+} handler_t;
+static handler_t handlers[STUDIO_EVENT_COUNT + 1];
+
+static studio_status_t set_handler(unsigned slot, studio_handler_t handler, void *context)
+{
+    if (studio_ctx.host && !studio_is_ui_thread()) return STUDIO_WRONG_THREAD;
+    handlers[slot].call = handler;
+    handlers[slot].context = context;
+    return STUDIO_OK;
+}
+
+studio_status_t studio_on(studio_event_id_t id, studio_handler_t handler, void *context)
+{
+    if ((unsigned)id >= STUDIO_EVENT_COUNT) return STUDIO_INVALID;
+    return set_handler((unsigned)id, handler, context);
+}
+
+studio_status_t studio_on_any(studio_handler_t handler, void *context)
+{
+    return set_handler(STUDIO_EVENT_COUNT, handler, context);
+}
+
+void studio_emit(studio_event_id_t id, int32_t value, const char *text, bool held)
+{
+    studio_event_t event;
+    event.id = id;
+    event.value = value;
+    event.text = text;
+    event.held = held;
+    /* A handler may write data and request pages. It may not run or stop
+       the UI: LVGL or a page change is in the middle of its work. */
+    const bool busy = studio_ctx.busy;
+    studio_ctx.busy = true;
+    /* A handler may register another one for the next event. */
+    handler_t handler = handlers[id];
+    if (handler.call) handler.call(handler.context, &event);
+    handler = handlers[STUDIO_EVENT_COUNT];
+    if (handler.call) handler.call(handler.context, &event);
+    studio_ctx.busy = busy;
+}
+
 studio_status_t studio_enqueue(message_t m)
 {
     if (!studio_ctx.host) return STUDIO_INVALID;
@@ -21,7 +67,12 @@ studio_status_t studio_post(studio_operation_t op, int32_t value)
     if (op <= STUDIO_DOOR) return studio_data_set((studio_data_t)op, value);
     if ((op == STUDIO_PUSH || op == STUDIO_REPLACE) && (uint32_t)value >= STUDIO_PAGE_COUNT)
         return STUDIO_INVALID;
-    return studio_enqueue((message_t){op, value, 0, NULL});
+    message_t m;
+    m.op = op;
+    m.value = value;
+    m.origin = 0;
+    m.intent = NULL;
+    return studio_enqueue(m);
 }
 
 studio_status_t studio_dispatch(message_t m)

@@ -11,72 +11,107 @@ if(CMAKE_HOST_UNIX)
   # GCC on ELF hosts needs libm after the static LVGL archive.
   list(APPEND libraries -lm)
 endif()
-# The integration starter ships switched off. Compile the form that a user
-# enables in a copy outside the generated directory.
-set(starter "${LAYOUT}/port/studio_app_template.c")
-if(EXISTS "${starter}")
-  file(READ "${starter}" text)
-  string(REPLACE "\n#if 0\n" "\n#if 1\n" enabled "${text}")
-  if(enabled STREQUAL text)
-    message(FATAL_ERROR "The integration starter has no switch: ${starter}")
-  endif()
-  file(REMOVE_RECURSE "${RUNNER}.starter")
-  function(compile_starter tag source)
-    set(copy "${RUNNER}.starter/${tag}")
-    file(WRITE "${copy}/studio_app_template.c" "${source}")
-    file(COPY "${LAYOUT}/port/studio_app_template.h" DESTINATION "${copy}")
+# The examples are not part of the UI, and must still follow it: every one
+# that an export writes compiles as it is. Strict C99, as the UI itself.
+set(examples "${RUNNER}.examples")
+file(REMOVE_RECURSE "${examples}")
+file(MAKE_DIRECTORY "${examples}")
+file(GLOB example_sources "${LAYOUT}/examples/*.c")
+if(NOT EXISTS "${LAYOUT}/examples/app_example.c" OR NOT EXISTS "${LAYOUT}/examples/port_posix.c")
+  message(FATAL_ERROR "The export has no examples: ${LAYOUT}/examples")
+endif()
+foreach(example IN LISTS example_sources)
+  get_filename_component(name "${example}" NAME_WE)
+  execute_process(
+    COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+      "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" "-I${CMAKE_CURRENT_LIST_DIR}/stubs"
+      -c "${example}" -o "${examples}/${name}.o"
+    COMMAND_ERROR_IS_FATAL ANY)
+endforeach()
+if(CHECK MATCHES "ahead_check[.]c$")
+  # The FatFs reader runs against a mock SD card.
+  set(asset_reader_object "${examples}/storage_fatfs.o")
+endif()
+
+# One translation unit instead of the source list: the same code, for an IDE
+# project that lists a single file.
+execute_process(
+  COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+    "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "${LAYOUT}/studio_ui_all.c"
+  COMMAND_ERROR_IS_FATAL ANY)
+
+# Other compilers, where this machine has them: the UI is standard C99 and
+# does not depend on GCC. The public headers are also valid C++.
+foreach(other IN ITEMS clang arm-none-eabi-gcc tcc)
+  find_program(compiler_${other} NAMES ${other})
+  if(compiler_${other})
+    set(strict -std=c99 -Wall -Wextra)
+    if(NOT other STREQUAL "tcc")
+      list(APPEND strict -pedantic-errors -Werror)
+    endif()
+    if(other STREQUAL "arm-none-eabi-gcc")
+      list(APPEND strict -mcpu=cortex-m4 -mthumb)
+    endif()
+    if(other STREQUAL "tcc")
+      set(mode -c -o "${examples}/tcc.o" "-I${LVGL_DIR}")
+    else()
+      set(mode -fsyntax-only -isystem "${LVGL_DIR}")
+    endif()
     execute_process(
-      COMMAND "${CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
-        "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" "-I${CMAKE_CURRENT_LIST_DIR}/stubs"
-        -c "${copy}/studio_app_template.c" -o "${copy}/studio_app_template.o"
+      COMMAND "${compiler_${other}}" ${strict} ${OPTIONS} "-I${CONFIG}" "-I${LAYOUT}" ${mode}
+        "${LAYOUT}/studio_ui_all.c"
       COMMAND_ERROR_IS_FATAL ANY)
-  endfunction()
-  set(access "#define STUDIO_APP_ASSET_ACCESS 0\n")
-  string(FIND "${enabled}" "${access}" reads)
-  if(reads EQUAL -1)
-    compile_starter(plain "${enabled}")
-  else()
-    # A project that reads its images: the reader the user fills in, once
-    # whole and once in parts, and the two finished readers.
-    set(todo "#error \"Fill in the three functions below, then remove this line.\"\n")
-    string(REPLACE "${todo}" "" own "${enabled}")
-    if(own STREQUAL enabled)
-      message(FATAL_ERROR "The image reader does not ask to be filled in: ${starter}")
-    endif()
-    compile_starter(own "${own}")
-    string(REPLACE "#define STUDIO_APP_ASSET_CHUNK 0\n" "#define STUDIO_APP_ASSET_CHUNK 4096\n" parts "${own}")
-    compile_starter(parts "${parts}")
-    string(REPLACE "${access}" "#define STUDIO_APP_ASSET_ACCESS 1\n" stdio "${enabled}")
-    compile_starter(stdio "${stdio}")
-    string(REPLACE "${access}" "#define STUDIO_APP_ASSET_ACCESS 2\n" fatfs "${enabled}")
-    if(CHECK MATCHES "ahead_check[.]c$")
-      # Exercise the actual template with a mock SD card. A chunk shorter
-      # than the file header verifies that reopening obeys the driver limit.
-      string(REPLACE "#define STUDIO_APP_ASSET_CHUNK 0\n" "#define STUDIO_APP_ASSET_CHUNK 7\n" fatfs "${fatfs}")
-      set(asset_reader_object "${RUNNER}.starter/fatfs/studio_app_template.o")
-    endif()
-    compile_starter(fatfs "${fatfs}")
-    set(task "#define STUDIO_APP_ASSET_TASK 0\n")
-    string(FIND "${enabled}" "${task}" ahead)
-    if(NOT ahead EQUAL -1)
-      # Animation frames read by a task of the application.
-      string(REPLACE "${task}" "#define STUDIO_APP_ASSET_TASK 1\n" tasks "${own}")
-      string(REPLACE "#define STUDIO_APP_USE_TASKS 0\n" "#define STUDIO_APP_USE_TASKS 1\n" tasks "${tasks}")
-      foreach(todo IN ITEMS "#error \"Fill in the four functions below, then remove this line.\"\n"
-              "#error \"Fill in the three frame task functions below, then remove this line.\"\n")
-        string(REPLACE "${todo}" "" filled "${tasks}")
-        if(filled STREQUAL tasks)
-          message(FATAL_ERROR "The frame task does not ask to be filled in: ${starter}")
-        endif()
-        set(tasks "${filled}")
-      endforeach()
-      compile_starter(tasks "${tasks}")
-    endif()
+  endif()
+endforeach()
+find_program(compiler_cxx NAMES g++ c++)
+if(compiler_cxx)
+  file(WRITE "${examples}/headers.cpp"
+    "#include \"studio_ui.h\"\n#include \"examples/app_example.h\"\nint main() { return STUDIO_PAGE_COUNT > 0 ? 0 : 1; }\n")
+  execute_process(
+    COMMAND "${compiler_cxx}" -std=c++11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+      "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "${examples}/headers.cpp"
+    COMMAND_ERROR_IS_FATAL ANY)
+endif()
+
+# The POSIX example is a whole program. Build and run it where threads exist.
+if(CMAKE_HOST_UNIX)
+  set(posix "${examples}/port_posix.o" "${examples}/app_example.o")
+  if(EXISTS "${examples}/storage_stdio.o")
+    # The path is fixed at compile time: the file of this fixture.
+    execute_process(
+      COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+        "-DSTUDIO_ASSET_PATH=\"assets/studio_assets.bin\""
+        "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}"
+        -c "${LAYOUT}/examples/storage_stdio.c" -o "${examples}/storage_here.o"
+      COMMAND_ERROR_IS_FATAL ANY)
+    list(APPEND posix "${examples}/storage_here.o")
+  endif()
+  execute_process(
+    COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+      "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}"
+      ${posix} "${LAYOUT}/studio_ui_all.c" "${ARCHIVE}" -lpthread -lm -o "${examples}/port_posix"
+    WORKING_DIRECTORY "${LAYOUT}"
+    COMMAND_ERROR_IS_FATAL ANY)
+  execute_process(
+    COMMAND "${examples}/port_posix"
+    WORKING_DIRECTORY "${LAYOUT}"
+    OUTPUT_VARIABLE posix_output
+    COMMAND_ERROR_IS_FATAL ANY)
+  if(NOT posix_output MATCHES "on the stack")
+    message(FATAL_ERROR "The POSIX example did not finish: ${posix_output}")
   endif()
 endif()
 
+# With the LVGL switches the export recommends for this project, the headers
+# must still declare every LVGL function the generated code calls.
 execute_process(
-  COMMAND "${CC}" -std=c11 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
+  COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS} -DSTUDIO_LV_CONF_TRIM=1
+    "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}" -fsyntax-only "@${RUNNER}.rsp"
+  WORKING_DIRECTORY "${LAYOUT}"
+  COMMAND_ERROR_IS_FATAL ANY)
+
+execute_process(
+  COMMAND "${CC}" -std=c99 -Wall -Wextra -Wpedantic -Werror ${OPTIONS}
     "-I${CONFIG}" -isystem "${LVGL_DIR}" "-I${LAYOUT}"
     "${CHECK}" ${asset_reader_object} "@${RUNNER}.rsp" "${ARCHIVE}" ${libraries} -o "${RUNNER}"
   WORKING_DIRECTORY "${LAYOUT}"

@@ -1,6 +1,7 @@
 #include "resource_panel.h"
 #include "appearance.h"
 #include "document.h"
+#include "../export/firmware_assets.h"
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -42,8 +43,8 @@ QString exact(qint64 bytes) {
     return QString::number(bytes) + " 字节";
 }
 const QStringList displays{"全屏单缓冲", "全屏双缓冲", "局部单缓冲", "局部双缓冲"};
-QStringList videoModes(const QString &version) {
-    const QString format = version == "8.4.0" ? "RGB565 + A8" : "BGRA8888";
+QStringList videoModes(const QJsonObject &project) {
+    const QString format = firmware::pixelName(firmware::imageFormat(project).alpha);
     return {"RGB565", format + " · 全不透明", format + " · 含透明像素"};
 }
 constexpr int maxKiB = 4194304;
@@ -631,7 +632,7 @@ void ResourcePanel::updateDevice() {
                 .arg(project["width"].toInt())
                 .arg(height)
                 .arg(s.depth)
-                .arg(mode, videoModes(result.version).at(int(s.video)));
+                .arg(mode, videoModes(project).at(int(s.video)));
     if (r.readImages)
         html += QString("<p>图片从 SD 卡或外部 Flash 读入 LVGL 堆，%1。"
                         "视频帧不大于封面时复用封面缓冲，%2。"
@@ -684,7 +685,7 @@ void ResourcePanel::configureDevice() {
     rows->setRange(1, height);
     rows->setSuffix(" 行");
     auto video = new QComboBox;
-    video->addItems(videoModes(doc.version()));
+    video->addItems(videoModes(doc.project()));
     field(0, 0, "显示色深", depth, "deviceDepth");
     field(1, 0, "刷新方式", display, "deviceDisplay");
     field(2, 0, "局部缓冲", rows, "deviceRows");

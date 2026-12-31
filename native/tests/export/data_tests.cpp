@@ -26,7 +26,10 @@ static QJsonObject project(const QString &version) {
       {"id":"level","type":"int","min":0,"max":100},
       {"id":"power","type":"bool"},
       {"id":"title","type":"text","length":12},
-      {"id":"mode","type":"int","min":-5,"max":9}
+      {"id":"mode","type":"int","min":-5,"max":9},
+      {"id":"rows","type":"text","length":64},
+      {"id":"cells","type":"text","length":64},
+      {"id":"series","type":"text","length":40}
      ],
      "pages":[
       {"id":"home","widgets":[
@@ -58,6 +61,13 @@ static QJsonObject project(const QString &version) {
        {"id":"reading","type":"label","w":200,"h":20,"text":"child","textSignal":"speed"},
        {"id":"back","type":"button","w":60,"h":24,"y":30,"text":"back","action":"back"},
        {"id":"shown","type":"box","w":20,"h":20,"x":200,"visibleSignal":"power","initialHidden":true}
+      ]},
+      {"id":"live","widgets":[
+       {"id":"feed","type":"list","w":100,"h":100,"text":"One\nTwo","textSignal":"rows","event":"picked"},
+       {"id":"grid","type":"table","w":120,"h":100,"x":100,"text":"a\tb\nc\td","textSignal":"cells"},
+       {"id":"trend","type":"chart","w":100,"h":60,"x":220,"text":"10,20,30","textSignal":"series"},
+       {"id":"needle","type":"meter","w":100,"h":100,"y":120,"value":5,"valueSignal":"level"},
+       {"id":"ring","type":"scale","w":100,"h":100,"x":110,"y":120,"value":5,"valueSignal":"level"}
       ]}
      ]})")
                     .object();
@@ -88,19 +98,26 @@ int main(int argc, char **argv) {
                   "    STUDIO_DATA_DOOR, /* 0 or 1 */\n    STUDIO_DATA_SPEED, /* 0 to 2000 */\n"
                   "    STUDIO_DATA_LEVEL, /* 0 to 100 */\n    STUDIO_DATA_POWER, /* 0 or 1 */\n"
                   "    STUDIO_DATA_TITLE, /* text, up to 12 bytes */\n"
-                  "    STUDIO_DATA_MODE, /* -5 to 9 */\n    STUDIO_DATA_COUNT\n"),
+                  "    STUDIO_DATA_MODE, /* -5 to 9 */\n    STUDIO_DATA_ROWS, /* text, up to 64 bytes */\n"),
               "Data points are not listed in project order");
         check(header.contains("    STUDIO_EVENT_AMOUNT,\n    STUDIO_EVENT_ENTERED,\n    STUDIO_EVENT_GO,\n"
                               "    STUDIO_EVENT_MODE,\n    STUDIO_EVENT_PICKED,\n    STUDIO_EVENT_PING,\n"
-                              "    STUDIO_EVENT_POWER,\n    STUDIO_EVENT_VOLUME,\n    STUDIO_EVENT_COUNT\n"),
+                              "    STUDIO_EVENT_POWER,\n    STUDIO_EVENT_VOLUME,\n    /* value: the studio_page_t") &&
+                  header.contains("    STUDIO_EVENT_PAGE_LEAVE,\n    STUDIO_EVENT_COUNT\n"),
               "Events are not sorted and merged by name");
-        check(header.contains("studio_data_set_text(") && port.contains("(*on_event)"),
+        check(header.contains("studio_data_set_text(") && !port.contains("on_event") &&
+                  header.contains("studio_status_t studio_on_any(studio_handler_t handler, void *context);"),
               "Text or event entry point is missing");
-        check(bytes.contains("{0, 2000, 0, 0, DATA_INT}, /* speed */") &&
-                  bytes.contains("{0, 0, 0, 12, DATA_TEXT}, /* title */") &&
-                  bytes.contains("{INT32_MIN, 2147483647, 0, 0, DATA_INT}, /* temperature */"),
+        check(bytes.contains("{0, 2000, DATA_INT}, /* speed */") &&
+                  bytes.contains("{0, 12, DATA_TEXT}, /* title */") &&
+                  bytes.contains("{13, 64, DATA_TEXT}, /* rows */") &&
+                  bytes.contains("{INT32_MIN, 2147483647, DATA_INT}, /* temperature */"),
               "Data point table is wrong");
-        check(bytes.contains("#define STUDIO_DATA_TEXT_BYTES 13\n") &&
+        check(bytes.contains("#define STUDIO_DATA_TEXT_BYTES 184\n") &&
+                  bytes.contains("#define STUDIO_HAS_CONTENT_BINDING 1\n") &&
+                  bytes.contains("{.widget = 0, .data = 8 /* rows */, .property = BIND_CONTENT}") &&
+                  bytes.contains("{.widget = 2, .data = 10 /* series */, .property = BIND_CONTENT}") &&
+                  bytes.contains("{.widget = 3, .data = 4 /* level */, .property = BIND_VALUE}") &&
                   bytes.contains("#define STUDIO_BIND_BUFFER 20\n") &&
                   bytes.contains("#define STUDIO_HAS_VALUE_BINDING 1\n") &&
                   bytes.contains("#define STUDIO_CONTROL_EVENTS 1\n"),
@@ -110,18 +127,23 @@ int main(int argc, char **argv) {
                   bytes.contains("{.widget = 7, .data = 3 /* speed */, .property = BIND_VISIBLE}") &&
                   bytes.contains("{.widget = 3, .data = 4 /* level */, .property = BIND_VALUE}"),
               "Binding rows are wrong");
-        const auto starter = read("port/studio_app_template.c"), api = read("port/studio_app_template.h");
-        check(api.contains("studio_status_t studio_app_set_speed(int32_t value);") &&
-                  api.contains("studio_status_t studio_app_set_power(bool value);") &&
-                  api.contains("studio_status_t studio_app_set_title(const char *text);") &&
-                  api.contains("studio_status_t studio_app_set_temperature(int32_t celsius);") &&
-                  !api.contains("studio_app_set_alarm"),
-              "Starter does not offer one function per data point in use");
-        check(starter.contains(
-                  "case STUDIO_EVENT_VOLUME:\n        /* TODO: slider volume on page home and 1 more.") &&
-                  starter.contains(".on_event = app_on_event,") &&
-                  starter.contains("return studio_data_set_text(STUDIO_DATA_TITLE, text);"),
-              "Starter does not hand events and text to the application");
+        const auto example = read("examples/app_example.c");
+        check(example.contains("    /* 0 to 2000. Outside that range: STUDIO_INVALID. */\n"
+                               "    studio_data_set(STUDIO_DATA_SPEED, 0 + step % 101);\n") &&
+                  example.contains("    studio_data_set(STUDIO_DATA_POWER, 0 + step % 2);\n") &&
+                  example.contains("    studio_data_set(STUDIO_DATA_MODE, -5 + step % 15);\n") &&
+                  example.contains("    studio_data_set_text(STUDIO_DATA_TITLE, step % 2 ? \"\" : \"-\");\n") &&
+                  example.contains("studio_data_set(STUDIO_DATA_TEMPERATURE,") &&
+                  !example.contains("STUDIO_DATA_ALARM"),
+              "Example does not write each data point in use");
+        check(example.contains("/* slider volume on page home and 1 more.\n") &&
+                  example.contains("static void on_volume(void *context, const studio_event_t *event)\n") &&
+                  example.contains("    studio_on(STUDIO_EVENT_VOLUME, on_volume, NULL);\n") &&
+                  example.contains("    case STUDIO_PAGE_CHILD:\n"),
+              "Example does not register one handler per event");
+        check(!read("port/studio_port.h").contains("on_event") &&
+                  read("studio_ui.h").contains("    STUDIO_EVENT_VOLUME,\n    /* value: the studio_page_t"),
+              "Events are not reported through studio_on");
 
         // A project without data points or events keeps the plain port.
         auto plain = base;
@@ -148,6 +170,92 @@ int main(int argc, char **argv) {
                 widget["event"] = "picked";
             single["pages"] = QJsonArray{QJsonObject{{"id", "home"}, {"widgets", QJsonArray{widget}}}};
             check(studio::exportFirmware(single, dir + "-" + kind, &error, font), error);
+        }
+
+        // One design for several boards: each target is a delivery of its
+        // own, at its own screen size and with its own image settings.
+        {
+            auto multi = plain;
+            // Two pixels, red and green.
+            const auto rgba = QString::fromLatin1(QByteArray::fromHex("ff0000ff00ff00ff").toBase64());
+            multi["pages"] = QJsonArray{QJsonObject{
+                {"id", "home"},
+                {"widgets",
+                 QJsonArray{QJsonObject{{"id", "a"}, {"type", "label"}, {"x", 100}, {"y", 60}, {"w", 101},
+                                        {"h", 40}, {"fontSize", 20}, {"text", "a"}},
+                            QJsonObject{{"id", "dot"}, {"type", "image"}, {"w", 2}, {"h", 1},
+                                        {"imageWidth", 2}, {"imageHeight", 1}, {"pixels", rgba}}}}}};
+            const bool v8 = version == "8.4.0";
+            QJsonObject panel{{"name", "panel"}, {"layout", "keep"}, {"colorDepth", v8 ? 16 : 32}};
+            if (v8)
+                panel["swap16"] = true;
+            else
+                panel["imageFormat"] = "argb8888";
+            multi["targets"] = QJsonArray{
+                QJsonObject{{"name", "small"}, {"width", 160}, {"height", 180}}, panel,
+                QJsonObject{{"name", "other-lvgl"}, {"lvgl", v8 ? "9.5.0" : "8.4.0"}, {"imageAccess", "read"}}};
+            const auto root = dir + "-targets";
+            check(studio::exportTargets(multi, root, &error, font), error);
+            auto text = [&](const QString &name) {
+                QFile file(root + "/" + name);
+                check(file.open(QIODevice::ReadOnly), "Missing " + name);
+                return file.readAll();
+            };
+            check(!QFile::exists(root + "/firmware") && QDir(root).entryList(QDir::Files).isEmpty(),
+                  "Targets were not kept apart");
+            // Half as wide, three quarters as high: both edges are placed,
+            // the text follows the smaller factor.
+            const auto small = text("small/firmware/pages/studio_page_home.c");
+            check(small.contains(".x = 50, .y = 45, .width = 51, .height = 30") && small.contains(".pixels = 10,"),
+                  "Layout of a smaller target\n" + small);
+            check(text("small/firmware/studio_ui.h").contains("#define STUDIO_WIDTH 160"),
+                  "Screen size of a target");
+            const auto kept = text("panel/firmware/pages/studio_page_home.c");
+            check(kept.contains(".x = 100, .y = 60, .width = 101, .height = 40"), "Layout of an equal target");
+            const auto depth = text("panel/firmware/core/studio_check.h");
+            check(depth.contains(v8 ? "#if LV_COLOR_DEPTH != 16" : "#if LV_COLOR_DEPTH != 32"),
+                  "Colour depth check of a target");
+            const auto images = QDir(root + "/panel/firmware/assets/images").entryList({"*.c"}, QDir::Files);
+            check(images.size() == 1, "Images of a target");
+            const auto dot = text("panel/firmware/assets/images/" + images.value(0));
+            const auto flags = text("panel/firmware/core/studio_features.h");
+            if (v8)
+                check(dot.contains("0x00000000e00700f8ULL") && flags.contains("#define STUDIO_IMAGE_SWAP16 1"),
+                      "Swapped RGB565\n" + dot);
+            else
+                check(dot.contains("0xff00ff00ffff0000ULL"), "Image format of a target\n" + dot);
+            check(text("other-lvgl/firmware/core/studio_lvgl.h")
+                          .contains(v8 ? "#define STUDIO_LVGL_MAJOR 9" : "#define STUDIO_LVGL_MAJOR 8") &&
+                      text("other-lvgl/firmware/port/studio_port.h").contains("read_asset"),
+                  "LVGL version and image storage of a target");
+            check(studio::exportTargets(multi, root, &error, font), "Second export of the targets: " + error);
+            QFile stray(root + "/note.txt");
+            check(stray.open(QIODevice::WriteOnly), "Could not write");
+            stray.close();
+            check(!studio::exportTargets(multi, root, &error, font) && !error.isEmpty(),
+                  "Exported targets beside foreign files");
+            stray.remove();
+            auto broken = multi;
+            auto rows = broken["targets"].toArray();
+            rows[2] = QJsonObject{{"name", "tiny"}, {"imageFormat", "rgb888"}, {"lvgl", "7.0.0"}};
+            broken["targets"] = rows;
+            check(!studio::exportTargets(broken, root + "-bad", &error, font) && error.contains("tiny") &&
+                      !QFile::exists(root + "-bad"),
+                  "Accepted a bad target");
+            for (const auto &bad :
+                 {QJsonObject{{"name", "Bad"}}, QJsonObject{{"name", "a"}, {"width", 0}},
+                  QJsonObject{{"name", "a"}, {"colorDepth", 12}}, QJsonObject{{"name", "a"}, {"layout", "fit"}},
+                  QJsonObject{{"name", "a"}, {"swap16", true}, {"lvgl", "9.5.0"}},
+                  QJsonObject{{"name", "a"}, {"swap16", true}, {"lvgl", "8.4.0"}, {"colorDepth", 32}},
+                  QJsonObject{{"name", "a"}, {"rotate", 90}}, QJsonObject{{"name", "small"}}}) {
+                auto wrong = multi;
+                auto list = wrong["targets"].toArray();
+                list.append(bad);
+                wrong["targets"] = list;
+                QString reason;
+                check(studio::resolveProject(wrong, &reason).isEmpty() && !reason.isEmpty(),
+                      "Accepted target " + QJsonDocument(bad).toJson(QJsonDocument::Compact));
+            }
         }
 
         // What the project may not ask for.
@@ -183,7 +291,13 @@ int main(int argc, char **argv) {
         reject("an unknown type", withData({{"id", "x"}, {"type", "float"}}));
         reject("an empty range", withData({{"id", "x"}, {"type", "int"}, {"min", 5}, {"max", 5}}));
         reject("a fractional limit", withData({{"id", "x"}, {"type", "int"}, {"min", 0.5}}));
-        reject("a long text", withData({{"id", "x"}, {"type", "text"}, {"length", 121}}));
+        reject("a long text", withData({{"id", "x"}, {"type", "text"}, {"length", 1025}}));
+        reject("the event page_enter", withWidget({{"event", "page_enter"}}));
+        reject("a number as the rows of a list",
+               withWidget({{"type", "list"}, {"text", "A"}, {"textSignal", "speed"}}));
+        reject("a format on the rows of a table",
+               withWidget({{"type", "table"}, {"text", "A"}, {"textSignal", "title"}, {"textFormat", "{}!"}}));
+        reject("a text on a bar", withWidget({{"type", "bar"}, {"textSignal", "title"}}));
         reject("an unknown value source", withWidget({{"valueSignal", "absent"}}));
         reject("a text value source", withWidget({{"valueSignal", "title"}}));
         reject("a value on a label", withWidget({{"type", "label"}, {"valueSignal", "level"}}));

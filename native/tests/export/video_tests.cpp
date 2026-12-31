@@ -58,14 +58,60 @@ int main(int argc, char **argv) {
             QJsonArray{page("home", {still, first, sibling}), page("detail", {second}), page("empty", {})};
         const auto native = QDir(app.arguments()[1] + "-native").filePath(version);
         check(studio::exportFirmware(project, dir, &error), error);
-        check(fixtureBytes(dir).contains("IMAGE_ASSET | IMAGE_RGB565") == (version == "8.4.0"),
+        check(fixtureBytes(dir).contains("IMAGE_ASSET | IMAGE_OPAQUE") == (version == "8.4.0"),
               "Unexpected default storage format");
         project["example"] = "album";
         check(studio::exportFirmware(project, dir, &error), error);
-        check(fixtureBytes(dir).contains("IMAGE_ASSET | IMAGE_RGB565"), "Album not compact");
+        check(fixtureBytes(dir).contains("IMAGE_ASSET | IMAGE_OPAQUE"), "Album not compact");
         project["imageStorage"] = "native";
         check(studio::exportFirmware(project, native, &error), error);
         project.remove("example");
+        // The layouts a LVGL 9 project can choose. LVGL 8 has the one of its
+        // colour depth, whatever the project asks for.
+        {
+            auto chosen = project;
+            chosen.remove("imageStorage");
+            const auto flags = [&](const QString &root) {
+                QFile file(root + "/firmware/core/studio_features.h");
+                check(file.open(QIODevice::ReadOnly), file.errorString());
+                return file.readAll();
+            };
+            const auto api = [&](const QString &root) {
+                QFile file(root + "/firmware/studio_ui.h");
+                check(file.open(QIODevice::ReadOnly), file.errorString());
+                return file.readAll();
+            };
+            const bool v8 = version == "8.4.0";
+            chosen["imageFormat"] = "rgb565";
+            const auto planar = QDir(app.arguments()[1] + "-565a8").filePath(version);
+            check(studio::exportFirmware(chosen, planar, &error), error);
+            check(flags(planar).contains("#define STUDIO_IMAGE_OPAQUE STUDIO_PIXELS_RGB565\n"
+                                         "#define STUDIO_IMAGE_ALPHA STUDIO_PIXELS_RGB565A8\n") &&
+                      api(planar).contains("#define STUDIO_VIDEO_BYTES_PER_PIXEL 3\n") &&
+                      api(planar).contains("#define STUDIO_COMPACT_VIDEO 1\n") &&
+                      api(planar).contains(v8 ? "   little-endian RGB565 + A8,\n" : "   RGB565A8 (the whole frame"),
+                  "RGB565 + A8 not selected");
+            chosen["imageFormat"] = "rgb888";
+            const auto wide = QDir(app.arguments()[1] + "-rgb888").filePath(version);
+            check(studio::exportFirmware(chosen, wide, &error), error);
+            check(flags(wide).contains(v8 ? "#define STUDIO_IMAGE_OPAQUE STUDIO_PIXELS_RGB565\n"
+                                            "#define STUDIO_IMAGE_ALPHA STUDIO_PIXELS_RGB565A8\n"
+                                          : "#define STUDIO_IMAGE_OPAQUE STUDIO_PIXELS_RGB888\n"
+                                            "#define STUDIO_IMAGE_ALPHA STUDIO_PIXELS_ARGB8888\n") &&
+                      api(wide).contains(v8 ? "#define STUDIO_VIDEO_BYTES_PER_PIXEL 3\n"
+                                            : "#define STUDIO_VIDEO_BYTES_PER_PIXEL 4\n"),
+                  "RGB888 not selected");
+            // An opaque RGB888 image needs its own blending code in LVGL 9.
+            {
+                QFile conf(wide + "/firmware/core/studio_lv_conf.h");
+                check(conf.open(QIODevice::ReadOnly), conf.errorString());
+                check(conf.readAll().contains("#define LV_DRAW_SW_SUPPORT_RGB888 1\n") == !v8,
+                      "RGB888 drawing not kept");
+            }
+            chosen["imageFormat"] = "bgr888";
+            check(!studio::exportFirmware(chosen, wide, &error) && error.contains("imageFormat"),
+                  "Invalid image format accepted");
+        }
         project["imageStorage"] = "unsupported";
         check(!studio::exportFirmware(project, dir, &error), "Invalid storage setting accepted");
         project["imageStorage"] = "rgb565";
@@ -80,7 +126,7 @@ int main(int argc, char **argv) {
         check(studio::exportFirmware(project, dir, &error), error);
         const auto c = fixtureBytes(dir), h = read("firmware/studio_ui.h");
         const auto notes = read("更新清单.md");
-        check(h.contains("studio_video_frame_rgb565") && c.contains("IMAGE_ASSET | IMAGE_RGB565") &&
+        check(h.contains("studio_video_frame_rgb565") && c.contains("IMAGE_ASSET | IMAGE_OPAQUE") &&
                   c.contains("clip1") && c.contains("clip2"),
               "Missing video binding");
         check(notes.contains("clip1") && notes.contains("1234 ms") && notes.contains("2345 ms") &&

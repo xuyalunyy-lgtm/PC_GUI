@@ -47,12 +47,13 @@ bool validNames(const QStringList &names) {
     if (!names.contains("firmware/ui_sources.txt") || !names.contains("firmware/ui_sources.cmake"))
         return false;
     static const QRegularExpression source(QStringLiteral(
-        R"(\Afirmware/(?:(?:core|pages|components|bindings|events|port|assets/(?:images|animations|fonts))/studio_[A-Za-z0-9_]+\.[ch]|components/widget_(?:kind|image|factory|advanced)\.h)\z)"));
+        R"(\Afirmware/(?:(?:core|pages|components|bindings|events|port|assets/(?:images|animations|fonts))/studio_[A-Za-z0-9_]+\.[ch]|components/widget_(?:kind|image|factory|advanced)\.h|examples/[a-z_]+\.[ch])\z)"));
     QSet<QString> distinct;
     for (const auto &name : names) {
         if (name == checklist || name == "firmware/studio_ui.h" || name == "firmware/ui_sources.txt" ||
             name == "firmware/ui_sources.cmake" || name == "firmware/assets/studio_assets.h" ||
-            name == "firmware/assets/studio_assets.c" || name == "firmware/assets/studio_assets.bin")
+            name == "firmware/assets/studio_assets.c" || name == "firmware/assets/studio_assets.bin" ||
+            name == "firmware/studio_page_ids.h" || name == "firmware/studio_ui_all.c")
             continue;
         if (!source.match(name).hasMatch() || distinct.contains(name.toLower()))
             return false;
@@ -75,7 +76,10 @@ bool decode(const QByteArray &data, QJsonObject &hashes) {
     for (auto it = hashes.constBegin(); it != hashes.constEnd(); ++it) {
         if (!hex.match(it.value().toString()).hasMatch())
             return false;
-        if (it.key().endsWith(".c"))
+        // The same files as emitSourceList: neither the examples nor the
+        // file that includes all the others.
+        if (it.key().endsWith(".c") && !it.key().startsWith("firmware/examples/") &&
+            it.key() != "firmware/studio_ui_all.c")
             sources += it.key().mid(9).toLatin1() + '\n';
     }
     // The sorted relative source list independently records which .c files
@@ -98,6 +102,7 @@ bool inspect(const QDir &out, const QString &relative, const QJsonObject &previo
     static const QSet<QString> folders{
         "firmware/core",        "firmware/pages",         "firmware/components",
         "firmware/bindings",    "firmware/events",        "firmware/port",
+        "firmware/examples",
         "firmware/assets",      "firmware/assets/images", "firmware/assets/animations",
         "firmware/assets/fonts"};
     const auto entries =

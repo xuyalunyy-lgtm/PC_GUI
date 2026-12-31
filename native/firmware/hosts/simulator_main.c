@@ -81,6 +81,9 @@ static int event_id = -1, event_held;
 static long event_value;
 static void on_event(void *context, const studio_event_t *event) {
     (void)context;
+    /* The editor shows what the user did, not which page is on top. */
+    if (event->id == STUDIO_EVENT_PAGE_ENTER || event->id == STUDIO_EVENT_PAGE_LEAVE)
+        return;
     event_id = (int)event->id;
     event_value = (long)event->value;
     event_held = event->held;
@@ -147,13 +150,13 @@ static bool start(void) {
     lv_obj_set_scrollbar_mode(host, LV_SCROLLBAR_MODE_OFF);
     const studio_port_t port = {
         .on_confirm = confirm,
-#ifdef STUDIO_HAS_EVENTS
-        .on_event = on_event,
-#endif
 #ifdef STUDIO_IMAGE_READ
         .read_asset = read_asset,
 #endif
     };
+#ifdef STUDIO_HAS_EVENTS
+    studio_on_any(on_event, NULL);
+#endif
     if (studio_start(host, &port) != STUDIO_OK)
         return false;
     initial_page = studio_current_page();
@@ -252,9 +255,26 @@ static bool receive_video(uint32_t token, uint32_t bytes) {
         return studio_video_frame_rgb565(token, frame, bytes / 2) == STUDIO_OK;
     }
 #endif
+#if LVGL_VERSION_MAJOR == 9 && STUDIO_VIDEO_BYTES_PER_PIXEL == 3
+    /* RGB565A8 keeps the alpha of the frame behind its colours. That part of
+       the buffer is still unread RGBA while the colours are packed. */
+    const uint32_t count = bytes / 4u;
+    uint8_t *plane = malloc(count);
+    if (!plane)
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const unsigned r = frame[i * 4u], g = frame[i * 4u + 1], b = frame[i * 4u + 2];
+        plane[i] = frame[i * 4u + 3];
+        *dest++ = (uint8_t)(((g & 28u) << 3) | (b >> 3));
+        *dest++ = (uint8_t)((r & 248u) | (g >> 5));
+    }
+    memcpy(dest, plane, count);
+    free(plane);
+    return studio_video_frame(token, frame, count * 3u) == STUDIO_OK;
+#else
     for (uint32_t at = 0; at < bytes; at += 4) {
         const unsigned r = frame[at], g = frame[at + 1], b = frame[at + 2], a = frame[at + 3];
-#if LVGL_VERSION_MAJOR == 8
+#if STUDIO_VIDEO_BYTES_PER_PIXEL == 3
         *dest++ = (uint8_t)(((g & 28u) << 3) | (b >> 3));
         *dest++ = (uint8_t)((r & 248u) | (g >> 5));
 #else
@@ -265,6 +285,7 @@ static bool receive_video(uint32_t token, uint32_t bytes) {
         *dest++ = (uint8_t)a;
     }
     return studio_video_frame(token, frame, (uint32_t)(dest - frame)) == STUDIO_OK;
+#endif
 }
 #endif
 

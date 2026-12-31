@@ -1,6 +1,9 @@
 #include "core/studio_internal.h"
 #include <string.h>
 #include "components/widget_image.h"
+#if LVGL_VERSION_MAJOR == 9 && LV_USE_DRAW_SW && !LV_DRAW_SW_SUPPORT_RGB565
+#error "studio_video_frame_rgb565 shows RGB565 frames: set LV_DRAW_SW_SUPPORT_RGB565 to 1 in lv_conf.h"
+#endif
 
 /* Video is an optional overlay on a generated still image. The board owns
    the decoder. A visible control needs at most one copy of a decoded frame.
@@ -44,7 +47,7 @@ static void drop_video(lv_event_t *event)
 lv_obj_t *studio_create_video(lv_obj_t *root, const widget_t *w)
 {
     studio_image_t *image = studio_prepare_image(w->width, w->height, w->data, 1, sizeof(video_image_t),
-                                                w->flags & IMAGE_RGB565);
+                                                STUDIO_IMAGE_PIXELS(w->flags & IMAGE_OPAQUE));
     if (!image) return NULL;
     video_image_t *video = (video_image_t *)image;
     lv_obj_t *obj = studio_show_image(root, w->x, w->y, w->width, w->height, w->opacity, image, drop_video);
@@ -59,13 +62,13 @@ lv_obj_t *studio_create_video(lv_obj_t *root, const widget_t *w)
 
 /* On a format change LVGL must also update the object's cached cover flags.
    The descriptor itself has a stable address throughout the presentation. */
-static void show_video(video_image_t *video, const uint8_t *data, bool compact)
+static void show_video(video_image_t *video, const uint8_t *data, studio_pixels_t format)
 {
     studio_image_t *img = &video->image;
-    const uint32_t previous_size = img->data_size;
+    const studio_pixels_t previous = studio_image_pixels(img);
     img->data = data;
-    studio_image_format(img, compact);
-    if (previous_size == img->data_size) lv_obj_invalidate(video->object);
+    studio_image_format(img, format);
+    if (previous == format) lv_obj_invalidate(video->object);
 #if LVGL_VERSION_MAJOR == 8
     else lv_img_set_src(video->object, img);
 #else
@@ -77,7 +80,8 @@ static void show_video(video_image_t *video, const uint8_t *data, bool compact)
 static uint32_t poster_bytes(const video_image_t *video)
 {
     const widget_t *w = video->widget;
-    return (uint32_t)w->width * (uint32_t)w->height * (w->flags & IMAGE_RGB565 ? 2u : STUDIO_IMAGE_BYTES);
+    return (uint32_t)w->width * (uint32_t)w->height *
+           studio_pixel_bytes(STUDIO_IMAGE_PIXELS(w->flags & IMAGE_OPAQUE));
 }
 #endif
 
@@ -104,7 +108,7 @@ static bool restore_poster(video_image_t *video)
         if (!video->frame) return true;
         studio_uncache_image(&video->image);
     }
-    show_video(video, poster(video), video->widget->flags & IMAGE_RGB565);
+    show_video(video, poster(video), STUDIO_IMAGE_PIXELS(video->widget->flags & IMAGE_OPAQUE));
     if (video->frame) STUDIO_IMAGE_FREE(video->frame);
     video->frame = NULL;
     return true;
@@ -178,24 +182,40 @@ studio_status_t studio_video_get(studio_video_t *out)
 }
 
 #if @COMPACT_VIDEO@
-static bool opaque_frame(const uint8_t *pixels, uint32_t bytes)
+/* count pixels in the layout that has alpha. */
+static bool opaque_frame(const uint8_t *pixels, uint32_t count)
 {
+#if LVGL_VERSION_MAJOR == 9 && STUDIO_IMAGE_ALPHA == STUDIO_PIXELS_RGB565A8
+    for (uint32_t i = count * 2u; i < count * 3u; ++i)
+        if (pixels[i] != 255) return false;
+#else
+    const uint32_t bytes = count * STUDIO_VIDEO_BYTES_PER_PIXEL;
     for (uint32_t i = STUDIO_VIDEO_BYTES_PER_PIXEL - 1; i < bytes; i += STUDIO_VIDEO_BYTES_PER_PIXEL)
         if (pixels[i] != 255) return false;
+#endif
     return true;
 }
 
+/* The same frame without its alpha, in the layout of opaque images. */
 static void copy_opaque_frame(uint8_t *dest, const uint8_t *src, uint32_t count)
 {
+#if LVGL_VERSION_MAJOR == 9 && STUDIO_IMAGE_ALPHA == STUDIO_PIXELS_RGB565A8
+    memcpy(dest, src, count * 2u); /* the colours come first */
+#else
     for (uint32_t i = 0; i < count; ++i, src += STUDIO_VIDEO_BYTES_PER_PIXEL) {
-#if LVGL_VERSION_MAJOR == 8
+#if STUDIO_IMAGE_ALPHA == STUDIO_PIXELS_RGB565A8
         *dest++ = src[0];
         *dest++ = src[1];
+#elif STUDIO_IMAGE_OPAQUE == STUDIO_PIXELS_RGB888
+        *dest++ = src[0];
+        *dest++ = src[1];
+        *dest++ = src[2];
 #else
         *dest++ = (uint8_t)(((src[1] & 28u) << 3) | (src[0] >> 3));
         *dest++ = (uint8_t)((src[2] & 248u) | (src[1] >> 5));
 #endif
     }
+#endif
 }
 #endif
 
@@ -216,11 +236,12 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
             return STUDIO_BUILD_FAILED;
         }
     } else {
-        bool compact = rgb565;
+        studio_pixels_t format = rgb565 ? STUDIO_PIXELS_RGB565 : STUDIO_IMAGE_ALPHA;
 #if @COMPACT_VIDEO@
-        if (!rgb565 && video->widget->opacity == 255) compact = opaque_frame(pixels, bytes);
+        const bool compact = !rgb565 && video->widget->opacity == 255 && opaque_frame(pixels, count);
+        if (compact) format = STUDIO_IMAGE_OPAQUE;
 #endif
-        const uint32_t stored = compact ? count * 2u : bytes;
+        const uint32_t stored = count * studio_pixel_bytes(format);
         studio_uncache_image(&video->image);
         uint8_t *dest = frame_buffer(video, stored);
         if (!dest) {
@@ -228,11 +249,11 @@ static studio_status_t submit_video_frame(uint32_t token, const uint8_t *pixels,
             return STUDIO_BUILD_FAILED;
         }
 #if @COMPACT_VIDEO@
-        if (compact && !rgb565) copy_opaque_frame(dest, pixels, count);
+        if (compact) copy_opaque_frame(dest, pixels, count);
         else
 #endif
             memcpy(dest, pixels, stored);
-        show_video(video, dest, compact);
+        show_video(video, dest, format);
     }
     studio_ctx.busy = false;
     return STUDIO_OK;

@@ -11,8 +11,9 @@ typedef struct {
 /* UI thread only. Returns STUDIO_INVALID with zeroed output if no video is
    visible. Every presentation has its own token, even for the same media. */
 studio_status_t studio_video_get(studio_video_t *out);
-/* UI thread only, outside LVGL callbacks. Supply tightly packed rows in
-   @VIDEO_FORMAT@ order. Pixels are copied before return. NULL, 0 restores
+/* UI thread only, outside LVGL callbacks. Supply one frame as
+   @VIDEO_FORMAT@,
+   rows tightly packed. Pixels are copied before return. NULL, 0 restores
    the poster and expires the token on success. If reloading fails, the
    current frame and token remain valid: retry after STUDIO_BUILD_FAILED.
    Hiding the control or leaving the page always expires the old token.

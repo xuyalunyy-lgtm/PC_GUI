@@ -2,6 +2,7 @@
     <qresource prefix="/studio/export">
         <file alias="runtime/studio_port.h.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_port.h.in</file>
         <file alias="runtime/studio_layout.h.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_layout.h.in</file>
+        <file alias="runtime/studio_lvgl.h.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_lvgl.h.in</file>
         <file alias="runtime/studio_internal.h.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_internal.h.in</file>
         <file alias="runtime/studio_runtime.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_runtime.c.in</file>
         <file alias="runtime/studio_message.c.in">@STUDIO_FIRMWARE_DIR@/runtime/studio_message.c.in</file>

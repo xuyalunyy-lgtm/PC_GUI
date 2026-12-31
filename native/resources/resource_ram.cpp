@@ -1,4 +1,5 @@
 #include "resource_estimate.h"
+#include "../export/firmware_assets.h"
 #include "../model/scene.h"
 
 #include <QHash>
@@ -19,6 +20,7 @@ struct Profile {
     bool ahead = false; // animations keep a second frame for the reader task
     QList<DataPoint> points = {};
     bool inPlace = false; // frames are read over the pixels on screen
+    int opaqueBpp = 2, alphaBpp = 4; // bytes per pixel of the project's two image layouts
     int bytes(int lv8, int lv9) const { return v8 ? lv8 : lv9; }
 
     qint64 lvglStatic(const QSet<QString> &types) const {
@@ -54,8 +56,8 @@ struct Profile {
                 const bool packed = input == RamSettings::Video::Rgb565;
                 const bool convertible =
                     compact && input == RamSettings::Video::NativeOpaque && w["opacity"].toInt(255) == 255;
-                const int inputBpp = packed ? 2 : bytes(3, 4);
-                const int storedBpp = convertible ? 2 : inputBpp;
+                const int inputBpp = packed ? 2 : alphaBpp;
+                const int storedBpp = convertible ? opaqueBpp : inputBpp;
                 const qint64 pixels = qint64(w["w"].toInt()) * w["h"].toInt();
                 if (!canShow)
                     return {bytes(256, 316) + loaded, 0,
@@ -384,16 +386,18 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
     RamReport result;
     result.settings = settings;
     const bool v8 = scene["lvgl"] == "8.4.0";
-    const auto storage = scene["imageStorage"];
+    const auto format = firmware::imageFormat(scene);
     const bool ahead = scene["imageAccess"] == "readahead";
     const bool read = ahead || scene["imageAccess"] == "read";
     const bool inPlace = read && scene["imageSwap"] == "inplace";
     const Profile profile{v8,
-                          storage.isUndefined() ? v8 || scene["example"] == "album" : storage == "rgb565",
+                          format.separateOpaque,
                           settings.video,
                           ahead,
                           dataPoints(scene),
-                          inPlace};
+                          inPlace,
+                          firmware::pixelBytes(format.opaque),
+                          firmware::pixelBytes(format.alpha)};
     const int keep = qBound(0, scene["keepParents"].toInt(1), 16);
     const auto pages = scene["pages"].toArray();
     QHash<QString, int> indices;
@@ -443,7 +447,7 @@ RamReport estimateRam(const QJsonObject &scene, const QStringList &stack, const 
                     loaded = flash->pages.at(p).widgets.at(i).media / frames;
                 if (!loaded) {
                     const bool packed = profile.compact && w["opacity"].toInt(255) == 255;
-                    loaded = qint64(w["w"].toInt()) * w["h"].toInt() * (packed ? 2 : profile.bytes(3, 4));
+                    loaded = qint64(w["w"].toInt()) * w["h"].toInt() * (packed ? profile.opaqueBpp : profile.alphaBpp);
                 }
                 result.readImages = true;
             }

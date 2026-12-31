@@ -125,7 +125,7 @@ void Window::editDataPoints() {
     table->setSelectionMode(QAbstractItemView::SingleSelection);
     table->horizontalHeaderItem(0)->setToolTip("小写字母开头，只含小写字母、数字和下划线，最多 24 个字符");
     table->horizontalHeaderItem(5)->setToolTip(
-        "文本数据点最多容纳的 UTF-8 字节数，1 至 120。一个汉字占 3 字节");
+        "文本数据点最多容纳的 UTF-8 字节数，1 至 1024。一个汉字占 3 字节。列表、表格的内容按行书写，需要留够长度");
     table->horizontalHeaderItem(6)->setToolTip(
         "文本数据点除英文、数字和常用符号外还会出现的字符，用于生成字库");
     layout->addWidget(table, 1);
@@ -256,5 +256,183 @@ void Window::editDataPoints() {
     });
     if (dialog.exec() == QDialog::Accepted)
         status("已更新数据点。导出后 studio_ui.h 的 studio_data_t 随之变化。");
+}
+} // namespace studio
+
+namespace studio {
+// One row per board the design is exported for. An empty cell or "跟随工程"
+// leaves that setting as the project has it.
+void Window::editTargets() {
+    if (doc.mode() == Document::Running) {
+        status("请先暂停仿真。");
+        return;
+    }
+    QDialog dialog(this);
+    dialog.setObjectName("targets");
+    dialog.setWindowTitle("导出目标");
+    dialog.resize(940, 380);
+    auto layout = new QVBoxLayout(&dialog);
+    auto intro = new QLabel(
+        "同一份设计导出给多块板子。每个目标导出到所选目录下以名称命名的子目录，是一份完整、独立的代码。"
+        "留空或选“跟随工程”的设置沿用工程的值。没有目标时按工程设置导出到所选目录本身。\n"
+        "屏幕尺寸与工程不同时，“按比例缩放”把位置和大小按宽高各自的比例换算，字号、圆角和间距按较小的比例；"
+        "宽高比不同会改变控件的形状，导出后请在目标屏上看一遍。画布和预览显示的始终是工程的尺寸。");
+    intro->setWordWrap(true);
+    intro->setProperty("muted", true);
+    layout->addWidget(intro);
+    enum { Name, Width, Height, Layout, Lvgl, Format, Access, Depth, Swap, Columns };
+    auto table = new QTableWidget(0, Columns);
+    table->setObjectName("targetTable");
+    table->setHorizontalHeaderLabels(
+        {"名称", "宽度", "高度", "布局", "LVGL", "图片格式", "图片读取", "屏幕色深", "RGB565 字节交换"});
+    table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+    table->verticalHeader()->setVisible(false);
+    table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    table->setSelectionMode(QAbstractItemView::SingleSelection);
+    table->horizontalHeaderItem(Name)->setToolTip(
+        "子目录的名字。小写字母或数字开头，只含小写字母、数字、下划线和连字符，最多 24 个字符");
+    table->horizontalHeaderItem(Depth)->setToolTip(
+        "选了以后，生成的代码在编译时核对 lv_conf.h 的 LV_COLOR_DEPTH，接错工程会直接报错");
+    table->horizontalHeaderItem(Swap)->setToolTip(
+        "只用于 LVGL 8 且 lv_conf.h 里 LV_COLOR_16_SWAP 为 1 的屏：图片按交换后的字节顺序导出。"
+        "LVGL 9 的字节交换由显示驱动处理，不用设置");
+    layout->addWidget(table, 1);
+    const QString follow = "跟随工程";
+    auto append = [table, follow](const QJsonObject &row) {
+        const int at = table->rowCount();
+        table->insertRow(at);
+        auto name = new QTableWidgetItem(row["name"].toString());
+        // Settings this table has no column for stay with the row.
+        name->setData(Qt::UserRole, row);
+        table->setItem(at, Name, name);
+        for (const auto &cell : {qMakePair(int(Width), "width"), qMakePair(int(Height), "height")})
+            table->setItem(at, cell.first,
+                           new QTableWidgetItem(row[cell.second].isDouble()
+                                                    ? QString::number(row[cell.second].toInt())
+                                                    : QString()));
+        auto combo = [&](int column, const char *key, std::initializer_list<QPair<QString, QString>> list) {
+            auto box = choices(list);
+            const auto value = row[key];
+            choose(box, value.isBool()     ? QString(value.toBool() ? "true" : "")
+                        : value.isDouble() ? QString::number(value.toInt())
+                                           : value.toString());
+            table->setCellWidget(at, column, box);
+        };
+        combo(Layout, "layout", {{"按比例缩放", ""}, {"保持原样", "keep"}});
+        combo(Lvgl, "lvgl", {{follow, ""}, {"8.4.0", "8.4.0"}, {"9.5.0", "9.5.0"}});
+        combo(Format, "imageFormat",
+              {{follow, ""},
+               {"RGB565", "rgb565"},
+               {"RGB565（透明图 ARGB8888）", "rgb565-argb8888"},
+               {"RGB888", "rgb888"},
+               {"ARGB8888", "argb8888"}});
+        combo(Access, "imageAccess",
+              {{follow, ""}, {"直接寻址 Flash", "direct"}, {"读入 RAM", "read"}, {"读入 RAM，后台预读", "readahead"}});
+        combo(Depth, "colorDepth", {{"不核对", ""}, {"8 位", "8"}, {"16 位", "16"}, {"24 位", "24"}, {"32 位", "32"}});
+        combo(Swap, "swap16", {{"否", ""}, {"是", "true"}});
+    };
+    for (const auto item : doc.project()["targets"].toArray())
+        append(item.toObject());
+    auto actions = new QHBoxLayout;
+    layout->addLayout(actions);
+    auto add = button("+ 添加目标", actions);
+    add->setObjectName("addTarget");
+    auto remove = button("删除选中项", actions);
+    remove->setObjectName("removeTarget");
+    actions->addStretch();
+    connect(add, &QPushButton::clicked, table, [table, append] {
+        QSet<QString> used;
+        for (int row = 0; row < table->rowCount(); ++row)
+            used.insert(table->item(row, Name)->text());
+        int n = table->rowCount() + 1;
+        while (used.contains(QString("board%1").arg(n)))
+            ++n;
+        append({{"name", QString("board%1").arg(n)}});
+        table->setCurrentCell(table->rowCount() - 1, Name);
+        table->editItem(table->item(table->rowCount() - 1, Name));
+    });
+    connect(remove, &QPushButton::clicked, table, [table] {
+        if (table->currentRow() >= 0)
+            table->removeRow(table->currentRow());
+    });
+    auto problem = new QLabel;
+    problem->setObjectName("targetProblem");
+    problem->setWordWrap(true);
+    problem->setTextFormat(Qt::PlainText);
+    problem->setProperty("error", true);
+    problem->hide();
+    layout->addWidget(problem);
+    auto buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    buttons->button(QDialogButtonBox::Ok)->setText("应用");
+    buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+        QJsonArray rows;
+        QString issue;
+        for (int row = 0; row < table->rowCount() && issue.isEmpty(); ++row) {
+            auto target = table->item(row, Name)->data(Qt::UserRole).toJsonObject();
+            target["name"] = table->item(row, Name)->text().trimmed();
+            for (const auto &cell : {qMakePair(int(Width), "width"), qMakePair(int(Height), "height")}) {
+                const auto text = table->item(row, cell.first)->text().trimmed();
+                bool ok = false;
+                const int number = text.toInt(&ok);
+                if (text.isEmpty())
+                    target.remove(cell.second);
+                else if (ok)
+                    target[cell.second] = number;
+                else
+                    issue = QString("第 %1 行“%2”应为整数，或留空。")
+                                .arg(row + 1)
+                                .arg(table->horizontalHeaderItem(cell.first)->text());
+            }
+            auto chosen = [&](int column) {
+                return qobject_cast<QComboBox *>(table->cellWidget(row, column))->currentData().toString();
+            };
+            for (const auto &cell : {qMakePair(int(Layout), "layout"), qMakePair(int(Lvgl), "lvgl"),
+                                     qMakePair(int(Format), "imageFormat"),
+                                     qMakePair(int(Access), "imageAccess")}) {
+                if (chosen(cell.first).isEmpty())
+                    target.remove(cell.second);
+                else
+                    target[cell.second] = chosen(cell.first);
+            }
+            if (chosen(Depth).isEmpty())
+                target.remove("colorDepth");
+            else
+                target["colorDepth"] = chosen(Depth).toInt();
+            if (chosen(Swap).isEmpty())
+                target.remove("swap16");
+            else
+                target["swap16"] = true;
+            rows.append(target);
+        }
+        auto next = doc.project();
+        if (rows.isEmpty())
+            next.remove("targets");
+        else
+            next["targets"] = rows;
+        if (issue.isEmpty())
+            issue = targetsError(next);
+        // A target that cannot be built is better found here than at export.
+        for (const auto &name : issue.isEmpty() ? targetNames(next) : QStringList()) {
+            QString reason;
+            resolveProject(targetProject(next, name), &reason);
+            if (!reason.isEmpty()) {
+                issue = "导出目标 " + name + "：" + reason;
+                break;
+            }
+        }
+        if (issue.isEmpty() && next != doc.project() &&
+            !doc.changeProject({{"targets", rows.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(rows)}}))
+            issue = "无法应用导出目标。";
+        if (!issue.isEmpty()) {
+            problem->setText(issue);
+            problem->show();
+            return;
+        }
+        dialog.accept();
+    });
+    dialog.exec();
 }
 } // namespace studio

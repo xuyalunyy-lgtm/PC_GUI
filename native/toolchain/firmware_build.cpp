@@ -135,7 +135,7 @@ bool firmwareBuild(const QString &version, const QString &directory, bool simula
     // Keep user-dependent paths out of MinGW command arguments, including
     // non-ASCII temp directories. Stream large image arrays to the assembler.
     *compiler = gcc;
-    *args = QStringList{"-std=c11",
+    *args = QStringList{"-std=c99",
                         "-O0",
                         "-pipe",
                         "-Wall",

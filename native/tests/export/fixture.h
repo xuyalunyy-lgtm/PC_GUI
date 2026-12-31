@@ -34,9 +34,16 @@ inline QByteArray fixtureBytes(const QString &dir) {
     if (listed.isEmpty())
         std::exit(1);
     QDirIterator entries(root, {"*.c"}, QDir::Files, QDirIterator::Subdirectories);
-    while (entries.hasNext())
-        if (!listed.remove(entries.next()))
+    while (entries.hasNext()) {
+        // The examples and the file that includes all sources are not sources.
+        const auto path = entries.next();
+        if (path.startsWith(root + "examples/") || path == root + "studio_ui_all.c")
+            continue;
+        if (!listed.remove(path)) {
+            std::fprintf(stderr, "Not in ui_sources.txt: %s\n", qUtf8Printable(path));
             std::exit(1);
+        }
+    }
     if (!listed.isEmpty())
         std::exit(1);
     return read(root + "core/studio_features.h") + bytes;

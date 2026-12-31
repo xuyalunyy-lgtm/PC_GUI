@@ -433,6 +433,12 @@ static inline void studio_control_set(lv_obj_t *obj, int kind, int32_t value, in
         break;
     }
 #endif
+#if STUDIO_USE_ALL || STUDIO_USE_SCALE || STUDIO_USE_METER
+    case STUDIO_WIDGET_SCALE:
+    case STUDIO_WIDGET_METER:
+        studio_gauge_set(obj, kind, bounded, minimum, maximum);
+        break;
+#endif
     default:
         break;
     }

@@ -1,0 +1,101 @@
+#ifndef STUDIO_LVGL_H
+#define STUDIO_LVGL_H
+/* The LVGL versions this code is written for, and the differences between
+ * them. The generated code includes this file instead of lvgl.h.
+ * Standard C99, no compiler extensions.
+ *
+ * Checked: 8.3.11 and 8.4.0 for a project exported for LVGL 8;
+ *          9.1.0, 9.2.2, 9.3.0, 9.4.0 and 9.5.0 for one exported for LVGL 9. */
+#include "lvgl.h"
+
+/* The major version this project was exported for. */
+#define STUDIO_LVGL_MAJOR @MAJOR@
+
+/* The two major versions do not share their API: the pages are generated
+   for one of them. This cannot be overridden. */
+#if LVGL_VERSION_MAJOR != STUDIO_LVGL_MAJOR
+#error "This UI was exported for another major version of LVGL. Choose the LVGL version of the board in the project and export again."
+#endif
+
+/* A release outside the checked range may still work. Define
+   STUDIO_LVGL_UNCHECKED, for example in lv_conf.h or on the command line, to
+   try it: the differences below are then chosen as for the nearest checked
+   release. */
+#ifndef STUDIO_LVGL_UNCHECKED
+#if LVGL_VERSION_MAJOR == 8 && (LVGL_VERSION_MINOR < 3 || LVGL_VERSION_MINOR > 4)
+#error "This UI is checked with LVGL 8.3 and 8.4. Define STUDIO_LVGL_UNCHECKED to build with this release anyway."
+#endif
+#if LVGL_VERSION_MAJOR == 9 && (LVGL_VERSION_MINOR < 1 || LVGL_VERSION_MINOR > 5)
+#error "This UI is checked with LVGL 9.1 to 9.5. Define STUDIO_LVGL_UNCHECKED to build with this release anyway."
+#endif
+#endif
+
+/* True before major.minor. */
+#define STUDIO_LVGL_BEFORE(major, minor) \
+    (LVGL_VERSION_MAJOR < (major) || (LVGL_VERSION_MAJOR == (major) && LVGL_VERSION_MINOR < (minor)))
+
+#if LVGL_VERSION_MAJOR == 9
+
+/* ---- Fonts with their own glyph callbacks ----
+   9.1: the glyph is named by glyph_index, and the bitmap callback gets the
+        code point as an argument.
+   9.2: the glyph is named by gid.index.
+   9.3: the bitmap callback may be asked for the stored rows (req_raw_bitmap),
+        and the glyph says how long its rows are (stride). */
+#if STUDIO_LVGL_BEFORE(9, 2)
+#define STUDIO_GLYPH_CODE(glyph) ((glyph)->glyph_index)
+#define STUDIO_GLYPH_CALLBACK_HAS_CODE 1
+#else
+#define STUDIO_GLYPH_CODE(glyph) ((glyph)->gid.index)
+#define STUDIO_GLYPH_CALLBACK_HAS_CODE 0
+#endif
+#if STUDIO_LVGL_BEFORE(9, 3)
+#define STUDIO_GLYPH_STRIDE(glyph, bytes) ((void)(bytes))
+#define STUDIO_GLYPH_RAW(glyph) false
+#else
+#define STUDIO_GLYPH_STRIDE(glyph, bytes) ((glyph)->stride = (uint16_t)(bytes))
+#define STUDIO_GLYPH_RAW(glyph) ((glyph)->req_raw_bitmap)
+#endif
+
+/* ---- Tab view ----
+   lv_tabview_get_tab_button came with 9.4. */
+#if STUDIO_LVGL_BEFORE(9, 4) && LV_USE_TABVIEW
+static inline lv_obj_t *studio_tab_button(lv_obj_t *tabview, int32_t index)
+{
+    return lv_obj_get_child_by_type(lv_tabview_get_tab_bar(tabview), index, &lv_button_class);
+}
+#define lv_tabview_get_tab_button studio_tab_button
+#endif
+
+/* ---- Spans and charts ----
+   9.3 renamed these three, and 9.2 added lv_span_get_style. */
+#if STUDIO_LVGL_BEFORE(9, 3)
+#define lv_spangroup_add_span lv_spangroup_new_span
+#define lv_spangroup_refresh lv_spangroup_refr_mode
+#define lv_chart_set_axis_range lv_chart_set_range
+#endif
+#if STUDIO_LVGL_BEFORE(9, 2) && LV_USE_SPAN
+static inline lv_style_t *studio_span_style(lv_span_t *span) { return &span->style; }
+#define lv_span_get_style studio_span_style
+#endif
+
+/* ---- Image layouts of the software renderer ----
+   The switches came with 9.2. Before that every layout is always drawn. */
+#if STUDIO_LVGL_BEFORE(9, 2)
+#ifndef LV_DRAW_SW_SUPPORT_RGB565
+#define LV_DRAW_SW_SUPPORT_RGB565 1
+#endif
+#ifndef LV_DRAW_SW_SUPPORT_RGB565A8
+#define LV_DRAW_SW_SUPPORT_RGB565A8 1
+#endif
+#ifndef LV_DRAW_SW_SUPPORT_RGB888
+#define LV_DRAW_SW_SUPPORT_RGB888 1
+#endif
+#ifndef LV_DRAW_SW_SUPPORT_ARGB8888
+#define LV_DRAW_SW_SUPPORT_ARGB8888 1
+#endif
+#endif
+
+#endif /* LVGL 9 */
+
+#endif

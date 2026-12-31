@@ -1,6 +1,6 @@
 #ifndef STUDIO_GLYPHS_H
 #define STUDIO_GLYPHS_H
-#include "lvgl.h"
+#include "core/studio_lvgl.h"
 #include "port/studio_storage.h"
 
 /* Project glyphs are immutable, sorted by Unicode code point and shared
@@ -21,6 +21,8 @@ bool studio_describe_glyph(const lv_font_t *font, lv_font_glyph_dsc_t *out,
                            uint32_t cp, uint32_t next);
 #if LVGL_VERSION_MAJOR == 8
 const uint8_t *studio_glyph_bitmap(const lv_font_t *font, uint32_t cp);
+#elif STUDIO_GLYPH_CALLBACK_HAS_CODE
+const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, uint32_t cp, lv_draw_buf_t *buffer);
 #else
 const void *studio_glyph_bitmap(lv_font_glyph_dsc_t *info, lv_draw_buf_t *buffer);
 #endif

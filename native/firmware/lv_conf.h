@@ -29,4 +29,10 @@
 #define LV_FONT_SOURCE_HAN_SANS_SC_16_CJK 1
 #endif
 
+/* A board adds this line without the condition. The editor and its tests keep
+   the whole library, and build the trimmed one only to check the generated file. */
+#ifdef STUDIO_LV_CONF_TRIM
+#include "core/studio_lv_conf.h"
+#endif
+
 #endif

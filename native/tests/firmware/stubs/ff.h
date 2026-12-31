@@ -1,5 +1,5 @@
-/* The part of the FatFs API that the integration starter calls. It lets the
-   tests compile the FatFs reader of the starter without the library. */
+/* The part of the FatFs API that examples/storage_fatfs.c calls. It lets the
+   tests compile that example without the library. */
 #ifndef STUDIO_TEST_FF_H
 #define STUDIO_TEST_FF_H
 

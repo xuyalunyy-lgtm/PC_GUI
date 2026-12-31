@@ -139,6 +139,36 @@ private slots:
         access->setCurrentIndex(access->findData("readahead"));
         emit access->activated(access->currentIndex());
         QCOMPARE(doc.project()["imageAccess"].toString(), QString("readahead"));
+        // What images are stored as. A new project starts at the smallest
+        // layout, and LVGL 8 has the one of its colour depth.
+        auto format = pane->findChild<QComboBox *>("imageFormat");
+        QVERIFY(format && format->isEnabled());
+        QCOMPARE(doc.version(), QString("9.5.0"));
+        QCOMPARE(format->count(), 4);
+        QCOMPARE(format->currentData().toString(), QString("rgb565"));
+        format->setCurrentIndex(format->findData("rgb888"));
+        emit format->activated(format->currentIndex());
+        QCOMPARE(doc.project()["imageFormat"].toString(), QString("rgb888"));
+        QVERIFY(!doc.changeProject({{"imageFormat", "bgr888"}}));
+        QVERIFY(doc.changeProject({{"lvgl", "8.4.0"}}));
+        QCOMPARE(format->count(), 1);
+        QCOMPARE(format->currentData().toString(), QString("rgb565"));
+        QVERIFY(!format->isEnabled());
+        QVERIFY(doc.changeProject({{"lvgl", "9.5.0"}}));
+        QCOMPARE(format->currentData().toString(), QString("rgb888"));
+        // A project from before the option shows what it was exported with.
+        QVERIFY(doc.changeProject({{"imageFormat", QJsonValue::Null}}));
+        QCOMPARE(format->currentData().toString(), QString("argb8888"));
+        emit format->activated(format->currentIndex()); // choosing the current value is no edit
+        QVERIFY(!doc.project().contains("imageFormat"));
+        QVERIFY(doc.changeProject({{"imageStorage", "native"}, {"lvgl", "8.4.0"}}));
+        QCOMPARE(format->count(), 2);
+        QCOMPARE(format->currentData().toString(), QString("rgb565a8"));
+        format->setCurrentIndex(format->findData("rgb565"));
+        emit format->activated(format->currentIndex());
+        QCOMPARE(doc.project()["imageFormat"].toString(), QString("rgb565"));
+        QCOMPARE(format->count(), 1);
+        QVERIFY(doc.changeProject({{"imageStorage", QJsonValue::Null}, {"lvgl", "9.5.0"}}));
         // How a frame replaces the one on screen. The default is not stored.
         auto swap = pane->findChild<QComboBox *>("imageSwap");
         QVERIFY(swap && swap->isEnabled());

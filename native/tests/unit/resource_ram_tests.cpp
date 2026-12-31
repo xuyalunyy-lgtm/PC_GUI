@@ -57,6 +57,18 @@ private slots:
             QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 800);
             doc["imageStorage"] = "native";
             QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 400 * (v8 ? 3 : 4));
+            // The chosen layout replaces the older setting: opaque frames of
+            // the ordinary interface are kept in the layout of opaque images.
+            doc["imageFormat"] = "rgb888";
+            QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 400 * (v8 ? 2 : 3));
+            doc["imageFormat"] = "rgb565";
+            QCOMPARE(estimateRam(doc, {"A"}, nativeApi).video, 800);
+            auto alphaApi = nativeApi;
+            alphaApi.video = RamSettings::Video::NativeAlpha;
+            QCOMPARE(estimateRam(doc, {"A"}, alphaApi).video, 400 * 3);
+            doc["imageFormat"] = "rgb565-argb8888";
+            QCOMPARE(estimateRam(doc, {"A"}, alphaApi).video, 400 * (v8 ? 3 : 4));
+            doc.remove("imageFormat");
             auto transparent = video(20);
             transparent["opacity"] = 120;
             doc["imageStorage"] = "rgb565";
