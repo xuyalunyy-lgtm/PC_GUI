@@ -324,6 +324,49 @@ qint64 coverBytes(const Library &library) {
     return pixels * 4;
 }
 
+// Keep the original media routes and their page indices stable. The overview
+// is a second-level destination, with no duplicate covers or video frames.
+void addAlbumIndex(QJsonArray &pages, const Library &library, const QJsonObject &grid, int total) {
+    auto entry = button("showOverview", {492, 11, 128, 44}, "overview", "影集总览");
+    entry["fg"] = accent;
+    entry["fontSize"] = 20;
+    pages[0] = page("home", "国漫影集",
+                    {label("title", {17, 0, 124, 66}, "国漫影集", 29),
+                     label("count", {154, 0, 220, 66},
+                           QString("%1 部作品   /   %2 份素材").arg(library.size()).arg(total), 18, muted),
+                     grid, entry});
+
+    QStringList titles;
+    for (auto it = library.cbegin(); it != library.cend(); ++it)
+        titles.append(serial(titles.size()) + "   " + it.key().simplified());
+    QStringList rows{"类型\t作品数\t素材数"};
+    for (const auto &category : categories) {
+        int works = 0, items = 0;
+        for (const auto &series : library) {
+            const auto assets = series.constFind(category.label);
+            if (assets != series.cend()) {
+                ++works;
+                items += assets.value().size();
+            }
+        }
+        rows.append(QString("%1\t%2\t%3").arg(category.label).arg(works).arg(items));
+    }
+    rows.append(QString("合计\t%1\t%2").arg(library.size()).arg(total));
+
+    auto list = makeWidget("workList", "list", {20, 136, 248, 280}, titles.join('\n'), ink, paper, 22);
+    list["name"] = "作品列表";
+    list["event"] = "work_selected";
+    auto table = makeWidget("assetTable", "table", {292, 136, 328, 280}, rows.join('\n'), ink, paper, 22);
+    table["name"] = "素材分类统计";
+    table["radius"] = 0;
+    pages.append(
+        page("overview", "  影集总览",
+             {header(2, "影集总览"), label("worksTitle", {20, 76, 96, 52}, "作品目录", 22),
+              label("worksCount", {178, 76, 90, 52}, QString("%1 部").arg(library.size()), 18, muted),
+              label("assetsTitle", {292, 76, 96, 52}, "素材统计", 22),
+              label("assetsCount", {530, 76, 90, 52}, QString("%1 份").arg(total), 18, muted), list, table}));
+}
+
 QJsonObject buildLibrary(const Library &library) {
     auto project = blankProject();
     project["width"] = 640;
@@ -466,11 +509,7 @@ QJsonObject buildLibrary(const Library &library) {
     grid["layout"] = "grid";
     grid["gap"] = 12;
     grid["columns"] = columns;
-    pages[0] = page("home", "国漫影集",
-                    {label("title", {17, 0, 124, 66}, "国漫影集", 29),
-                     label("count", {410, 0, 220, 66},
-                           QString("%1 部作品   /   %2 份素材").arg(book).arg(total), 18, muted),
-                     grid});
+    addAlbumIndex(pages, library, grid, total);
     project["pages"] = pages;
     return project;
 }

@@ -383,7 +383,7 @@ private slots:
             const auto &result = monitor->result();
             QVERIFY2(result.flash.error.isEmpty(), qPrintable(result.flash.error));
             QCOMPARE(result.version, version);
-            QCOMPARE(result.flash.pages.size(), 38);
+            QCOMPARE(result.flash.pages.size(), doc.project()["pages"].toArray().size());
             QCOMPARE(result.flash.images + result.flash.animations, 83576320LL);
             QVERIFY(qAbs(result.flash.total() - 83682688LL) < 50000);
             QVERIFY(result.ram.peak >= 460800);

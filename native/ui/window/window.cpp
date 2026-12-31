@@ -602,7 +602,7 @@ void Window::updateMonitor() {
     requestCaption->setText(album ? "快捷键" : "设备请求");
     if (album) {
         const auto id = doc.widgetById("media").value("videoId").toString();
-        const QStringList steps{"首页", "作品", "分类", "详情"};
+        const QStringList steps{"首页", doc.pageId() == "overview" ? "总览" : "作品", "分类", "详情"};
         sessionValue->setText(
             QString("%1 / 4    %2").arg(doc.stackDepth()).arg(steps.value(doc.stackDepth() - 1)));
         if (!id.isEmpty())

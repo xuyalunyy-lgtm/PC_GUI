@@ -88,7 +88,7 @@ class SimulatorTests : public QObject {
         movie.clear();
         animation.clear();
         const auto pages = doc.project()["pages"].toArray();
-        QCOMPARE(pages.size(), 38);
+        QCOMPARE(pages.size(), doc.widgetById("showOverview").isEmpty() ? 38 : 39);
         for (const auto &value : pages) {
             const auto page = value.toObject()["id"].toString();
             QVERIFY(doc.switchPage(page));
@@ -217,6 +217,21 @@ private slots:
             thermostat(win);
         } else {
             QVERIFY(win.grab().save(output + "/home.png"));
+            if (incoming.contains("overview")) {
+                click(win, incoming.value("overview").button);
+                QTRY_COMPARE_WITH_TIMEOUT(win.pageId(), QString("overview"), 5000);
+                QCOMPARE(win.depth(), 2);
+                QVERIFY(win.grab().save(output + "/overview.png"));
+                auto *event = win.findChild<QLabel *>("simEvent");
+                QVERIFY(event && event->isVisible());
+                click(win, {20, 185, 248, 24});
+                QTRY_VERIFY_WITH_TIMEOUT(event->text().contains("STUDIO_EVENT_WORK_SELECTED") &&
+                                             event->text().endsWith("值 1"),
+                                         4000);
+                click(win, returns.value("overview"));
+                QTRY_COMPARE_WITH_TIMEOUT(win.pageId(), QString("home"), 5000);
+                QCOMPARE(win.depth(), 1);
+            }
             play(win, movie);
             if (QTest::currentTestFailed())
                 return;

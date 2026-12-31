@@ -59,6 +59,27 @@ class AlbumTests : public QObject {
                 ++back;
         }
         QCOMPARE(back, depth == 1 ? 0 : 1);
+        if (id == "overview") {
+            QCOMPARE(depth, 2);
+            QVERIFY(actions.isEmpty());
+            const auto list = doc.widgetById("workList");
+            const auto table = doc.widgetById("assetTable");
+            QCOMPARE(list["type"].toString(), QString("list"));
+            QCOMPARE(list["event"].toString(), QString("work_selected"));
+            QCOMPARE(table["type"].toString(), QString("table"));
+            const auto rows = table["text"].toString().split('\n');
+            QCOMPARE(rows.size(), 6);
+            QCOMPARE(rows.first(), QString("类型\t作品数\t素材数"));
+            if (output.isEmpty()) {
+                QCOMPARE(list["text"].toString(), QString("01   示例"));
+                QCOMPARE(rows, QStringList({"类型\t作品数\t素材数", "海报\t1\t1", "壁纸\t0\t0", "动图\t1\t1",
+                                            "视频\t0\t0", "合计\t1\t2"}));
+            } else {
+                QCOMPARE(list["text"].toString().split('\n').size(), 6);
+                QCOMPARE(rows.last(), QString("合计\t6\t21"));
+            }
+            return;
+        }
         if (depth == 4) {
             QVERIFY(actions.isEmpty());
             const auto media = doc.widgetById("media");
@@ -188,7 +209,7 @@ private slots:
         corrupt.close();
         QString error;
         const auto project = mediaProject(input.path(), &error);
-        QCOMPARE(project["pages"].toArray().size(), 4);
+        QCOMPARE(project["pages"].toArray().size(), 5);
         QVERIFY2(error.contains("-无作品名.png") && error.contains("无分隔符.png") &&
                      error.contains("系列-.png") && error.contains("子目录/作品-损坏.png"),
                  qPrintable(error));
@@ -512,13 +533,15 @@ private slots:
             return;
         QCOMPARE(doc.stackDepth(), 1);
         QCOMPARE(visited.size(), original["pages"].toArray().size());
+        if (path.isEmpty())
+            QVERIFY(visited.contains("overview"));
         QVERIFY(window.findChild<QProgressBar *>("videoProgress")->isHidden());
         QCOMPARE(stills, path.isEmpty() ? 1 : 10);
         QCOMPARE(animated, path.isEmpty() ? 1 : 8);
         QCOMPARE(videos, original.value("videos").toArray().size());
         if (!path.isEmpty() && videos) {
             QCOMPARE(videos, 3);
-            QCOMPARE(visited.size(), 38);
+            QCOMPARE(visited.size(), visited.contains("overview") ? 39 : 38);
         }
         doc.stop(false);
         QCOMPARE(doc.pageId(), QString("home"));

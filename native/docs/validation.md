@@ -4,7 +4,7 @@
 
 ## 资源分析窗口
 
-常规构建会检查编辑与撤销、切页与父页保留、视频显隐、切换 LVGL 版本、资源去重、估算和编译读数的有效期。若本机有 38 页高清影集样例，可在仓库根目录的 PowerShell 会话内追加两版测试。
+常规构建会检查编辑与撤销、切页与父页保留、视频显隐、切换 LVGL 版本、资源去重、估算和编译读数的有效期。若本机有 高清影集样例（含总览共 39 页），可在仓库根目录的 PowerShell 会话内追加两版测试。
 
 ```powershell
 $env:STUDIO_RESOURCE_ALBUM = (Resolve-Path 'release/LVGLStudio/examples/album.lvgs').Path
