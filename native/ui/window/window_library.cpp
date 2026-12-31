@@ -72,15 +72,6 @@ void applyDialog(QDialog &dialog, QFormLayout *form, Document &doc,
     dialog.setMinimumWidth(350);
     dialog.exec();
 }
-bool multiline(const QString &type) {
-    static const QSet<QString> kinds{"list",    "table",    "chart",     "dropdown", "roller",
-                                     "tabview", "tileview", "spangroup", "textarea"};
-    return kinds.contains(type);
-}
-bool indexed(const QString &type) {
-    static const QSet<QString> kinds{"list", "dropdown", "roller", "tabview", "tileview"};
-    return kinds.contains(type);
-}
 } // namespace
 bool Window::replaceDesign(const QJsonObject &project, int scale) {
     if (!canReplace())
@@ -403,8 +394,9 @@ void Window::updateStructureTools() {
     const auto instance = doc.instanceParent(doc.selection());
     const bool child = !instance.isEmpty();
     const bool group = isGroup(type);
-    const bool form = usesRange(type) || multiline(type) || type == "switch" || type == "checkbox" ||
-                      type == "keyboard" || type == "image";
+    const auto *info = widgetType(type);
+    const bool form = info && (info->range || info->multiline || type == "switch" || type == "checkbox" ||
+                               type == "keyboard" || type == "image");
     contentButton->setVisible(form);
     const bool isVideo = type == "image" && !w["videoId"].toString().isEmpty();
     if (form)
@@ -461,7 +453,7 @@ void Window::updateStructureTools() {
     inputs["widthPercent"]->setEnabled(width);
     inputs["heightPercent"]->setEnabled(height);
     inputs["grow"]->setEnabled(!child && (mode == "row" || mode == "column"));
-    const bool simple = isBasicControl(type);
+    const bool simple = info && info->basic;
     // A button is the one basic control that reports an event.
     const auto category = simple ? QString(type == "button" ? "basic-button" : "basic") : type;
     if (propertyType != category) {
@@ -469,11 +461,11 @@ void Window::updateStructureTools() {
         inputs["text"]->setProperty("irrelevant", !(simple || type == "checkbox"));
         // A list, a table and a chart take their content from a text data
         // point as it is, without a format.
-        inputs["textSignal"]->setProperty("irrelevant", !simple && !acceptsContent(type));
+        inputs["textSignal"]->setProperty("irrelevant", !simple && !(info && info->content));
         for (auto key : {"textFormat", "textDecimals"})
             inputs.value(key)->setProperty("irrelevant", !simple);
-        inputs["valueSignal"]->setProperty("irrelevant", !acceptsValue(type));
-        inputs["event"]->setProperty("irrelevant", !reportsEvent(type));
+        inputs["valueSignal"]->setProperty("irrelevant", !(info && info->value));
+        inputs["event"]->setProperty("irrelevant", !(info && info->event));
         for (auto key : {"fg", "bg", "fontSize", "radius"})
             inputs.value(key)->setProperty("irrelevant", type == "image");
         filter();
@@ -548,6 +540,9 @@ void Window::changeLayout(bool page) {
 void Window::editControl() {
     const auto w = doc.sourceWidget(doc.selection());
     const auto type = w["type"].toString();
+    const auto *info = widgetType(type);
+    if (!info)
+        return;
     if (type == "image") {
         auto path =
             QFileDialog::getOpenFileName(this, "导入图片或 GIF", {}, "图片 (*.png *.bmp *.jpg *.jpeg *.gif)");
@@ -570,7 +565,7 @@ void Window::editControl() {
     auto form = new QFormLayout(&dialog);
     spaceDialog(form);
     QPlainTextEdit *text = nullptr;
-    if (multiline(type)) {
+    if (info->multiline) {
         text = new QPlainTextEdit(w["text"].toString());
         text->setObjectName("itemsText");
         auto help = type == "table"       ? "每行一条记录，按制表键分列"
@@ -582,15 +577,15 @@ void Window::editControl() {
         form->addRow(text);
     }
     QSpinBox *low = nullptr, *high = nullptr, *val = nullptr;
-    if (usesRange(type)) {
+    if (info->range) {
         low = counter(-32768, 32767, w["min"].toInt());
         high = counter(-32768, 32767, w["max"].toInt(100));
         form->addRow("最小值", low);
         form->addRow("最大值", high);
         val = counter(-32768, 32767, w["value"].toInt());
         form->addRow("当前值", val);
-    } else if (indexed(type)) {
-        val = counter(0, controlRowLimit(type) - 1, w["value"].toInt());
+    } else if (info->indexed) {
+        val = counter(0, info->maxRows - 1, w["value"].toInt());
         form->addRow("选中序号", val);
     }
     QComboBox *flag = nullptr;
