@@ -1,5 +1,6 @@
 #include "resource_estimate.h"
 #include "../export/firmware_assets.h"
+#include "../model/scene.h"
 #include "../preview/glyph.h"
 
 #include <QCryptographicHash>
@@ -184,7 +185,7 @@ FlashReport FlashEstimator::estimate(const QJsonObject &scene) {
                 features.button = true;
             else if (type == "image")
                 features.image = true;
-            else if (type != "label" && type != "box")
+            else if (!isBasicControl(type))
                 features.controls.insert(type);
         }
     }

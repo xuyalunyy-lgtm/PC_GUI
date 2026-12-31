@@ -68,8 +68,7 @@ QString layerName(const QJsonObject &node) {
         --first;
     if (first < id.size())
         label += " " + id.mid(first);
-    if (type == "label" || type == "button" || type == "box" || type == "checkbox" || type == "textarea" ||
-        type == "spangroup") {
+    if (isBasicControl(type) || type == "checkbox" || type == "textarea" || type == "spangroup") {
         auto title = node.value("text").toString().section('\n', 0, 0).simplified();
         if (!title.isEmpty())
             return first < id.size() ? label + " · " + title : title;
@@ -121,7 +120,7 @@ QJsonObject newControl(QString type, const QString &id) {
             w["min"] = 0;
             w["max"] = 100;
         }
-        if (type != "label" && type != "box" && type != "button")
+        if (!isBasicControl(type))
             w["value"] = c.value;
         return w;
     }

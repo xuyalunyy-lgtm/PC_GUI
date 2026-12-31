@@ -700,8 +700,9 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
     if (media.format.v8 && media.images && colorDepth && colorDepth != 16)
         return fail(error, QStringLiteral("LVGL 8 的图像、动图或视频需要 16 位色深，请将导出目标的 colorDepth 设为 16。"));
     const bool buttons = used.contains("button");
-    for (auto basic : {"box", "button", "label"})
-        used.remove(basic);
+    for (const auto &type : widgetTypes())
+        if (type.basic)
+            used.remove(type.name);
     auto controls = used.values();
     controls.sort();
     const int initial = indices.value(project["initialPage"].toString(), -1);

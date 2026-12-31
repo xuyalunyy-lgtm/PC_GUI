@@ -461,7 +461,7 @@ void Window::updateStructureTools() {
     inputs["widthPercent"]->setEnabled(width);
     inputs["heightPercent"]->setEnabled(height);
     inputs["grow"]->setEnabled(!child && (mode == "row" || mode == "column"));
-    const bool simple = type == "box" || type == "button" || type == "label";
+    const bool simple = isBasicControl(type);
     // A button is the one basic control that reports an event.
     const auto category = simple ? QString(type == "button" ? "basic-button" : "basic") : type;
     if (propertyType != category) {

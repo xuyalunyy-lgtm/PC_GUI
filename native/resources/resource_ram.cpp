@@ -93,7 +93,7 @@ struct Profile {
             }
             return {bytes(236, 296) + loaded, 0, loaded ? "整张读入 RAM，随页面释放" : "仅图像对象和描述符"};
         }
-        if (type == "label" || type == "box" || type == "button") {
+        if (isBasicControl(type)) {
             const bool button = type == "button";
             const bool event =
                 button && (!w["action"].toString().isEmpty() || !w["event"].toString().isEmpty());

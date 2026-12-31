@@ -17,6 +17,7 @@ const QList<WidgetType> &widgetTypes();
 const WidgetType *widgetType(const QString &name);
 QStringList controlTypes();
 bool isGroup(const QString &type);
+bool isBasicControl(const QString &type);
 bool usesRange(const QString &type);
 // Maximum newline-separated rows, or zero for controls without a row limit.
 int controlRowLimit(const QString &type);

@@ -64,6 +64,10 @@ QStringList controlTypes() {
 bool isGroup(const QString &t) {
     return t == "component" || t == "container" || t == "custom_container";
 }
+bool isBasicControl(const QString &t) {
+    const auto *type = widgetType(t);
+    return type && type->basic;
+}
 bool usesRange(const QString &t) {
     const auto *type = widgetType(t);
     return type && type->range;
@@ -451,13 +455,13 @@ QString textError(const QString &text) {
 
 QString controlError(const QJsonObject &w) {
     const QString t = w["type"].toString();
-    if (!widgetType(t))
+    const auto *type = widgetType(t);
+    if (!type)
         return "未知控件类型 " + t;
     const int diameter = qMin(w["w"].toInt(), w["h"].toInt());
     if ((t == "scale" || t == "meter") && (diameter < 8 || diameter > 1024))
         return "刻度盘与仪表布局后的直径须为 8 至 1024 像素";
-    const bool basic = t == "button" || t == "box" || t == "label";
-    if (!basic && !acceptsContent(t) && !w["textSignal"].toString().isEmpty())
+    if (!type->basic && !type->content && !w["textSignal"].toString().isEmpty())
         return "该控件不支持文字绑定";
     if (!validNumber(w, "min", -32768, 32767) || !validNumber(w, "max", -32768, 32767) ||
         !validNumber(w, "value", -32768, 32767))
