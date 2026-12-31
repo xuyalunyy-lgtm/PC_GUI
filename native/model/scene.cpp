@@ -22,6 +22,15 @@ bool usesRange(const QString &t) {
     return t == "bar" || t == "slider" || t == "arc" || t == "spinbox" || t == "scale" || t == "meter" ||
            t == "led";
 }
+int controlRowLimit(const QString &t) {
+    if (t == "list")
+        return 128;
+    if (t == "tabview" || t == "tileview")
+        return 16;
+    if (t == "dropdown" || t == "roller" || t == "table")
+        return 64;
+    return 0;
+}
 QString kindOf(const QJsonObject &w) {
     return w["nodeKind"].toString(w["type"].toString());
 }
@@ -414,10 +423,9 @@ QString controlError(const QJsonObject &w) {
     if (t == "keyboard" && (value < 0 || value > 2))
         return "键盘布局可选英文小写、英文大写或数字";
     const auto text = w["text"].toString();
-    if (t == "dropdown" || t == "roller" || t == "tabview" || t == "tileview" || t == "list" ||
-        t == "table") {
+    const int maxRows = controlRowLimit(t);
+    if (maxRows) {
         const QStringList lines = text.split('\n');
-        const int maxRows = t == "list" ? 128 : (t == "tabview" || t == "tileview" ? 16 : 64);
         if (lines.size() > maxRows || text.trimmed().isEmpty())
             return QString("内容须有 1 至 %1 行").arg(maxRows);
         if (t != "table" && lines.contains(""))

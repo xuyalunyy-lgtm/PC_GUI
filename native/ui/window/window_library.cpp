@@ -590,7 +590,7 @@ void Window::editControl() {
         val = counter(-32768, 32767, w["value"].toInt());
         form->addRow("当前值", val);
     } else if (indexed(type)) {
-        val = counter(0, 63, w["value"].toInt());
+        val = counter(0, controlRowLimit(type) - 1, w["value"].toInt());
         form->addRow("选中序号", val);
     }
     QComboBox *flag = nullptr;

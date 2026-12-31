@@ -9,6 +9,8 @@ namespace studio {
 QStringList controlTypes();
 bool isGroup(const QString &type);
 bool usesRange(const QString &type);
+// Maximum newline-separated rows, or zero for controls without a row limit.
+int controlRowLimit(const QString &type);
 QString kindOf(const QJsonObject &w);
 
 // A value the application writes and the UI shows. The firmware keeps the

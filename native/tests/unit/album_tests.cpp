@@ -9,6 +9,7 @@
 #include <QPlainTextEdit>
 #include <QSettings>
 #include <QSignalSpy>
+#include <QSpinBox>
 #include <QTemporaryDir>
 #include <QTest>
 #include <QEventLoop>
@@ -313,6 +314,62 @@ private slots:
         QCOMPARE(doc.project()["videos"].toArray().size(), 1);
         QVERIFY(doc.removeDefinition("template"));
         QVERIFY(doc.project()["videos"].toArray().isEmpty());
+    }
+    void optionIndexRange_data() {
+        QTest::addColumn<QString>("kind");
+        QTest::addColumn<int>("rowCount");
+        QTest::newRow("list") << QString("list") << 128;
+        QTest::newRow("dropdown") << QString("dropdown") << 64;
+        QTest::newRow("roller") << QString("roller") << 64;
+        QTest::newRow("tabview") << QString("tabview") << 16;
+        QTest::newRow("tileview") << QString("tileview") << 16;
+    }
+    void optionIndexRange() {
+        QFETCH(QString, kind);
+        QFETCH(int, rowCount);
+        Window window;
+        auto &doc = window.doc;
+        QVERIFY(doc.addWidget(kind));
+        QStringList rows;
+        for (int i = 0; i < rowCount; ++i)
+            rows << QString::number(i);
+        const int initial = rowCount / 2;
+        QVERIFY(doc.changeWidget({{"text", rows.join('\n')}, {"value", initial}}));
+        const auto before = doc.project();
+        auto edit = window.findChild<QPushButton *>("editControl");
+        QVERIFY(edit);
+        int opened = -1, maximum = -1;
+        QTimer::singleShot(0, &window, [&] {
+            auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+            if (!dialog)
+                return;
+            auto index = dialog->findChild<QSpinBox *>("controlValue");
+            auto buttons = dialog->findChild<QDialogButtonBox *>();
+            if (index && buttons) {
+                opened = index->value();
+                maximum = index->maximum();
+                index->setValue(rowCount - 1);
+                for (auto button : buttons->buttons()) {
+                    if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole) {
+                        button->click();
+                        break;
+                    }
+                }
+            }
+            if (dialog->isVisible())
+                dialog->reject();
+        });
+        edit->click();
+        QCOMPARE(opened, initial);
+        QCOMPARE(maximum, rowCount - 1);
+        QCOMPARE(doc.selectedWidget()["value"].toInt(), rowCount - 1);
+        const auto after = doc.project();
+        doc.undo.undo();
+        QCOMPARE(doc.project(), before);
+        doc.undo.redo();
+        QCOMPARE(doc.project(), after);
+        QVERIFY(!doc.changeWidget({{"value", rowCount}}));
+        QCOMPARE(doc.project(), after);
     }
     void invalidControlSettingsStayEditable() {
         Window window;
