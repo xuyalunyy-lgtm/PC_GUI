@@ -8,19 +8,65 @@
 #include <limits>
 
 namespace studio {
-QStringList controlTypes() {
-    static const QStringList types{
-        "label",  "button",   "box",      "image",    "line",      "led",     "bar",     "slider",   "arc",
-        "switch", "checkbox", "dropdown", "roller",   "textarea",  "spinbox", "spinner", "keyboard", "list",
-        "table",  "chart",    "tabview",  "tileview", "spangroup", "scale",   "meter"};
+const QList<WidgetType> &widgetTypes() {
+    enum Feature { Basic = 1, Range = 2, Value = 4, Content = 8, Event = 16, Multiline = 32, Indexed = 64 };
+    auto entry = [](const char *name, unsigned flags = 0, int rows = 0) {
+        return WidgetType{QString::fromLatin1(name), bool(flags & Basic), bool(flags & Range),
+                          bool(flags & Value), bool(flags & Content), bool(flags & Event),
+                          bool(flags & Multiline), bool(flags & Indexed), rows};
+    };
+    static const QList<WidgetType> types{
+        entry("label", Basic),
+        entry("button", Basic | Event),
+        entry("box", Basic),
+        entry("image"),
+        entry("line"),
+        entry("led", Range | Value),
+        entry("bar", Range | Value),
+        entry("slider", Range | Value | Event),
+        entry("arc", Range | Value | Event),
+        entry("switch", Value | Event),
+        entry("checkbox", Value | Event),
+        entry("dropdown", Value | Event | Multiline | Indexed, 64),
+        entry("roller", Value | Event | Multiline | Indexed, 64),
+        entry("textarea", Event | Multiline),
+        entry("spinbox", Range | Value | Event),
+        entry("spinner"),
+        entry("keyboard"),
+        entry("list", Content | Event | Multiline | Indexed, 128),
+        entry("table", Content | Multiline, 64),
+        entry("chart", Content | Multiline),
+        entry("tabview", Multiline | Indexed, 16),
+        entry("tileview", Multiline | Indexed, 16),
+        entry("spangroup", Multiline),
+        entry("scale", Range | Value),
+        entry("meter", Range | Value)};
     return types;
+}
+const WidgetType *widgetType(const QString &name) {
+    static const auto index = [] {
+        QHash<QString, const WidgetType *> result;
+        for (const auto &type : widgetTypes())
+            result.insert(type.name, &type);
+        return result;
+    }();
+    return index.value(name, nullptr);
+}
+QStringList controlTypes() {
+    static const auto names = [] {
+        QStringList result;
+        for (const auto &type : widgetTypes())
+            result.append(type.name);
+        return result;
+    }();
+    return names;
 }
 bool isGroup(const QString &t) {
     return t == "component" || t == "container" || t == "custom_container";
 }
 bool usesRange(const QString &t) {
-    return t == "bar" || t == "slider" || t == "arc" || t == "spinbox" || t == "scale" || t == "meter" ||
-           t == "led";
+    const auto *type = widgetType(t);
+    return type && type->range;
 }
 int controlRowLimit(const QString &t) {
     if (t == "list")
@@ -35,15 +81,16 @@ QString kindOf(const QJsonObject &w) {
     return w["nodeKind"].toString(w["type"].toString());
 }
 bool acceptsValue(const QString &t) {
-    return t == "bar" || t == "slider" || t == "arc" || t == "led" || t == "spinbox" || t == "switch" ||
-           t == "checkbox" || t == "dropdown" || t == "roller" || t == "meter" || t == "scale";
+    const auto *type = widgetType(t);
+    return type && type->value;
 }
 bool acceptsContent(const QString &t) {
-    return t == "list" || t == "table" || t == "chart";
+    const auto *type = widgetType(t);
+    return type && type->content;
 }
 bool reportsEvent(const QString &t) {
-    return t == "button" || t == "slider" || t == "arc" || t == "switch" || t == "checkbox" ||
-           t == "spinbox" || t == "dropdown" || t == "roller" || t == "list" || t == "textarea";
+    const auto *type = widgetType(t);
+    return type && type->event;
 }
 
 namespace {
@@ -404,7 +451,7 @@ QString textError(const QString &text) {
 
 QString controlError(const QJsonObject &w) {
     const QString t = w["type"].toString();
-    if (!controlTypes().contains(t))
+    if (!widgetType(t))
         return "未知控件类型 " + t;
     const int diameter = qMin(w["w"].toInt(), w["h"].toInt());
     if ((t == "scale" || t == "meter") && (diameter < 8 || diameter > 1024))

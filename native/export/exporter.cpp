@@ -665,7 +665,6 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         return fail(error, QStringLiteral("画布尺寸、父页保留层数或页数无效。"));
 
     QMap<QString, int> indices;
-    const QStringList supported = controlTypes();
     QSet<QString> used;
     bool sequences = false;
     for (int i = 0; i < pages.size(); ++i) {
@@ -677,7 +676,7 @@ bool emitLayout(const QJsonObject &project, Files &files, const QString &fontPat
         for (auto item : page["widgets"].toArray()) {
             const auto widget = item.toObject();
             const auto type = widget["type"].toString();
-            if (!supported.contains(type))
+            if (!widgetType(type))
                 return fail(error, QStringLiteral("页面 %1 包含不支持的控件 %2。").arg(id, type));
             used.insert(type);
             if (type == "image") {

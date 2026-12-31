@@ -147,8 +147,7 @@ static QString validateAndResolve(const QJsonObject &doc, QJsonObject *expanded,
                 if (!validId(part))
                     return "无效路径 " + id;
             if (ids.contains(id) ||
-                (!controlTypes().contains(w["type"].toString()) &&
-                 !(definition && isGroup(w["type"].toString()))) ||
+                (!widgetType(w["type"].toString()) && !(definition && isGroup(w["type"].toString()))) ||
                 !number(w["x"], -32768, 32767) || !number(w["y"], -32768, 32767) ||
                 !number(w["w"], 1, 4096) || !number(w["h"], 1, 4096) || !number(w["fontSize"], 6, 128) ||
                 !number(w["opacity"], 0, 255) || !number(w["radius"], 0, 2048) || !color(w["fg"]) ||

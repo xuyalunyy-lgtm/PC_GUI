@@ -6,6 +6,15 @@
 #include <QStringList>
 
 namespace studio {
+struct WidgetType {
+    QString name;
+    bool basic, range, value, content, event, multiline, indexed;
+    int maxRows; // Zero for controls without a limit on newline-separated rows.
+};
+// Presentation order in the palette is independent of this stable type order.
+const QList<WidgetType> &widgetTypes();
+// A process-lifetime descriptor, or nullptr for groups and unknown types.
+const WidgetType *widgetType(const QString &name);
 QStringList controlTypes();
 bool isGroup(const QString &type);
 bool usesRange(const QString &type);
